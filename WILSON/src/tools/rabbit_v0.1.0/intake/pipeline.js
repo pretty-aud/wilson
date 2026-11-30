@@ -51,6 +51,9 @@ import reducers from './reducers'
 // B3 (Track B): the desktop loopback API refuses /api without the per-launch
 // token; localFetch attaches it (same-origin URLs only).
 import { localFetch } from '../../../lib/localServerFetch.js'
+// F14: the browser's PDF text reader. It loads the PDF package on its first
+// call, never here.
+import { readPdfText } from '../../../lib/pdfTextBrowser.js'
 
 // ─────────────────────────────────────────────────────────────
 // Constants
@@ -156,15 +159,18 @@ async function extractTextFromFile(file) {
     return result?.value || ''
   }
 
-  // .pdf — call the main process extractor. The route lives in
-  // electron/main.cjs and lazy-loads pdf-parse on demand. The
-  // payload is JSON `{ name, dataUrl }` to match the existing
-  // rabbit file upload pattern (no multipart middleware).
+  // .pdf — on the desktop, call the main process extractor. The route
+  // lives in electron/pdfText.cjs (mounted by main.cjs) and loads the
+  // reader on demand. The payload is JSON `{ name, dataUrl }` to match
+  // the existing rabbit file upload pattern (no multipart middleware).
+  // In the browser there is no such route (F14): the words are read in
+  // the page by src/lib/pdfTextBrowser.js, the same reader as the rate
+  // card's PDF import, which answers the same words as the route.
   if (ext === 'pdf') {
     try {
       if (!hasLocalServer()) {
-        console.warn('[RABBIT intake] PDF text extraction runs in the desktop app only — treating', file?.name, 'as empty')
-        return ''
+        const blob = await asBlob(file)
+        return (await readPdfText(new Uint8Array(await blob.arrayBuffer()))).text
       }
       const dataUrl = file?.dataUrl || (await blobToDataUrl(await asBlob(file)))
       const res = await localFetch('/api/extract-pdf', {
@@ -176,7 +182,7 @@ async function extractTextFromFile(file) {
       const data = await res.json()
       return data?.text || ''
     } catch (err) {
-      console.warn('[RABBIT intake] /api/extract-pdf failed, returning empty text:', err)
+      console.warn('[RABBIT intake] the PDF\'s text could not be read, returning empty text:', err)
       return ''
     }
   }
