@@ -10,6 +10,17 @@ import * as Y from 'yjs'
 import { u8ToB64, b64ToU8 } from './noteSync'
 
 vi.mock('../../cloud/auth/supabaseClient', () => ({ supabase: {}, hydrateSupabase: async () => {} }))
+
+// F12 (2026-11-19): jsdom's Range lacks the two measuring methods every browser's has, and ProseMirror calls
+// them to scroll a cursor into view (the case "the editor scrolls its cursor into view" below says when). They
+// answer here as a browser answers for text with no layout: no boxes, an empty rectangle. Given only where
+// missing, so a jsdom that gains them keeps its own.
+if (!Range.prototype.getClientRects) Range.prototype.getClientRects = function getClientRects() { return [] }
+if (!Range.prototype.getBoundingClientRect) {
+  Range.prototype.getBoundingClientRect = function getBoundingClientRect() {
+    return { x: 0, y: 0, top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0, toJSON() { return {} } }
+  }
+}
 const rabbit = vi.hoisted(() => ({ current: null }))
 vi.mock('../../tools/rabbit_v0.1.0/state/RabbitProvider', () => ({ useRabbit: () => rabbit.current }))
 vi.mock('../../permissions/usePermissions', () => ({ usePermissions: () => ({ userId: 'me-0000', role: 'user', ready: true }) }))
@@ -74,6 +85,27 @@ const editorOf = async (container) => {
 }
 
 afterEach(() => { cleanup(); takePendingNote(); picker.current = null })
+
+// F12 (2026-11-19): ProseMirror scrolls the cursor into view by measuring a TEXT RANGE (coordsAtPos, then
+// range.getClientRects()), and jsdom's Range has neither getClientRects nor getBoundingClientRect, which
+// every browser has. Whenever the timing left an editor focused when one of its transactions scrolled, a
+// TypeError escaped this file as an unhandled error: the run went red with every test passed (OUTSTANDING
+// F9-13; CI runs 43825570341 and 44441166412 carry that signature). ProseMirror scrolls only when the page's
+// selection is inside the editor, which jsdom's focus() never arranges; in those runs something had left it
+// there. This case puts it there, as a click in a browser does, and scrolls on purpose.
+describe('the editor scrolls its cursor into view', () => {
+  it('with the page\'s selection inside the note\'s text, a scroll to the cursor raises nothing', async () => {
+    harness({ lists: { mine: [row()] } })
+    const { container } = mount()
+    fireEvent.click(await screen.findByText('Look of the film'))
+    const ed = await editorOf(container)
+    act(() => { ed.commands.insertContent('Harbour light') })
+    const text = document.createTreeWalker(ed.view.dom, NodeFilter.SHOW_TEXT).nextNode()
+    expect(text?.nodeValue).toContain('Harbour')
+    document.getSelection().collapse(text, 3)
+    expect(() => act(() => { ed.commands.scrollIntoView() })).not.toThrow()
+  })
+})
 
 describe('a note asked for from elsewhere (a typed link, Moth\'s Open in Notes)', () => {
   it('opens when the Notes tab mounts for it, before any list has arrived, from the shared list', async () => {
@@ -174,7 +206,7 @@ describe('a save the note itself refuses', () => {
     act(() => { ed.commands.insertContent('Harbour light') })
     expect(await screen.findByText(/This note was moved to the trash, or is no longer shared with you/, {}, { timeout: 4000 })).toBeTruthy()
     expect(container.querySelector('.dash-save-state').textContent).toBe('Not saved')
-    expect(ed.isEditable).toBe(false)
+    await waitFor(() => expect(ed.isEditable).toBe(false))
     const saves = a.saveNoteDoc.mock.calls.length
     act(() => { ed.commands.insertContent(' more') })
     await wait(1500)
@@ -201,7 +233,35 @@ describe('a save the note itself refuses', () => {
     expect(await screen.findByText(/This note became the company standard/, {}, { timeout: 4000 })).toBeTruthy()
     await waitFor(() => expect(a.listNotes.mock.calls.length).toBeGreaterThan(reads))
     expect(a.saveNoteDoc).toHaveBeenCalledTimes(1)
-    expect(ed.isEditable).toBe(false)
+    // The wait above does not cover the lock: the list is asked again in the step that sets the refusal, before the
+    // render that shows its words, so that wait is met at once.
+    await waitFor(() => expect(ed.isEditable).toBe(false))
+  }, 10000)
+
+  // F13 (2026-11-19; OUTSTANDING F9-13): the editor locks in an effect (setEditable) that runs after the render showing
+  // the refusal's words, so a read of isEditable made at once after the words can come before it: red once on CI, run
+  // 44007829693, "expected true to be false". The three reads in this file wait for the lock. This control holds the
+  // lock back and shows the read at once failing where the wait for it does not.
+  it('control: with the lock held back, a read at once after the words fails and a wait for the lock does not', async () => {
+    picker.current = inertPicker()
+    const lists = { mine: [row()] }
+    harness({ lists, saveNoteDoc: vi.fn(async () => null) })
+    const { container } = mount()
+    fireEvent.click(await screen.findByText('Look of the film'))
+    const ed = await editorOf(container)
+    const setEditable = ed.setEditable.bind(ed)
+    let held = null
+    ed.setEditable = (editable, ...rest) => {
+      if (editable) setEditable(editable, ...rest)
+      else held = () => setEditable(editable, ...rest)
+    }
+    lists.mine = []
+    act(() => { ed.commands.insertContent('Harbour light') })
+    await screen.findByText(/This note was moved to the trash, or is no longer shared with you/, {}, { timeout: 4000 })
+    expect(() => expect(ed.isEditable).toBe(false)).toThrow('expected true to be false')
+    await waitFor(() => expect(held).toBeTruthy())
+    act(() => { held() })
+    await waitFor(() => expect(ed.isEditable).toBe(false))
   }, 10000)
 })
 
@@ -385,7 +445,7 @@ describe('a save row security leaves out (the note is still there, at the versio
     expect(await screen.findByText(/This note can no longer be changed by you/, {}, { timeout: 4000 })).toBeTruthy()
     expect(container.querySelector('.dash-save-state').textContent).toBe('Not saved')
     expect(a.saveNoteDoc).toHaveBeenCalledTimes(1)
-    expect(ed.isEditable).toBe(false)
+    await waitFor(() => expect(ed.isEditable).toBe(false))
     await waitFor(() => expect(a.listNotes.mock.calls.length).toBeGreaterThan(reads))
   }, 10000)
 })

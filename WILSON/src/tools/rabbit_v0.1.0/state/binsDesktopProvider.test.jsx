@@ -74,7 +74,9 @@ function makeCloud(mode = 'supabase') {
     listProjects: async () => [clone(db.project)],
     loadProject: async () => clone({ project: db.project, scenes: [], shots: [], bins: db.bins, binFiles: db.files, binRoots: [], shotTakes: [], binLocations: db.locations }),
     listProjectMembers: async () => [],
-    subscribeProjectChanges: (_pid, cb) => { holder.live = cb; return () => {} },
+    // F5: the channel joins, as the real one and the fixtures' do (an open on
+    // the cloud waits for its project channel's join, then loads once).
+    subscribeProjectChanges: (_pid, cb, opts) => { holder.live = cb; const t = setTimeout(() => opts?.onStatus?.('SUBSCRIBED'), 0); return () => clearTimeout(t) },
     binsCapabilities: () => CLOUD_CAPS,
     listBins: async () => clone({ bins: db.bins, binFiles: db.files, binRoots: [], binLocations: db.locations, shotTakes: [], orphanTakes: [], ffmpeg: false }),
     getRemoteViewingEnabled: async () => db.remoteViewing === true,
@@ -202,15 +204,35 @@ describe('BC2 — the predicate: the desktop\'s file process is reachable', () =
 })
 
 describe('BC2 — registering the company\'s locations with this computer', () => {
+  // F12 (2026-11-19, CI run 44449840387): this case read the FIRST registration and was red once on CI with
+  // `[]`. Which comes first is timing: when the desktop's ping answers before the project's locations have
+  // loaded, the provider registers the list it has, empty (which also clears a previous company's addresses
+  // from this computer, as sign-out does), and the cloud's list follows as soon as it loads. What the case
+  // pins is the end and the rule: the cloud's list is registered, and nothing but the cloud's ever is.
+  const registered = () => holder.files.calls.filter(c => c[0] === 'register').map(c => c[1])
   it('on sign-in, then again on every change of the list — only what the cloud returned, the list replacing', async () => {
     await mount()
-    await waitFor(() => expect(holder.files.registerCloudBinLocations).toHaveBeenCalled())
-    expect(holder.files.calls.find(c => c[0] === 'register')[1]).toEqual([{ id: 'L1', unc_path: '\\\\nas\\footage' }])
+    await waitFor(() => expect(registered().at(-1)).toEqual([{ id: 'L1', unc_path: '\\\\nas\\footage' }]))
+    for (const list of registered()) expect(list.every(l => l.id === 'L1' && l.unc_path === '\\\\nas\\footage')).toBe(true)
     let row
     await act(async () => { row = await ctxRef.addBinLocation({ name: 'Sound', unc_path: '\\\\nas\\sound' }) })
     await waitFor(() => expect(holder.files.calls.filter(c => c[0] === 'register').at(-1)[1].map(l => l.id).sort()).toEqual(['L1', row.id].sort()))
     await act(async () => { await ctxRef.removeBinLocation(row.id) })
     await waitFor(() => expect(holder.files.calls.filter(c => c[0] === 'register').at(-1)[1]).toEqual([{ id: 'L1', unc_path: '\\\\nas\\footage' }]))
+  })
+
+  it('CONTROL (the order CI met): the ping answers before the project loads, and the cloud\'s list is still what ends up registered', async () => {
+    // The load is held until the desktop has answered, so the first registration is the empty one.
+    let releaseLoad
+    const load = holder.adapter.loadProject
+    holder.adapter.loadProject = (...args) => new Promise(r => { releaseLoad = () => r(load(...args)) })
+    const mounted = mount()
+    await waitFor(() => expect(holder.files.cloudBinsPing).toHaveBeenCalled())
+    await waitFor(() => expect(registered().length).toBeGreaterThan(0))
+    expect(registered()[0]).toEqual([])   // the first registration, which this file's first case read before F12
+    await act(async () => { releaseLoad() })
+    await mounted
+    await waitFor(() => expect(registered().at(-1)).toEqual([{ id: 'L1', unc_path: '\\\\nas\\footage' }]))
   })
 
   it('a load marks clips "not on this computer" until the desktop has answered — never "here" before anyone looked', async () => {
@@ -424,6 +446,10 @@ describe('BC2 — a teammate\'s clip arriving live', () => {
     await mount()
     await waitFor(() => expect(ctxRef.binsDesktopFiles).toBe(true))
     await act(async () => { await ctxRef.refreshBins() })
+    // F5: the open's load lands after its channel's join now, so the resolve of
+    // every row it schedules (250 ms after it lands) may still be pending here:
+    // let it run, or it joins f9's below.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)))
     holder.files.resolveCloudBinFiles.mockClear()
     holder.files.resolveCloudBinFiles.mockImplementation(async (list) => ({ files: list.map(f => ({ id: f.id, online: true })) }))
     const record = { id: 'f9', project_id: 'p1', workspace_id: 'w1', bin_id: 'b1', location_id: 'L1', relative_path: 'A002/T9.mov', display_name: 'T9', original_name: 'T9.mov', media_type: 'video', sort_order: 2 }

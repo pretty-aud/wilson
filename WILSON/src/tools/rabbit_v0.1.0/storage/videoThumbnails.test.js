@@ -925,22 +925,82 @@ describe('wiring: the ffmpeg module obeys the two rules that cost a session', ()
   })
 })
 
-describe('wiring: packaging goes to the packager that actually ships', () => {
+/**
+ * F12 (the desktop-build review's B3): what would make a SECOND packager, named
+ * piece by piece. Electron Forge stood beside electron-builder until F12: its
+ * `npm run package` carried no ffmpeg and ignored /public, so a check made with
+ * it "verified" what the installer users receive did not hold, and its Squirrel
+ * guard ran at every launch of an app Squirrel never installed.
+ */
+function secondPackager(pkg, rootFiles, mainCode) {
+  const found = []
+  for (const name of rootFiles) if (/^forge\.config\./.test(name)) found.push(`the file ${name}`)
+  for (const [name, cmd] of Object.entries(pkg.scripts || {})) {
+    if (name.startsWith('_comment')) continue // package.json's own notes are words, not commands
+    if (/electron-forge/.test(cmd)) found.push(`the script "${name}" runs electron-forge`)
+    // A third script that PACKS is a second way to build the app; electron-builder's
+    // own `install-app-deps` (a rebuild of native modules) packs nothing.
+    else if (/electron-builder(?!\s+install-app-deps)/.test(cmd) && name !== 'package' && name !== 'dist') found.push(`the script "${name}" runs electron-builder, which only "package" and "dist" do`)
+  }
+  for (const name of Object.keys({ ...pkg.dependencies, ...pkg.devDependencies })) {
+    if (/electron-forge|squirrel/i.test(name)) found.push(`the package ${name}`)
+  }
+  if (/squirrel/i.test(mainCode)) found.push('main.cjs names Squirrel in its code')
+  return found
+}
+
+describe('wiring: packaging goes to the one packager, electron-builder (F12: Forge is out)', () => {
   const pkg = JSON.parse(readRepo('package.json'))
 
-  it('🚨 electron-BUILDER carries the binary — `npm run dist` is what users get', () => {
-    // forge.config.cjs drives `npm run package`/`make` and does NOT ship. Its
-    // packagerConfig.extraResource does nothing for the nsis installer, and the
-    // two packagers have OPPOSITE asar defaults — so implementing this in the
-    // wrong file "verifies" under forge while the shipped app has no binary.
-    expect(pkg.scripts.dist).toContain('electron-builder')
+  it('🚨 electron-BUILDER carries the binary — `npm run dist` is what users get, and `npm run package` is the same build unpacked', () => {
+    // Both scripts run electron-builder over the ONE `build` config, so on
+    // Windows, the platform the installer is for, what `npm run package` shows
+    // is what the installer holds (`package` names no platform: on another
+    // host it packs that host's app). Before F12 `package` ran electron-forge,
+    // whose packagerConfig.extraResource did nothing for the nsis installer
+    // and whose asar default was the opposite one.
+    expect(pkg.scripts.dist).toBe('npm run build && electron-builder --win nsis')
+    expect(pkg.scripts.package).toBe('npm run build && electron-builder --dir')
     const extra = pkg.build?.extraResources || []
     expect(extra.some(e => e.from === 'resources/ffmpeg' && e.to === 'ffmpeg')).toBe(true)
   })
 
-  it('forge is NOT where this was put', () => {
-    const forge = executable(readRepo('forge.config.cjs'))
-    expect(forge).not.toMatch(/extraResource/)
+  it('there is no second packager: no Forge file, no Forge script or package, no Squirrel guard at launch', () => {
+    expect(secondPackager(pkg, readdirSync(REPO), executable(readRepo('electron', 'main.cjs')))).toEqual([])
+  })
+
+  it('CONTROL: each piece of Forge put back is named', () => {
+    const forgeBack = {
+      ...pkg,
+      scripts: {
+        ...pkg.scripts,
+        package: 'npm run build && electron-forge package',
+        make: 'npm run build && electron-forge make',
+        'dist:publish': 'npm run build && electron-builder --win nsis --publish always',
+      },
+      dependencies: { ...pkg.dependencies, 'electron-squirrel-startup': '^1.0.1' },
+      devDependencies: { ...pkg.devDependencies, '@electron-forge/cli': '^7.0.0', '@electron-forge/maker-squirrel': '^7.0.0' },
+    }
+    const guard = executable("// a comment may name Squirrel\nif (require('electron-squirrel-startup')) app.quit();\n")
+    expect(secondPackager(forgeBack, ['package.json', 'forge.config.cjs'], guard)).toEqual([
+      'the file forge.config.cjs',
+      'the script "package" runs electron-forge',
+      'the script "make" runs electron-forge',
+      'the script "dist:publish" runs electron-builder, which only "package" and "dist" do',
+      'the package electron-squirrel-startup',
+      'the package @electron-forge/cli',
+      'the package @electron-forge/maker-squirrel',
+      'main.cjs names Squirrel in its code',
+    ])
+    // …and a comment alone is not code, nor is a rebuild of native modules a packager.
+    const rebuild = { ...pkg, scripts: { ...pkg.scripts, postinstall: 'electron-builder install-app-deps' } }
+    expect(secondPackager(rebuild, ['package.json'], executable('// Squirrel went with Forge\n'))).toEqual([])
+  })
+
+  it('both output folders stay ignored: release/ is electron-builder\'s, out/ was Forge\'s, and the repository is public', () => {
+    const ignored = readRepo('.gitignore').split(/\r?\n/).map(l => l.trim())
+    expect(ignored).toContain('release/')
+    expect(ignored).toContain('out/')
   })
 
   it('the staged folder exists and is committed, so the glob always resolves', () => {
@@ -970,9 +1030,14 @@ describe('wiring: the Express routes exist and stream correctly', () => {
     // A hand-rolled createReadStream does NOT support Range unless it is
     // implemented explicitly, and without Range a <video> cannot seek and the
     // browser pulls the whole file first. On a 5 GB master that is a hang.
+    // F9: through the one sender, mediaSend.cjs — res.sendFile with
+    // acceptRanges (its 206 and If-Range are served in mediaSend.test.js).
     const route = sliceRoute(main, 'managed-files/:id/stream')
-    expect(route).toMatch(/res\.sendFile\(diskPath/)
+    expect(route).toMatch(/sendMedia\(res, diskPath/)
     expect(route).not.toMatch(/createReadStream/)
+    const sender = executable(readRepo('electron', 'mediaSend.cjs'))
+    expect(sender).toMatch(/res\.sendFile\(path\.resolve\(String\(diskPath\)\), \{ acceptRanges: true/)
+    expect(sender).not.toMatch(/createReadStream/)
   })
 
   it('🚨 AS-2.9: the read is logged, with touch:false, and THROTTLED', () => {
@@ -1001,15 +1066,19 @@ describe('wiring: the Express routes exist and stream correctly', () => {
     expect(resolver).toMatch(/mf\.folder_path/)
   })
 
+  // F9 (A2): the poster routes and the ffmpeg arm left main.cjs for the one
+  // poster maker, electron/posters.cjs (its routes served in posters.test.js).
+  const postersCjs = executable(readRepo('electron', 'posters.cjs'))
+
   it('the thumbnail route grew a video arm that names ffmpeg_missing', () => {
-    expect(main).toMatch(/code:\s*'ffmpeg_missing'/)
-    expect(main).toMatch(/generateVideoThumbOnce\(srcPath, thumbPath\)/)
+    expect(postersCjs).toMatch(/code:\s*'ffmpeg_missing'/)
+    expect(postersCjs).toMatch(/generateVideoThumbOnce\(srcPath, thumbPath\)/)
   })
 
   it('🚨 a FAILED ffmpeg run unlinks its partial output', () => {
     // Every caller serves thumbPath straight back when it EXISTS, so a
     // truncated JPEG left behind is served, cached and never regenerated.
-    const fn = sliceRoute(main, 'function generateVideoThumbOnce')
+    const fn = sliceRoute(postersCjs, 'function generateVideoThumbOnce')
     expect(fn).toMatch(/if \(!out\.ok\)/)
     expect(fn).toMatch(/unlinkSync\(thumbPath\)/)
   })
@@ -1021,18 +1090,29 @@ describe('wiring: the Express routes exist and stream correctly', () => {
     // ⚠️ SLICED AND ORDERED. Both assertions used to be whole-file matches
     // with no ordering, so the property in the title — "before writing to
     // disk" — was the one thing not tested.
-    const post = sliceBetween(main,
-      "expressApp.post('/api/rabbit/projects/:projectId/managed-files/:id/thumbnail'",
-      "expressApp.get('/api/rabbit/video-support'")
+    // F9: the route (posters.cjs) asks the one acceptor, whose cap and magic
+    // check come before the bytes are handed back, and writes only what it
+    // accepted — whole, through a part (served in posters.test.js).
+    const post = sliceBetween(postersCjs,
+      'expressApp.post(`${P}/managed-files/:id/thumbnail`',
+      'expressApp.get(`${P}/assets/:id/thumbnail`')
     expect(post).toBeTruthy()
-    const magic = post.indexOf('0xff && buf[1] === 0xd8 && buf[2] === 0xff')
-    const cap = post.indexOf('buf.length > 262144')
-    const write = post.indexOf('fs.writeFileSync(thumbPath, buf)')
-    expect(magic).toBeGreaterThan(-1)
+    const accept = post.indexOf('const accepted = acceptPoster(req.body?.base64);')
+    const refuse = post.indexOf('if (!accepted.ok) return res.status(accepted.status)')
+    const write = post.indexOf('await putPoster(thumbPath, accepted.buf);')
+    expect(accept).toBeGreaterThan(-1)
+    expect(refuse).toBeGreaterThan(accept)
+    expect(write).toBeGreaterThan(refuse)
+    expect(post).not.toMatch(/writeFileSync/)
+    const acceptor = sliceRoute(postersCjs, 'function acceptPoster')
+    const cap = acceptor.indexOf('buf.length > POSTER_MAX_BYTES')
+    const magic = acceptor.indexOf('0xff && buf[1] === 0xd8 && buf[2] === 0xff')
+    const handBack = acceptor.indexOf('return { ok: true, buf }')
     expect(cap).toBeGreaterThan(-1)
-    expect(write).toBeGreaterThan(-1)
-    expect(magic).toBeLessThan(write)
-    expect(cap).toBeLessThan(write)
+    expect(magic).toBeGreaterThan(-1)
+    expect(cap).toBeLessThan(handBack)
+    expect(magic).toBeLessThan(handBack)
+    expect(postersCjs).toMatch(/const POSTER_MAX_BYTES = 262144;/)
   })
 
   it('the capability probe exists for the notice to be honest about', () => {
@@ -1220,14 +1300,22 @@ describe('review fixes — S40', () => {
     //
     // The resolver is the load-bearing half: a bundle ALREADY ON DISK may
     // carry a poisoned slug, so fixing only the writers leaves it live.
+    // F9: the resolver is the one in electron/projectFolders.cjs (main.cjs
+    // keeps two bindings of it); its slug is projectSlugOf, which slugifies
+    // the stored folder_slug every time (a poisoned slug is served in
+    // projectFolders.test.js and cannot leave the root).
     const fn = sliceBetween(main, 'function resolveProjectFolderRoot', 'function ensureAssetFolder')
     expect(fn).toBeTruthy()
-    expect(fn).toMatch(/fileSlugify\(String\(stored\)\)/)
-    expect(fn).not.toMatch(/path\.join\(rootBase, bundle\.project\?\.folder_slug/)
+    expect(fn).toMatch(/projectFolders\.projectFolderOf\(bundle, \{ mustExist: false \}\)/)
+    const folders = executable(readRepo('electron', 'projectFolders.cjs'))
+    expect(folders).toMatch(/return slug\(project\?\.folder_slug\) \|\| slug\(project\?\.title\) \|\| fallback\(PROJECT_FALLBACK, project\?\.id\);/)
+    expect(folders).toMatch(/const slug = \(value\) => fileSlugify\(String\(value \?\? ''\)\);/)
+    expect(folders).toMatch(/path\.join\(rootBase, projectSlugOf\(bundle\?\.project\)\)/)
+    expect(folders).not.toMatch(/path\.join\(rootBase, bundle\.project\?\.folder_slug/)
   })
 
   it('🚨 HIGH: and at both writers — the create route and the PATCH spread', () => {
-    expect(main).toMatch(/folder_slug:\s*fileSlugify\(String\(req\.body\.folder_slug/)
+    expect(main).toMatch(/folder_slug:\s*projectSlugOf\(\{ id: newProjectId, folder_slug: req\.body\.folder_slug/)
     expect(main).toMatch(/if \('folder_slug' in req\.body\)/)
   })
 
@@ -1244,12 +1332,17 @@ describe('review fixes — S40', () => {
     // The renderer is served from http://127.0.0.1:<port> by this same Express
     // app, so bytes returned as text/html execute as script on WILSON's own
     // origin — with the Supabase session in that origin's localStorage.
+    // F9: the route hands the row's type to sendMedia (mediaSend.cjs), which
+    // types every file it sends through the allowlist and nosniffs it — served
+    // in mediaSend.test.js (text/html and SVG answer application/octet-stream).
     const route = sliceRoute(main, "managed-files/:id/stream'")
-    expect(route).toMatch(/safeMediaContentType\(mf\.mime_type\)/)
-    expect(route).toMatch(/X-Content-Type-Options', 'nosniff'/)
-    expect(route).not.toMatch(/setHeader\('Content-Type', mf\.mime_type/)
+    expect(route).toMatch(/sendMedia\(res, diskPath, \{ mime: mf\.mime_type/)
+    expect(route).not.toMatch(/setHeader\('Content-Type'/)
+    const sender = executable(readRepo('electron', 'mediaSend.cjs'))
+    expect(sender).toMatch(/res\.setHeader\('Content-Type', safeMediaContentType\(mime\)\)/)
+    expect(sender).toMatch(/X-Content-Type-Options', 'nosniff'/)
     // SVG matches the media shape and is scriptable, so it is excluded by name.
-    expect(main).toMatch(/if \(m === 'image\/svg\+xml'\) return 'application\/octet-stream'/)
+    expect(sender).toMatch(/if \(m === 'image\/svg\+xml'\) return 'application\/octet-stream'/)
   })
 
   it('🚨 the stream route refuses a SOFT-DELETED row', () => {
@@ -1280,9 +1373,10 @@ describe('review fixes — S40', () => {
     // mf.id is client-chosen on create, and the cache is shared with
     // `asset-<id>.jpg` / `<entity>-<id>.jpg`, which are served from cache
     // without re-checking their source. Containment stops traversal, not
-    // collision.
-    expect(main).toMatch(/const UUID_RE =/)
-    expect(main).toMatch(/if \(!UUID_RE\.test\(String\(mf\.id\)\)\)/)
+    // collision. F9: beside the one route that needs it (posters.cjs).
+    const posters = executable(readRepo('electron', 'posters.cjs'))
+    expect(posters).toMatch(/const UUID_RE =/)
+    expect(posters).toMatch(/if \(!UUID_RE\.test\(String\(mf\.id\)\)\)/)
   })
 
   it('🚨 HIGH: extractFrame has ONE deadline for the whole call', () => {
@@ -1315,11 +1409,14 @@ describe('review fixes — S40', () => {
     // ⚠️ Strengthened after a breaker proved the first version vacuous: it
     // matched the CONSTANT's name, which survives deleting the code that
     // actually records a failure. Assert the write AND the read.
-    expect(main).toMatch(/videoThumbFailedAt\.set\(thumbPath, Date\.now\(\)\)/)
-    expect(main).toMatch(/if \(failedAt !== undefined && Date\.now\(\) - failedAt < VIDEO_THUMB_FAIL_TTL_MS\)/)
+    // F9: generateVideoThumbOnce is posters.cjs's ffmpeg arm now.
+    const posters = executable(readRepo('electron', 'posters.cjs'))
+    expect(posters).toMatch(/videoThumbFailedAt\.set\(thumbPath, Date\.now\(\)\)/)
+    expect(posters).toMatch(/if \(failedAt !== undefined && Date\.now\(\) - failedAt < VIDEO_THUMB_FAIL_TTL_MS\)/)
     // …but "no binary installed" is a MACHINE state the user can change by
     // dropping a file in, not a property of this video.
-    expect(main).toMatch(/if \(out\.reason !== 'ffmpeg_missing'\)/)
+    expect(posters).toMatch(/if \(out\.reason !== 'ffmpeg_missing'\)/)
+    expect(main).not.toMatch(/function generateVideoThumbOnce\(/)
   })
 
   it('🚨 resolveFfmpegPath demands a FILE, not merely something that exists', () => {

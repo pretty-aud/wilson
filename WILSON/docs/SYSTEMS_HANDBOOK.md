@@ -173,7 +173,8 @@ starts in the app (`startSignedDownload` → `wilson:download-url` →
 keeps its plain link).
 **Every channel the preload bridges answers WILSON's page only** (D3,
 2026-10-29; `electron/ipcGate.cjs`, `docs/design/RECONNECT_DESIGN.md` §14),
-the second lock behind the window's: the 51 channels are registered through
+the second lock behind the window's: the 50 channels (51 until F12 removed
+`zoom-get`, which nothing called, 2026-11-18) are registered through
 one gate (`ipcMain` in `main.cjs` is the gate; the updater is handed it),
 which asks D1's rule first — the main window's own `webContents`, its top
 frame, this launch's origin — and answers any other sender `null` at once,
@@ -191,9 +192,11 @@ Window close is intercepted and handed to the renderer as a `close-requested`
 event unless `_forceClose` is set (`main.cjs:2142-2146`) — the updater sets that
 flag before `quitAndInstall()`.
 
-**Single instance (B3, 2026-09-07).** `app.requestSingleInstanceLock()` is taken
-immediately after the Squirrel guard — after, because an installer run is a
-legitimate second process. A second launch quits, and the running app's
+**Single instance (B3, 2026-09-07).** `app.requestSingleInstanceLock()` is the
+first thing a launch decides. (Until F12, 2026-11-18, a Squirrel guard sat
+above it. It went with Electron Forge: it acted only on a `--squirrel-*`
+argument, and the installer that ships is electron-builder's NSIS, which
+starts the app with `--updated` at most.) A second launch quits, and the running app's
 `second-instance` handler restores, shows and focuses the existing window; the
 flag is checked again at `whenReady` because `app.quit()` only STARTS the
 shutdown. Before this, two copies ran against the same `userData` directory,
@@ -212,7 +215,7 @@ Created inside `startLocalServer(distPath)` (`main.cjs:140-2086`).
 | Bind | `listen(0, '127.0.0.1')` — **loopback only**, never reachable off-host | `main.cjs:2079` |
 | Port | OS-assigned ephemeral; read back and used as the window's own origin, so no port-discovery IPC exists | `main.cjs:2079-2082, 2121` |
 | CORS | Narrowed (B3) to the renderer's own origin, `credentials: true`; a missing `Origin` is allowed because a same-origin `fetch`, a plain `<img>` and a `<video crossOrigin>` all send none | `electron/localToken.cjs` `localCorsOptions` |
-| Body limit | `express.json({ limit: '50mb' })`; no multipart parser — uploads ride base64 inside JSON | `main.cjs:144` |
+| Body limit | `express.json({ limit: '50mb' })`; no multipart parser. A file upload does not ride it: it streams to `PUT …/files-stream` (§12.1; F12 removed the base64-in-JSON POST, 2026-11-18). The project row still does, with the base64 deck attachments older projects carry | `main.cjs:144` |
 | Static | `express.static(dist)` + an Express-5 catch-all `GET /{*splat}` → `index.html` | `main.cjs:2074-2077` |
 | Authentication | **A per-launch token on every `/api` route** (B3): 32 random bytes, header `x-wilson-local-token` OR an httpOnly cookie, constant-time compare, bare 401. Static shell deliberately unguarded | `electron/localToken.cjs`, `src/lib/localServerFetch.js` |
 
@@ -226,12 +229,12 @@ roughly 144 endpoints at runtime.
 | O.T.T.E.R. content | `GET/POST /api/software`, `…/:slug/subjects` (**incl. `PUT …/subjects/:sub`, S30**), `…/hotkeys`, `…/functions`, `…/nodes`, `…/progress`, `…/references`, `…/corrections`, `GET /api/export-all` | O.T.T.E.R. local mode |
 | O.T.T.E.R. quiz history | `GET/POST /api/otter/quiz-history` (**S30 — not per course, and the one `/api/otter/` route that is NOT cloud-only**) | O.T.T.E.R., both backends |
 | O.T.T.E.R. settings | `GET/POST /api/otter-settings`, `GET/POST /api/agent-skills` | Settings, agent |
-| Shared utilities | `POST /api/fetch-url`, `POST /api/fetch-raw`, `POST /api/extract-pdf` | O.T.T.E.R. references; RABBIT rate-card import; RABBIT intake |
+| Shared utilities | `POST /api/fetch-url`, `POST /api/fetch-raw`, `POST /api/extract-pdf` (since F13 mounted from `electron/pdfText.cjs`: a PDF's words page by page, a blank line between, no marker line; 422 in plain words for a file that is not a PDF or is locked with a password; `pdf-parse` loads on the first call and needs its native canvas binary) | O.T.T.E.R. references; RABBIT rate-card import; RABBIT intake |
 | R.A.B.B.I.T. projects | `GET/POST /api/rabbit/projects`, `GET/PATCH/DELETE /api/rabbit/projects/:id` | RABBIT local mode |
 | R.A.B.B.I.T. sub-entities | factory-generated POST/PATCH/DELETE for phases, tasks, dependencies, task-links, asset-versions, comments, ingestion-runs, team-assignments, budget-versions, expenses, budget-lines, budget-actuals, scenes, shots, levels, experiences, milestones, project-team | RABBIT |
 | Files | `POST /api/rabbit/projects/:p/files`, `…/files/:id/download`, PATCH/DELETE, `…/files/:id/events`, `…/file-events`, `…/files/relink-scan`, `…/files/relink-apply` | RABBIT attachments + relink |
 | Managed files | `GET/POST /api/rabbit/projects/:p/managed-files`, PATCH/DELETE (`?hard=true`), `…/:id/thumbnail`, `…/import-folder` | RABBIT production media |
-| Thumbnails | `…/assets/:id/thumbnail`, and the same for scenes/shots/levels/experiences | RABBIT galleries |
+| Thumbnails | `…/assets/:id/thumbnail`, and the same for scenes/shots/levels/experiences (since F9 mounted from `electron/posters.cjs` with the managed-file poster GET and POST) | RABBIT galleries |
 | Workspace-scoped stores | `…/workspaces/:id/rate-cards`, `…/team-members`, `…/task-templates` (+ entry/dept-default routes) | Rate Card, Team, Templates |
 
 **The project file, kept in memory, written whole (F3, 2026-10-31;
@@ -484,11 +487,11 @@ stores and their record together.
 |---|---|---|
 | `wilsonSession.{save,load,clear}` | `wilson:session-{save,load,clear}` | safeStorage-encrypted Supabase session. Fails **closed** when the OS keychain is unavailable — `save` returns `{ok:false, reason:'no_keychain'}`, `load` returns `null`. None of the three ever falls back to plaintext (`main.cjs:2419-2451`). |
 | Window | `window-{minimize,maximize,close,force-close}`, `close-requested` | Custom title bar |
-| Zoom | `zoom-{in,out,reset,get}`, `zoom-reset-notify` | Zoom control |
+| Zoom | `zoom-{in,out,reset}`, `zoom-reset-notify` | Zoom control (each of the three answers the new level; `zoom-get` had no caller and went with F12) |
 | Updates | `wilson:update-{state,check,download,install}`, `wilson:update-status` | §11 |
 | Drive | `rabbit:{read,write}-gdrive-{config,tokens}`, `rabbit:clear-gdrive` | Google Drive credentials |
 | Files | `rabbit:pick-directory`, `rabbit:pick-files`, `rabbit:pick-image`, `rabbit:copy-file` (+ `rabbit:copy-progress`), `rabbit:get-file-stats`, `rabbit:open-in-explorer`, `rabbit:ensure-project-folder`, `rabbit:{read,write}-files-config` | RABBIT file plane |
-| Thumbnails | `rabbit:{generate,clear}-{asset,entity}-thumbnail` | Sharp-based cache |
+| Thumbnails | `rabbit:{generate,clear}-{asset,entity}-thumbnail` | The poster cache: since F9 thin calls into `electron/posters.cjs` (names, arguments and answers unchanged; OUTSTANDING F9-04 weighs removing them) |
 | Data | `rabbit:archive-local-data` | Post-migration archive + clear |
 | Diagnostics | `wilson:sentry-test` | Manual main-process Sentry throw |
 
@@ -590,14 +593,30 @@ Login is **username-first**: a user types a workspace username, not an email.
 | # | Step | Where |
 |---|---|---|
 | 1 | Client validates the username shape `^[a-z0-9][a-z0-9._-]{1,31}$` before any network call | `LoginScreen.jsx:149` |
-| 2 | `POST /functions/v1/resolve-login` with `{username}` (+ optional `workspace_slug`) | `LoginScreen.jsx:36` |
+| 2 | `POST /functions/v1/resolve-login` with `{username}` (+ optional `workspace_slug`) | `signIn.js` `resolveLogin` (F11; `LoginScreen.jsx` before) |
 | 3 | Server looks up `workspace_members` joined to `workspaces` on username + `is_active` + not-deleted, `.limit(2)`, and resolves the email via the service-role admin API | `resolve-login/index.ts:135-169` |
 | 4 | On a miss, the client still calls `signInWithPassword` against a fabricated `__miss+<uuid>@invalid.local` address, so timing and code path are identical to a real attempt | `LoginScreen.jsx:160` |
 | 5 | `supabase.auth.signInWithPassword` — GoTrue itself. The access-token hook fires here and bakes the claims into an **ES256** JWT | `LoginScreen.jsx:162` |
-| 6 | If the account has a verified TOTP factor and the session is not already `aal2`, the UI enters the MFA stage: `mfa.challenge` → `mfa.verify` | `LoginScreen.jsx:170-231` |
+| 6 | If the account has a verified TOTP factor and the session is not already `aal2`, the UI enters the MFA stage: `mfa.challenge` → `mfa.verify` | `signIn.js` `mfaStepNeeded`, `verifyTotp` (F11; `LoginScreen.jsx` before) |
 | 7 | The client lists the user's workspaces (RLS-scoped). More than one → a chooser | `LoginScreen.jsx:68` |
-| 8 | `POST /functions/v1/issue-session` with the chosen `workspace_id`, then `refreshSession()` | `LoginScreen.jsx:52, 125` |
+| 8 | `POST /functions/v1/issue-session` with the chosen `workspace_id`, then `refreshSession()` | `signIn.js` `issueSession` (F11); `LoginScreen.jsx` completeSignIn |
 | 9 | Session persisted through `src/cloud/auth/sessionStorage.js` (§5.2) | — |
+
+> **F11 (2026-11-18): the steps are written once.** `src/cloud/auth/signIn.js` holds them: `verifyCompany`,
+> `resolveLogin(username, slug)`, `issueSession`, `mfaStepNeeded` and `verifyTotp`, with the device's last company
+> (`wilson.lastCompany`) and the `?company=` link. The login, the reset wizard, the workspace switcher, the MFA panel
+> and the operator console's sign-in use them; each screen keeps its own words, its order and its defences (the
+> fake-email sign-in at step 4, the one generic error). Every await in `signIn.js` is bounded at `AUTH_TIMEOUT_MS`
+> (15 s); what the screens still await bare is OUTSTANDING F11-09. Bounded now where they were not: the
+> company step and step 2 had no ceiling, and step 6's check for a verified factor (`getAuthenticatorAssuranceLevel`,
+> `listFactors`) had none and now answers a stall with the timeout sentence, never an aal1 sign-in. Requests go through
+> the one Edge Function caller (§4.6). **Forgot password (REV-05):** it sent `{ username }` alone, and a username in
+> two companies is a miss at step 3, so that person got no email while the wizard said one was on its way. It now
+> asks for the company the way the login does, at her answer of 2026-11-18 ("Show it, with 'Change company'"): the
+> device's last company, or the link's, shown above the username with *Change company*; a company field when none is
+> remembered. It verifies the company and sends `{ username, workspace_slug }`; a company step that cannot be
+> answered is the timeout sentence, never a guessed slug; the "sent" screen is the same for a hit and a miss
+> (`signInScreens.test.jsx`). Walkthrough 101, F11.
 
 `resolve-login` is deliberately uniform: a constant-time floor of 180 ms wraps
 **every** reply path, and the response body is always `{exists, email}` with
@@ -1105,8 +1124,15 @@ React, no adapter). Incoming rows are merged field by field: fields with an
 in-flight local write (the *pending-field set*, counted per `table:id`) keep
 the local value; everything else takes the incoming row. An `updated_at` stale
 guard drops an incoming row older than the local one. On `SUBSCRIBED` the
-client always fires a debounced refetch — including the first join — to close
-the missed-events window.
+client refetches the project on every join, the first included, to close the
+missed-events window. Since F5 (2026-11-17) the first join's refetch IS the
+open's one load: on the cloud an open waits for its project channel's join (at
+most `JOIN_WAIT_MS`, 500 ms, or the channel's error), then loads once, and the
+events the channel delivers while a load is out are kept and folded over its
+snapshot when it lands. A later join (a reconnect, a new topic epoch, an open
+the wait let through first) refetches, debounced, as before. A close, a
+sign-out, an adapter switch or a project trashed elsewhere supersedes an open
+still waiting or loading, so its snapshot and roster never land after it.
 
 **Yjs is used in exactly one place**: note bodies (§13.4). Nowhere else.
 
@@ -1132,9 +1158,27 @@ on it, `aiKeyCrypto.ts`, `storageSecretCrypto.ts` and `gatewayKeyCrypto.ts`
 > `resolve-login` among them since Track B B1. Each function's secrets by name, and what
 > production holds of each by the documents: `docs/PRODUCTION_RUNBOOK.md` (c).
 
+> **The client's side, F11 (2026-11-18): one caller.** Every request from the app and the operator console goes through
+> `callEdgeFunction(name, body, { token, anon, signal, timeoutMs, words, method, keepalive, raw })` in
+> `src/cloud/edgeFunctions.js` (sixteen hand-built fetches in twelve files before; `supabase.functions.invoke` is still
+> used nowhere). The helpers keep their names, signatures and answers (`callAI`, `uploadAIFile`, `presignStorage`,
+> `admin*`, the operator calls, the gateway's two; `inviteMember` is new, the two invite dialogs' one call). Its rules:
+> the token is the caller's (an auth event's, the sign-in's, the page's last moments), none (`anon`, resolve-login), or
+> one session read bounded at 15 s (`readSessionToken`: a stall is `session_stalled`, never "sign in again"); `res.ok`
+> is read once, before the body, and the body once with `json()`; a 2xx that is not a JSON object is `bad_answer`,
+> never a success; a ceiling is an AbortController joined to the caller's signal, and the caller's own abort is
+> rethrown. Words: the caller's own table first, then `EDGE_WORDS` (the network, a stalled session read, a timeout, an
+> unreadable answer, and `too_large` for F8's 413, which had no words: OUTSTANDING F8-06), then the caller's numbered
+> sentence. Ceilings, each said in its file: admin reads 15 s; admin writes and invites 60 s (a write cut short may
+> have landed, and the timeout's words say to check); the operator calls and storage-gc 420 s, and `callAI` and the
+> upload 600 s to the START of the answer only (past the platform's own run limit, so they end only a dead
+> connection; a stream is never bounded); the file store 15/120 s and the gateway 15/30 s as before; resolve-login and
+> issue-session 15 s. The storage calls keep none of their own (FX11's contract: the connection dot's probe passes its
+> own signal; OUTSTANDING F11-04). Edge Function calls stay outside the watchdog (`RECONNECT_DESIGN.md` §5).
+
 | Function | Caller | Guard | Job |
 |---|---|---|---|
-| `resolve-login` | `LoginScreen` (with `workspace_slug` since S43), `ForgotPasswordWizard` (without) | none (public, pre-auth) | Username (+ slug) → email, constant-time, uniform shape |
+| `resolve-login` | `LoginScreen` (with `workspace_slug` since S43), `ForgotPasswordWizard` (with it since F11, REV-05; without before) | none (public, pre-auth) | Username (+ slug) → email, constant-time, uniform shape |
 | `issue-session` | `LoginScreen`, `WorkspaceSwitcher` | `adminGuard.authenticate` since F8 (inline `getUser` before) | Seat `app_metadata.workspace_id` for the next refresh |
 | `invite-member` | `InviteMemberDialog`, `MultiInviteDialog` | `requireWorkspaceAdmin` (since S17) | Invite by email, create the membership row with `onboarded_at` null |
 | `admin-create-user` | Admin Terminal → `adminApi.js` | `requireWorkspaceAdmin` | Create a member with a show-once password; optional synthesized email |
@@ -1853,7 +1897,8 @@ SSE the first byte is immediate, the response deadline never bites, and the
 400 s wall clock governs instead. `src/cloud/anthropicStream.js` reassembles
 the stream client-side into the classic non-streaming message object, so
 O.T.T.E.R.'s single `callAnthropicAPI` wrapper changed internally and none of
-its six call sites did.
+its six call sites did. (Since F6 the wrapper lives in
+`src/tools/otter_v0.3.1/otterAI.js`, and the Validator calls it too.)
 
 **The in-stream error trap** — worth internalising, because it generalises:
 Anthropic can return HTTP 200 and then emit an SSE `error` event mid-generation
@@ -1973,6 +2018,35 @@ the last two, `admin-user-security`'s and `operator-ai-keys`' TS2352 (CI's run
 on `18d73eea`: "1 known errors in 1 groups … deno counted 1"; OUTSTANDING
 F1-01, F8-01).
 
+**The two install changes (F12, 2026-11-18; desktop-build C5).** Only the env
+and the install steps of the Vitest and Playwright jobs changed.
+
+- Both jobs set `ELECTRON_SKIP_BINARY_DOWNLOAD: '1'` at job level, so `npm ci`
+  no longer fetches Electron's binary (about 100 MB), which neither job starts:
+  `node_modules/electron/install.js` exits at once when it is set. Vitest
+  reads the desktop's files as modules or as text and never loads `main.cjs`
+  or `preload.cjs` as a module; the lock harness is plain Node; Playwright
+  starts the Vite dev server and the web build's preview. **A step added to
+  either job that runs `electron` must take the line out.**
+- The Playwright job keeps Playwright's browsers between the runs of one
+  branch. The key is the installed `playwright-core` version, the
+  distribution and the processor, with no restore-keys; its first word names
+  what "Install Chromium" installs and must change with that line. On a miss
+  the install step does what it always did and the folder is saved once it
+  has exited 0. On a hit the same command installs the system packages (they
+  are not cached) and downloads nothing. A cache belongs to its branch, so a
+  branch's first run misses; and on a session's branch (`po/**`), which is
+  pushed once, nothing is saved.
+- Measured on the branch's one run (`44439790489`): `npm ci` 20 s in the
+  Vitest job and 16 s in the Playwright job, against 16 to 24 s in the three
+  runs before. No saving shows there, because the lockfile changed and so that
+  run's npm cache was cold. "Install Chromium" took 95 s on its miss (26, 27
+  and once 566 s before). The first hit, run `44445385225` on the integration
+  branch: the cache restored in 3 s and nothing was saved, and "Install
+  Chromium" still took 432 s. The slow part of that step is the system
+  packages, which a hit installs as a miss does, so the cache saves only the
+  browser download, which is small (`docs/OUTSTANDING.md` F12-08).
+
 Repository secrets consumed (names only): `DEV_SUPABASE_URL`,
 `DEV_SUPABASE_ANON_KEY`, `DEV_PROBE_USERNAME`, `DEV_PROBE_PASSWORD`. The
 hosted jobs self-skip when any is missing, so fork PRs do not fail.
@@ -2004,10 +2078,12 @@ runs npm 11, sidesteps this by using `npm install` instead (§3.2).
 
 ### 7.4 There is no release pipeline
 
-Only `rls.yml` and `backups.yml` exist. `npm run dist` / `dist:publish` are
-local, manual commands that publish the installer straight to the B2 feed —
-there is no reviewed workflow building or publishing the artifact that
-`electron-updater` distributes (§17).
+Only `rls.yml` and `backups.yml` exist. `npm run dist` is a local, manual
+command that builds the installer; publishing it is by hand too (the feed is
+a `generic` provider, for which electron-builder has no uploader, so the
+`dist:publish` script uploaded nothing and F12 removed it, 2026-11-18;
+`docs/PRODUCTION_RUNBOOK.md` has the steps) — there is no reviewed workflow
+building or publishing the artifact that `electron-updater` distributes (§17).
 
 ---
 
@@ -2122,13 +2198,17 @@ is not a security log and there is no aggregation or alerting anywhere (§16).
 - **Status channel**: `wilson:update-status` carries
   `checking | available | not-available | downloading | downloaded | error |
   unsupported | disabled`.
-- **Forge/Squirrel degradation**: Forge's only maker is Squirrel, which
-  produces no `app-update.yml`. The updater degrades rather than throwing —
+- **A build with no `app-update.yml` degrades**: `npm run package`'s
+  unpacked build carries none (measured on Windows, F12, 2026-11-18;
+  electron-builder writes the file only with the installer). The updater
+  degrades rather than throwing —
   a missing `electron-updater` module reports `unsupported / module-missing`,
   and an error mentioning `app-update.yml` reports
   `unsupported / no-app-update-yml`. Unpackaged runs report
-  `disabled / dev` and never even require the module. Forge stays for dev
-  packaging; **NSIS is the only auto-updatable artifact.**
+  `disabled / dev` and never even require the module. Electron Forge and its
+  Squirrel maker, the other build that had no such file, were removed by F12:
+  electron-builder is the one packager, and **NSIS is the only auto-updatable
+  artifact.**
 
 *Known posture note:* `WILSON_UPDATE_URL` comes from an operator-writable,
 unsigned `env.json` and is passed to the generic provider with no scheme or
@@ -2244,7 +2324,7 @@ segment — for any caller that bypasses the client.
 
 | Provider | `storage_path` means | Read | Write | Web |
 |---|---|---|---|---|
-| `local_server` | A bare disk filename, **relative to whatever the project's files directory resolves to right now** — not portable on its own | Express download route → `sendFile` | Base64 JSON body → `writeFileSync` | ✗ |
+| `local_server` | A bare disk filename, **relative to whatever the project's files directory resolves to right now** — not portable on its own | Express download route → `sendFile` | The body streamed to `PUT …/files-stream` → a temp file renamed into place (`electron/projectFileStream.cjs`, the one upload route since F12 removed the base64 JSON POST) | ✗ |
 | `supabase` | The full object key inside the private `rabbit-files` bucket | `storage.download(path)` | `storage.upload(path, file, {upsert:false})` | ✓ |
 | `s3` (S37) | The **row-shaped** key (`projects/{id}/…`) — the workspace's bucket **prefix is deliberately NOT stored**: `files_money_provider_chk` reads the third segment, and a prefix edit must not orphan keys. The presign function prepends the prefix at resolution | presigned GET, direct to the customer's bucket; for DISPLAY (thumbnails, the preview, the player) a batch of GETs from `storage-read-urls` (P1, §12.7b) | presigned PUT, direct (`storage-presign` is the authorisation boundary; the secret never reaches any client) | ✓ |
 | `google_drive` | **Not a path** — the Drive file's opaque id | `files/{id}?alt=media` | Every write throws `readOnly()` | ✗ |
@@ -3178,6 +3258,20 @@ the sibling files download.** `mime_type` is client-writable and the renderer is
 served from `http://127.0.0.1:<port>` by this same Express app, so bytes
 returned as `text/html` would execute on WILSON's own origin.
 
+**One sender (F9, 2026-11-18).** Every file the Local Server answers with goes
+through `sendMedia` in `electron/mediaSend.cjs` (21 sends in six modules; only
+the SPA fallback's `index.html` is sent otherwise): the allowlisted type,
+`nosniff`, `Cache-Control: no-store` with `Pragma: no-cache` (TPN-CONT-003 and
+-019), Range and If-Range, `dotfiles: 'allow'` (containment is the caller's,
+decided first; a demo folder lives under `.wilson`), and a completion callback
+that ignores an aborted range. A range past the end answers 416 (it was 500 on
+this route). A media route's first line is `requireSameOrigin`, so a refused
+read writes no `downloaded` event: the files download and stream, this route,
+every poster, a private project's media and the office server's files answer
+the renderer only. One family keeps `send`'s own `public, max-age=0`: the bins'
+posters, which their route test pins (OUTSTANDING F9-01). Before F9 a cached
+thumbnail under a demo folder answered 500 (F3-01, S4a-06).
+
 #### ffmpeg
 
 **LGPL build, invoked as a separate executable, never linked.** That combination
@@ -3202,8 +3296,9 @@ and both ProRes and DNxHD decoders are in the LGPL build.
 
 **The binary is not in git** — the repo is public. `resources/ffmpeg/README.md`
 carries the install and which build to download. Packaged by
-**electron-builder** (`build.extraResources`), which is the packager that ships;
-`forge.config.cjs` does not.
+**electron-builder** (`build.extraResources`), the one packager since F12
+removed Electron Forge and `forge.config.cjs` (2026-11-18). A checkout with no
+binary staged builds with no `resources/ffmpeg/` folder at all.
 
 #### Limits, stated
 
@@ -3263,7 +3358,11 @@ NAMES AND SIGNATURES and asks the module where they resolve:
   H3: `resolveProjectFolder`, `ensureProjectFolders`, `mirrorProjectDatabases`
   and `resolveProjectFilesDir` join the RAW value; S40 hardened only
   `resolveProjectFolderRoot`, and a copied demo folder is a bundle somebody
-  else wrote), and rebases a stored `folder_root` that points OUTSIDE the
+  else wrote. Since F9 both resolvers are bindings of one,
+  `projectFolderOf(bundle, { mustExist })` in `electron/projectFolders.cjs`,
+  whose `projectSlugOf` re-slugifies the stored slug every time and is never
+  empty: a title like 東京 had made a project's folder the configured root
+  itself, OUTSTANDING F9-02), and rebases a stored `folder_root` that points OUTSIDE the
   open folder **and no longer exists** to `<folder>/projects/<slug>`,
   logging a `relinked` event in the bundle. A live folder elsewhere keeps
   its pointer (L9) but is NOT followed while a demo folder is open (review
@@ -3522,15 +3621,26 @@ about.
 Resources list and D.O.G.'s source set on every backend, so nothing an
 existing local project had was lost. Moving them is a deliberate one-time
 action: **Settings → RABBIT → "Move deck attachments into project files"**,
-dry run required first, per-file ceiling **32 MiB**, oversized files named and
-left in place, and each entry cleared from the array only after its upload
-returns — so a crash mid-run means a re-run moves exactly what is left.
+dry run required first, and each entry cleared from the array only after its
+upload returns — so a file whose upload failed stays, and a re-run moves
+exactly what is left. ⚠️ The row is saved once per project, after its last
+attachment: a run STOPPED inside a project (the app quit) has saved nothing for
+it, and the next run uploads that project's already-moved files a second time
+(`docs/OUTSTANDING.md` F12-21; this sentence said otherwise until 2026-11-19).
 
-⚠️ The ceiling is 32 MiB because `localServerAdapter.uploadFile` base64-encodes
-into a JSON body that `express.json({ limit: '50mb' })` caps — and Local Server
-is the only backend whose projects can hold legacy arrays at all, so a ceiling
-above ~37 MiB would never bind: those files would fail with a raw HTTP 413,
-counted as failures rather than named as oversize.
+**No size limit (her ruling of 2026-11-19).** Until then a file over 32 MiB was
+listed and left where it was. The limit had been sized to fit a base64 upload
+inside the 50 MB JSON body, and uploads have streamed since 2026-09-11 (F12
+removed the base64 route); its other reason named a D.O.G. budget no code
+applies (OUTSTANDING N1-01). F12 measured that it could only ever hold back a
+single attachment between 32 and about 37 MiB, because a legacy attachment is
+base64 on the project row and that row is still saved through the 50 MB limit,
+and she ruled in F12's chat, verbatim: "Remove the limit" (OUTSTANDING F12-01,
+closed). Every old attachment moves now; the report has no "too large" line.
+D.O.G. still warns, as before, that the AI may refuse a PDF over 32 MiB or a
+picture over 10 MiB, so a moved file that large gets that warning there. The
+budget of "20 files and 32 MiB in total" stated above is not applied by any
+code today (OUTSTANDING N1-01).
 
 **Two CORE flags with opposite defaults**, deliberately not unified — see
 §17's "Correctness" note. `runAttachmentMigration` is the one place they meet
@@ -4043,15 +4153,33 @@ prompt set. **D.O.G. is not part of the agent system.**
 
 **Pipeline**: uploaded files and/or the open RABBIT project's attachments →
 assembled into a message array → one of eight `callAI()` calls → a
-marker-delimited text response → `parseSlideContent()` extracts TITLE,
-SUBTITLE, LAYOUT STRUCTURE, COPY, VISUAL STYLING, REQUIRED ASSETS and
-COMPONENT GEOMETRY → `correctGeometryIconOrder()` fixes icon-above-title
-stacking on title layouts → held as tabs → exported.
+marker-delimited text response → split into slides by `splitSlides()`, which
+frames each slide and has `correctGeometryIconOrder()` fix icon-above-title
+stacking on title layouts → held as tabs → `parseSlideContent()` extracts
+TITLE, SUBTITLE, LAYOUT STRUCTURE, COPY, VISUAL STYLING, REQUIRED ASSETS and
+COMPONENT GEOMETRY wherever a slide is drawn or exported.
+
+**One reading of the slide format** (`parser.js`, F6): `slideHeader` and
+`slideTitle` are the header and the title for generation
+(`parseOutputToPages`) and `parseSlideContent`; `frameSlide`, the 63-`═`
+frame, is shared by generation and the History import, which keeps its own
+header and title readers; `parseAssetLine` reads an asset line for the placed
+assets and the image prompts. Generation and the import still accept
+different shapes (`splitSlides(text, { as })`): where their copies disagreed,
+unifying them would have changed an output, so each kept its reading, pinned
+side by side in `parser.test.js` and recorded as OUTSTANDING F6-01 to F6-06
+(generation loses the body under a ruled `[LAYOUT TYPE: …]` header; the
+import runs a `SLIDE #X` slide into the next; and four smaller ones). The
+visualiser reads its asset frames its own way.
 
 The eight calls: theme colours, single-slide generation, single-slide
 regeneration, full-deck generation (with up to 3 **continuations** when
 `stop_reason === 'max_tokens'` — a continuation loop, not an error retry),
-AI rewrite, rewrite redo, image prompts, and a deck visual description.
+AI rewrite, rewrite redo, image prompts, and a deck visual description. The
+rewrite and its redo send one request (`rewriteRequest` in
+`prompts/rewritePrompts.js`, F6), each under its own model key; the "deck
+context plus the first two text uploads" excerpt is `deckExcerpt` there,
+also used by the theme colours.
 
 **Exports**:
 
@@ -4065,11 +4193,21 @@ AI rewrite, rewrite redo, image prompts, and a deck visual description.
 
 The output format is **locked by default, not immutable**: the format and
 system-prompt textareas are editable state gated behind `formatTabLocked` /
-`promptsTabLocked`, both defaulting to `true`, with a Lock/Unlock toggle. Treat
+`promptsTabLocked`, both defaulting to `true`, with a Lock/Unlock toggle.
+Since F6 (REV-04, her answer "Make them work") the two Generation Rules boxes
+and the Single Page and Full Deck Export Schema boxes are what single-slide
+and full-deck generation send (`composeSinglePageInstructions`,
+`composeFullDeckInstructions`: the rules with `{{EXPORT SCHEMA}}` where the
+format goes, the single-page format with `{{SLIDE NUMBER}}` and
+`{{LAYOUT NAME}}`), starting from exactly the text sent before; Regenerate keeps
+its built-in rules; the Visual Deck and Image Prompt schemas are the layouts of
+files D.O.G. writes, read-only. Edits last until WILSON restarts. Treat
 the three canonical filenames and their structure as a contract — downstream
 tooling consumes them.
 
-**Slide geometry** (`prompts/rules.js`): canvas **720 × 405 pt**; margins 36 pt
+**Slide geometry** (the generation rules' COMPONENT GEOMETRY rule, in the
+Generation Rules boxes' text; `prompts/rules.js`, an older copy that was never
+sent, is gone since F6): canvas **720 × 405 pt**; margins 36 pt
 left/right, 30 pt top, 35 pt bottom, 15 pt gutters; safe area x ∈ [36, 684],
 y ∈ [30, 370] (648 × 340 pt of content). Frame types: `image_placeholder`,
 `video_placeholder`, `infograph_placeholder`, `timeline_placeholder` (all
@@ -4596,6 +4734,22 @@ documents. The progress UI is time-thresholded — "Sending request…" →
 "Searching the web…" → "Reviewing sources…" → "Writing…" → "Finalizing…" —
 with a **"Still working…"** state past 45 s.
 
+**One generation pipeline** (`otterAI.js`, F6; `prompts.js` stays prompt
+text with no imports, which `scripts/probes/generation-e2e.mjs` loads under
+plain node): the five paths — the course
+screen's outline and single subject, the agent's outline and single subject,
+and a stub filled — were two copies of one pipeline plus a third, already
+drifted. They now share `generateCourseOutline` (`buildCourseMessage`),
+`createCourse`, `courseStubs`, `generateSubject` (`buildSubjectMessage`,
+`parseModelJson`, `normalizeSections`, `subjectSources`) and
+`mergeSubjectDocuments`. Each path keeps its guards, timer, phases, errors,
+navigation and literal model key, and **its own save beside its share
+reminder** (design §5.9, judged by `NewSubjectShareReminder.test.jsx`):
+`generateSubject` builds the record and saves nothing. F6 fixed three drifts:
+a takeaway the model sends as one string is kept on every path, the agent's
+node hint has its type list again, and the agent course's cut-off sentence
+is the course screen's. `otterGeneration.test.js` pins the requests.
+
 **Fork and the change-request lifecycle.** Using a company-standard course
 **forks a personal copy** (`otter_fork_course`), so the official version stays
 pristine and admin edits never change a course underneath someone mid-study.
@@ -4695,9 +4849,24 @@ within one user's folder, and two visible courses in a shared workspace can
 legitimately share one. This is safe because O.T.T.E.R. looks courses up by
 name and treats the slug as an opaque key.
 
-**Validator**: queues lessons, calls Sonnet 4 with web search (`max_uses` 5),
-recursing on `stop_reason === 'tool_use'` to let search results resolve, and
-produces a grade, an accuracy percentage and findings marked
+**Reading an answer**: `otterFetch` resolves for every status, and
+`res.json()` throws on a body that is not JSON (the local server's HTML error
+page), so a read before `res.ok` turned an authored refusal into
+`Unexpected token '<'`, and a read without it took a JSON refusal as data.
+Every read in the files F6 converted (O.T.T.E.R.'s, and the Admin Terminal's
+change requests) uses the one reader in `adapters/otterRoutes.js`:
+`readBody(res)` where the site holds `res` and checks `ok`, `okBody` for a load
+that falls back, `needBody` for a read whose failure must stop its caller,
+and `otterCall`, `shareCall`'s shape. `otterRoutes.test.js` bans `.json()`
+from the files that read O.T.T.E.R.'s answers; `petKnowledge.js` keeps its
+own `readJson`, which reads the status first, and two files outside
+O.T.T.E.R. still read its answers with `.json()` (OUTSTANDING F6-10).
+
+**Validator**: queues lessons, calls the model with web search (`max_uses` 5)
+through O.T.T.E.R.'s one wrapper (a paused search resumed at most 3 times,
+a 429, 503 or 529 (or an "overloaded", "rate limit" or "capacity" message) retried; the reply is read from its last text block by
+`textFromMessage`; until F6 it kept a copy that read the first), and produces a grade, an accuracy percentage and
+findings marked
 `accurate` / `inaccurate` / `unverifiable`, with a follow-up "request fixes"
 call. **Results are session state and are not persisted anywhere.**
 
@@ -4859,6 +5028,30 @@ holidays and zoom levels; Budget is a 13-tab spreadsheet (Summary, by
 Phase/Role/Asset/Scene/Shot/Level/Experience, Custom, Crew, Talent, Expenses,
 Client View).
 
+**One piece for each thing the views share (F10, 2026-11-18).** The Tasks, Assets, Levels/Experiences and
+Scenes pages draw their inline editors, bulk pickers and delete questions with the kit's own: `useInlineText` (a
+hook that draws: each view's editor, under the name its suites pin, calls it with its own words, field and read-only
+elements, so the lanes' sheets and guards keep reading the classes and `data-*` in the view's source and a table row
+keeps one component an editor — F4's render counts), `BulkSelect` ("None" answers null), `Confirm` (the one
+confirm-width question; `ListConfirm` and `useAsk` draw it), `FieldLabel` and `useOptionalToast`. Enter and blur
+commit the trimmed draft once, Escape reverts and is marked handled and stopped, and focus comes back to the words
+(P1-06). 🚨 Browser rules jsdom cannot show (F10 review rounds 1 and 2, measured in Chromium): a blur's close renders
+INSIDE the browser's focus change, while `<body>` has focus, so the editor tells `useFocusBack` where a closing blur
+goes — 'away' (to a control, the blur's `relatedTarget`: focus stays there, or the Tab or the click lands on the
+words) or 'nowhere' (no target, or an element that holds the field: a kit Dialog's surface, which a click on nothing
+in the window focuses) — and after 'nowhere' the words take it back without a scroll (a scroll moved a re-sorted list
+under the pointer between press and release, and the click was lost). Enter is marked handled, or its keypress clicks
+the words focused back in the same press and reopens the editor. The kit Dialog's Tab trap treats any focused element
+inside it that its list leaves out (a span focusable by script only, a button that disabled itself, a stepper focused
+by a click) as a place in the order. The glue around each table's views is one hook, `views/tableViews/useTableScreen.jsx` (`useTableTab` once a
+tab, `useTableScreen` once a table: the Scenes tab has two). The provider's twelve writers for the four 0040
+entities come from `state/entityMutators.js` (eleven from one factory, `deleteScene` by hand), each in its own
+`useCallback` with the dependencies it always had; an add de-duplicates by id for all four. The scene, shot, level
+and experience windows share their behaviour (`views/entity/useEntityWindow.jsx`: the drafts, focus back, D21's
+question — off for Levels and Experiences until Audrey says, OUTSTANDING F10-02 — the leave guard, the opener) and
+their thumbnail writers (`views/entity/entityThumbnail.js`, the desktop's `generateEntityThumbnail` /
+`clearEntityThumbnail`); each window keeps its own markup (F10-13: one markup, one table and one gallery are left).
+
 **The adapter layer is the rule.** All RABBIT data access goes through one
 adapter interface with three implementations — `supabaseAdapter`,
 `localServerAdapter`, `googleDriveAdapter` — and nothing may bypass it. Mode is
@@ -4866,6 +5059,42 @@ chosen at boot: if `hasLocalServer()` is false the mode is **forced** to
 `supabase` regardless of any saved preference; otherwise the saved mode wins,
 defaulting to `local_server`. Google Drive is read-only in v0.1 and its write
 methods throw a generic `readOnly()`.
+
+**What the app reads, and how often (F5, 2026-11-17).** The roster and the rate
+card are module-level stores (`src/lib/readCache.js`, read through
+useSyncExternalStore): one entry per person and company (and adapter), one
+read for every reader that mounts with it, a generation so a late answer never
+lands for the next person, and an entry dropped once its last reader leaves.
+An edit's refusal is the editing reader's own error, not the entry's.
+The cloud roster is `useWorkspaceMembers`' entry; `useTeamMembers` maps the same
+entry on the cloud (`teamMembersFromDirectory`; the adapter has no
+`listTeamMembers` any more) and reads the Local Server's registry once
+elsewhere; R.A.B.B.I.T.'s workspace channel reloads it once per
+`workspace_members` event or (re)join (`noteRosterEvent`). `useRateCard` holds
+the cards per person and company and each card's entries and department
+defaults per card; the card a reader shows stays its own; an edit changes the
+card's one entry, so every reader redraws with no read; and since no channel
+event carries a rate card, a reader that mounts more than 2 s after the last
+read reads it again (one read, shared), so a view opened later shows the
+server's rates, a revoked grant included. A project open is one
+load (§4.5); that load reads the comments on the project's own rows only (the
+project, its phases, assets and tasks: comments have no `project_id`) and the
+project roster once (`projectMembers` beside `teamAssignments`; on the cloud
+`ctx.teamAssignments` is derived from the roster, so a seat change reaches every
+reader at once). A token refresh, or the SIGNED_IN auth-js sends on a return to
+the window, reads nothing when the person and the company (the token's claim)
+are the ones already listed, and a status that says the same keeps its object.
+Every collection is read through one paged reader (`read<Kind>With`, 1,000
+rows a page, `id` closing the order) by `loadProject` and its list method
+alike: phases, assets, tasks, scenes, shots, levels, experiences, milestones and
+folders. A create reads the true folder tree (the bundle's folders and scenes
+are not kept live: no channel event moves a folder, and scenes are not
+broadcast), and a shot's scene ensure shares the tree the shot's call read, so
+a New shot reads it once, not twice. A drop of files passes one batch: the
+container's folder, the INVOICES folder and a shot's scene are read once per
+drop when found; the project's privacy is read for every file, and a privacy
+probe that fails refuses the file (it fails closed: "not private" would send
+a private project's media to the cloud).
 
 **Realtime and merge** — see §4.5. Presence rides the same channels; the LIVE
 pill shows orange LIVE / grey SYNC / red SYNC ERR.
@@ -5006,7 +5235,8 @@ Every failure the adapter throws carries the route's `status` and `code`.
 The view is `views/BinsView.jsx` with `views/bins/*` — its keys and the OS
 drop are bound on the document while the tab is mounted, so they survive
 the focused control unmounting; the pure logic is `bins/binMedia.js`
-(the vocabulary, mirrored from the server and pinned by a parity test) and
+(the vocabulary; since F9 the server's copy is generated from it,
+`electron/rules/binMedia.cjs`) and
 `bins/binSelectors.js`. **Shot takes** (milestone 2, `bundle.shotTakes`)
 assign bin files to shots many-to-many: a row per (shot, file) with a `role`
 (`primary` — one per shot that has any — `part` or `alt`), a `position` and
@@ -5098,8 +5328,24 @@ backfill gave every
 project with scenes or shots "Shot list 1 · v1", active, in the cloud (the
 migration) and on the Local Server (on read, once, for bundles that predate
 the keys). The Local Server routes live in `electron/rabbitShotLists.cjs`;
-the pure model in `state/shotListModel.js`; the API is documented in
-`docs/sessions/handoffs/po-s3a-2026-09-30.md`.
+the pure model in `state/shotListModel.js` (since F9 the routes' backfill
+order is the model's own, generated into `electron/rules/shotLists.cjs`);
+the API is documented in `docs/sessions/handoffs/po-s3a-2026-09-30.md`.
+
+**The desktop's rule copies (F9, 2026-11-18).** A synchronous Local Server
+route cannot import an ES module, so the renderer's rules were kept a second
+time by hand in CommonJS, eight parity tests holding the pairs. Now
+`scripts/build-electron-rules.mjs` (`npm run build:rules`) bundles each rule
+module with esbuild (CommonJS, for node, only the names the desktop uses) into
+`electron/rules/` — `taskItems`, `tableViews`, `shotLists`, `otterMerges`
+(O.T.T.E.R.'s two library merges, which `main.cjs` kept inline) and
+`binMedia` — and the twins `require` them. The files are committed, so a
+checkout, the dev run, CI and a packaged build (electron-builder packs
+`electron/**/*`) need no step; `src/lib/electronRules.test.js` rebuilds them
+in memory and fails while one is stale. After changing a rule module, run
+`npm run build:rules`. Two twins stay hand-written: the folder rules in
+`main.cjs` and `VIDEO_EXTENSIONS` (OUTSTANDING F9-05), still held by
+`folderParity.test.js` and `videoThumbnails.test.js`.
 
 ### 13.4 The shell and the shared surfaces
 
@@ -5123,6 +5369,22 @@ five-phase ~2.1 s transition before flipping the visible page.
 >    component cheap and push the expensive hook into a child that mounts only
 >    *after* the role check — and inside that child, hand each section an
 >    `isActive` prop so its own fetch waits for first activation.
+
+**Parts of pages load on their first open (F11, 2026-11-18).** The pages are still all mounted at once; three PARTS
+most launches never open are their own chunks, loaded by `LazyPart` (`src/components/LazyPageBoundary.jsx`:
+M.O.T.H.'s surface shape, once — an attempt, `lazy()` per attempt, the boundary keyed on it, `Suspense` with one
+waiting line): the three migration panels on the Settings Storage tab's first open (`SettingsPage.jsx`), the Admin
+terminal's seven sections when an admin's body first draws (one chunk through `AdminTerminal/adminSections.js`; the
+gate, the nav and the stylesheet stay in the page, so a person who is not an admin never loads them), and the Notes
+editor on the Dashboard's Notes tab's first show, mounted from then on so its Y.Doc is kept (`DashboardPage.jsx`; a
+note asked for from elsewhere still opens it, MO3). A part that cannot load — offline on the web, or a window left
+open across a deploy — is "*<name>* could not open." in its own place with *Try again* (a new load) and *Reload the
+page*; on the light Settings page it takes the kit's light treatment. The boundary also holds a part that throws
+after it loaded (the whole pane, OUTSTANDING F11-12). A part drawn again after it loaded once (Settings mounts its
+tab's body anew at each visit) is drawn at once, with no waiting line. The desktop reads its chunks from disk.
+`LazyPageBoundary.test.jsx` walks the static imports from `main.jsx` and finds none of the eleven files. What stays in
+the main chunk: the editor stack, through D.O.G.'s references (OUTSTANDING F11-01), and `binsMigration.js`, through
+R.A.B.B.I.T.'s Help (F11-02).
 
 **A render of App no longer renders every page (F4, 2026-11-13).** The pages
 (Home, Projects, Rate card, Team members, Dashboard, Help, Settings' bridge,
@@ -5225,9 +5487,21 @@ either direction:
 | `admin.terminal.access`, `member.invite`, `member.remove`, `member.role.change`, `member.grants.change`, `project.delete`, `rate_card.edit`, `workspace.settings.write` | ✓ | | |
 
 `usePermissions()` decodes the JWT directly (the claims are already in the
-token; there is no need to call `getUser()`) and re-reads on
-`onAuthStateChange`, so a workspace switch or token refresh propagates without
-a reload. `PermissionGate` takes exactly one of `requires` (an action) or
+token; there is no need to call `getUser()`) and follows every auth event, so a
+workspace switch or token refresh propagates without a reload. Since F5
+(2026-11-17) it reads ONE store, `src/cloud/auth/authSnapshot.js`: the first
+reader attaches one auth listener (synchronous: auth-js awaits it inside its
+lock) and one priming read, the store follows `heldSession`, and it detaches
+once the last reader leaves; a priming read answered after an auth event is
+not applied. Its permission fields are one object that changes only when one
+of them does, so a token refresh redraws no reader (before F5, each of the 38
+call sites subscribed, read the session and redrew on its own). The active
+company is the access token's claim everywhere (`workspaceFromSession`: the user
+object's `app_metadata` only when no token decodes): the onboarding check, the
+`app_events` row, the O.T.T.E.R. migration panel, model overrides, the
+connection dot and R.A.B.B.I.T.'s workspace channel all read it. The
+network-bound token readers still call `getSession()` (it refreshes an expired
+token). `PermissionGate` takes exactly one of `requires` (an action) or
 `requiresPlatformOperator`, and renders its fallback while permissions are not
 yet `ready` — so privileged UI never flashes at cold boot.
 
@@ -5300,7 +5574,9 @@ for an Escape a layer above already handled, so one Escape closes one layer.
 
 **Team Members** reads `workspace_members` through the `workspace_directory`
 RPC — not RABBIT's legacy local `team_members` entity. It has roster liveness
-over the workspace channel, an assigned-projects column fed by a second
+over the workspace channel (since F5 the one roster every page and picker
+shares, reloaded once per member event or channel join: §13.3's "What the app
+reads"), an assigned-projects column fed by a second
 subscription, a Day Rate column shown only to admins with rate access, three
 saved views (Admin/Manager/User) each filtered to *your role or below*, and a
 roster CSV export mirroring exactly the visible columns. Deactivation prefers
@@ -5382,9 +5658,13 @@ signalling uses props, counters or context.
 
 **Design tokens (S43).** Two shared modules, both with contrast tests that
 carry FAILING CONTROLS so a regression fails a test rather than shipping:
-`src/cloud/auth/AuthShell.jsx` (auth surfaces) and
-`src/components/lightSurface.js` (light pages — Home, Settings, Projects, Rate
-Card, Team Members, Dashboard, Admin Terminal, Help).
+`src/cloud/auth/AuthShell.jsx` (auth surfaces) and `src/ui/tokens.js` (every
+other surface, the light pages among them — Home, Settings, Projects, Rate
+Card, Team Members, Dashboard, Admin Terminal, Help). The light pages' tokens
+began in `src/components/lightSurface.js`, which `tokens.js` absorbed in the UI
+overhaul; F12 (2026-11-18) deleted that file, its test and its five `LIGHT_*`
+aliases once only the test imported it, and `src/ui/tokens.test.js` holds the
+pins that test held.
 
 🚨 **Light pages are text on `#f4a261`, and the whole stone ramp fails there**
 — `#a8a29e` 1.42:1, `#78716c` 2.33:1, `#57534e` 3.70:1, and `#d6d3d1`/`#e7e5e4`
@@ -5952,7 +6232,11 @@ and — Session 30 — `validatorSave`, `quizWiring` and `textFromMessage`.
 > Audrey's first beta course died on *"Failed to parse course outline JSON"*
 > while `stop_reason` was a healthy `end_turn` and the answer sat in
 > `content[1]`. It was **eight call sites across three tools**; a source scan
-> in `textFromMessage.test.js` now fails the build if one returns.
+> in `textFromMessage.test.js` now fails the build if one returns, and since
+> F6 it also fails on `content.find(b => b.type === 'text')`, which skips the
+> thinking block but returns the FIRST text block: the "Let me check…"
+> preamble whenever a server-side tool ran mid-turn (the Validator read its
+> replies that way until F6, REV-03).
 > Position-indexing was only ever right by luck — `server_tool_use` and
 > `web_search_tool_result` blocks also precede text.
 
@@ -5962,8 +6246,14 @@ and — Session 30 — `validatorSave`, `quizWiring` and `textFromMessage`.
 > block is a preamble and every JSON parse downstream fails **on a request that
 > succeeded**. Resume by re-sending with the ASSISTANT turn appended and no
 > trailing user turn — S19 measured a prefill returning 400 — and bound the
-> loop. `Validator.jsx` (S19) and `Otter.jsx` (S30) both do; `pauseTurn.test.js`
-> keeps them that way. **The diagnostic asymmetry: a no-tool call that works
+> loop. `Validator.jsx` (S19) and `Otter.jsx` (S30) each did, with a copy of
+> its own; since F6 both call ONE wrapper, `callAnthropicAPI` in
+> `src/tools/otter_v0.3.1/otterAI.js` (the resume bounded at 3; a 429, 503 or
+> 529, or an "overloaded", "rate limit" or "capacity" message, retried after 3,
+> 6 and 12 s; the callers read the reply's last text block, the generators
+> through `extractTextAndCitations`, which also strips cite tags, the Validator
+> through `textFromMessage`), and
+> `pauseTurn.test.js` runs it against a faked `callAI`. **The diagnostic asymmetry: a no-tool call that works
 > beside a web-search call that fails is this, not a prompt problem.**
 >
 > 🚨 **`src/lib/localData.js`'s THREE SAVERS THROW — changed S30.** Its header
@@ -6246,11 +6536,12 @@ of a session — this section is limits by design, that file is faults.
   kind and path (the planner's spelling, `INVOICES_PLANNED`) and made under
   the project's root where the tree lacks it; a failure is said in the
   console and files it at the top (Audrey's ruling of 2026-10-30, M1-L6;
-  `invoiceUploadFolder.test.js`). Local Server mode's two upload routes file
-  it there too since her ruling of the same day (`electron/projectFileStream.cjs`:
-  the base64 POST and the streamed PUT write the INVOICES row on a financial
-  row as `folder_id`, through `invoicesFolderOfBundle` with main.cjs's planner
-  row and its one row writer; `docs/OUTSTANDING.md` M1-L7, closed).
+  `invoiceUploadFolder.test.js`). Local Server mode's upload route files it
+  there too since her ruling of the same day (`electron/projectFileStream.cjs`:
+  the streamed PUT writes the INVOICES row on a financial row as `folder_id`,
+  through `invoicesFolderOfBundle` with main.cjs's planner row and its one row
+  writer; `docs/OUTSTANDING.md` M1-L7, closed. There were two routes then; F12
+  removed the base64 POST, which nothing called, on 2026-11-18).
 - **All file links are `ON DELETE SET NULL`.** Deleting a scene, or a folder,
   must not delete the file ROW: the blob stays in the bucket and the row is the
   only thing that knows where it is.
@@ -6894,7 +7185,9 @@ of a session — this section is limits by design, that file is faults.
   is `ON DELETE SET NULL`; `tasks_select` hops to the task's own project for
   every task). `tasks` has no level or experience column: on the cloud
   those live only as items. The Local Server (`electron/rabbitTaskItems.cjs`)
-  and the fixtures run the same rules; the desktop's read never reorders.
+  and the fixtures run the same rules — since F9 the desktop's are the
+  model's own, generated into `electron/rules/taskItems.cjs` (see "The
+  desktop's rule copies" in §13.3) — and the desktop's read never reorders.
 - **RLS.** Reads hop to `projects` and `tasks` under the caller's own RLS (a
   private project's items stay hidden; a task the caller cannot see hides its
   items); writes add `has_active_membership` and `can_write_project` (a
@@ -6948,8 +7241,9 @@ of a session — this section is limits by design, that file is faults.
   never on a rename or a reorder) and `item_groupings` (a set of 1 to 100
   items of one kind, sorted and distinct, unique per project, table and
   kind; it holds no rows). The rules are `state/tableViewsModel.js`, pure;
-  the Local Server's copy is `electron/rabbitTableViews.cjs`, held to it by
-  `tableViewsParity.test.js`; the provider's half is
+  the Local Server's routes are `electron/rabbitTableViews.cjs`, which since
+  F9 run the model's own rules, generated into `electron/rules/tableViews.cjs`
+  (held current by `src/lib/electronRules.test.js`); the provider's half is
   `state/tableViewsState.js`. The design is
   `docs/design/CUSTOM_VIEWS_DESIGN.md` §5.
 - **Who:** RLS forced, four policies each, every arm restated (workspace,
@@ -7456,10 +7750,11 @@ global Space shortcut firing from every page.
   * The **legacy arrays are still read** on every backend, so no existing
     project lost anything. Moving them is Audrey's own one-time action:
     Settings → RABBIT → "Move deck attachments into project files", dry run
-    first, per-file ceiling **32 MiB** (Local Server's JSON body limit is
-    50 MB and the migration base64-encodes, so a larger ceiling would refuse
-    with a raw HTTP 413 instead of naming the file), oversized files named and
-    left in place.
+    first, and no size limit since her ruling of 2026-11-19 (verbatim:
+    "Remove the limit"). Until then a file over 32 MiB was named and left in
+    place; F12 measured that the limit could only ever hold back a single
+    attachment between 32 and about 37 MiB (§12.8b; OUTSTANDING F12-01,
+    closed).
   * `is_core_definer` keeps its `NOT NULL DEFAULT false`. D.O.G.'s legacy
     arrays default `isCore` TRUE and the two are deliberately NOT unified —
     see §17's "Correctness" note and 0075's header. The migration carries
@@ -7829,9 +8124,26 @@ Panel's handle)**
   the hosted relay delivers the 413. A body past 64 MiB is cut there, and the
   platform answers for the function (a 70 MiB body to ai-proxy: 504 after
   168 s on wilson-dev). No app request comes near a cap.
-- **The clients' messages have no `too_large`.** An admin, operator or AI
-  request refused for size reads "Request failed (413)." or "AI request failed
-  (413)." (OUTSTANDING F8-06); storage shows the sentence.
+- **The clients' messages have words for `too_large` (F11, 2026-11-18; F8-06
+  closed).** They read "Request failed (413)." or "AI request failed (413)."
+  before. `EDGE_WORDS.too_large` (`src/cloud/edgeFunctions.js`) answers it for
+  the admin, operator, invite, upload, file-store and clean-up calls; the AI
+  says its own (attach fewer documents); storage and the gateway still show the
+  function's `detail`.
+- **The main chunk, measured (F11, 2026-11-18; `vite build`, the bytes on disk).**
+  5,093,158 → 4,289,154 bytes (gzip 1,501.24 → 1,232.89 kB): the highlighter's
+  grammars, 297 to the 46 the app names and their dependencies, hosts registered
+  first so code inside code keeps its colours (`src/components/codeHighlighter.js`;
+  a language not on the list draws as plain text, OUTSTANDING F11-05), and the
+  three parts of §13.4. The operator console 523,609 → 526,138 (+2,529: the one
+  caller and the sign-in module). Never carry these; build and measure.
+- **The subtractions, measured (F12, 2026-11-18).** The main chunk
+  4,277,807 → 4,277,505 bytes (−302: O.T.T.E.R.'s mount call, the invoice
+  attachment's dead branch and five token aliases; the rest of F12 is outside
+  the renderer). `dependencies` 31 → 30 and `devDependencies` 15 → 13; the
+  lockfile 1,298 → 1,048 entries, deletions only; `scripts/` 48 → 45 files;
+  the bridge 51 → 50 channels; `electron/` 46 files before and after
+  (922,613 → 918,840 bytes).
 - **A cache lives as long as its isolate, and no longer than its secret.**
   The master keys, and the opened ticket key, are kept per isolate and checked
   against the environment's value (and, for the ticket key, the row read on
