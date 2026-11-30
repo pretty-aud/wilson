@@ -265,6 +265,8 @@ describe('intake says what it could not read', () => {
         coreFile('renamed.pptx', docx, PPTX),
         coreFile('other.pptx', await zipOf({ 'readme.txt': 'hello' }), PPTX),
         coreFile('pictures.pptx', await zipOf({ 'ppt/slides/slide1.xml': '<p:sld><p:pic/></p:sld>' }), PPTX),
+        // Round 2: a real deck with no slide in it opens; it has no words.
+        coreFile('no-slides.pptx', await zipOf({ 'ppt/presentation.xml': '<p:presentation/>' }), PPTX),
       ],
     })
     expect(reasons(out)).toEqual([
@@ -275,6 +277,7 @@ describe('intake says what it could not read', () => {
       ['renamed.pptx', POWERPOINT_NOT_OPENED],
       ['other.pptx', POWERPOINT_NOT_OPENED],
       ['pictures.pptx', NO_WORDS],
+      ['no-slides.pptx', NO_WORDS],
     ])
     expect(analysed().join('\n')).toContain('A kettle boils.')
     expect(analysed().join('\n')).toContain('Opening titles over black')

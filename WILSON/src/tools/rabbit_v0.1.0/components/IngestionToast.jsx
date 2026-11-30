@@ -70,8 +70,9 @@ export default function IngestionToast({ onJumpToReview }) {
         backgroundColor: '#292524',
         border: `1px solid ${accent}`,
         minWidth: 300,
-        // F14 review: never wider than the window allows. A clean toast is 300 wide; the Banner's sentences widen
-        // it to the full 360, which at a phone's width put its right edge, and Dismiss, off the window.
+        // F14 review: no wider than the window allows, down to a window of 320 px. A clean toast is 300 wide; the
+        // Banner's sentences widen it to the full 360, which at a phone's width put its right edge, and Dismiss, off
+        // the window. Under 316 px the 300 px minimum still wins, as it did before the Banner.
         maxWidth: 'min(360px, calc(100vw - 32px))',
       }}
     >
@@ -110,11 +111,13 @@ export default function IngestionToast({ onJumpToReview }) {
           atomic unless told otherwise, so each new file would have a screen
           reader read the whole list again; it is asked for what changed
           (review round 1; inferred from the role, not heard on a screen
-          reader). */}
+          reader). The count is one string, and atomic by itself, so that
+          what changed there is the whole line and not its one digit
+          (round 2: written in pieces, only the "1" became a "2"). */}
       {unread.length > 0 && (
         <Banner tone="warning" Icon={FileWarning} className="px-3 items-start" aria-atomic="false" data-unread-files>
-          <div className="font-semibold">
-            {unread.length} file{unread.length === 1 ? '' : 's'} could not be read
+          <div className="font-semibold" aria-atomic="true" data-unread-count>
+            {`${unread.length} file${unread.length === 1 ? '' : 's'} could not be read`}
           </div>
           <div className="max-h-40 overflow-y-auto wilson-dark-scroll">
             {unread.map((f, i) => (

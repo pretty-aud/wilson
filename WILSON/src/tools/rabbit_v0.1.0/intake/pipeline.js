@@ -241,9 +241,10 @@ async function extractTextFromFile(file) {
       const slideNames = Object.keys(zip.files)
         .filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n))
         .sort()
-      // A zip with no slide in it is not a PowerPoint file (a Word file renamed, say): it is said as one that did
-      // not open, not as one with no words (review round 1).
-      if (slideNames.length === 0) throw new Error('no slide in the file')
+      // A zip that is no PowerPoint file at all (a Word file renamed, any other zip: no presentation part and no
+      // slide) is said as one that did not open, not as one with no words (review round 1). A real deck with no
+      // slide in it has no words, and is said so below (round 2).
+      if (slideNames.length === 0 && !zip.files['ppt/presentation.xml']) throw new Error('not a PowerPoint file')
       const parts = []
       for (const name of slideNames) {
         const xml = await zip.files[name].async('string')
@@ -551,8 +552,9 @@ export async function runIngestion(opts) {
       }
     } catch (err) {
       console.warn('[RABBIT intake] text extraction failed:', file?.name, err)
-      // Whatever was half read is dropped: an answer that is not text at all (a route's `text` that is no string)
-      // throws at the blank check above, and must not go on to stop the run at the next line that reads it.
+      // Whatever was half read is dropped: an answer that is not text (a route's `text` that is a number or an
+      // object; nothing, zero or false has already become '' and is said as no words) throws at the blank check
+      // above, and must not go on to stop the run at the next line that reads it.
       rawText = ''
       unreadReason = unreadReasonOf(err)
     }

@@ -60,21 +60,21 @@
 //   answers, with the page held while it reads (2,000 pages: one 1.1 s freeze).
 // - Otherwise the reading runs in the worker and the page stays responsive:
 //   2,000 pages of 40 lines (6 MB) read in 1.3 s, no gap over 21 ms on the page.
-// - There is NO limit on size, pages or time here. An honest PDF of 1 GiB
-//   reads; a crafted small one can take tens of seconds and gigabytes; a very
-//   large file that is not a PDF at all can end the tab (200 MiB of zeros
-//   did); and a worker that dies in the middle of a read leaves the read
-//   unanswered. The desktop's route stops a file at 37.5 MiB and has no limit
-//   on time either (F13-10, F13-13).
+// - There is NO limit on size, pages or time here. An honest PDF reads (two
+//   pages carrying an unused stream of 1 GiB: 0.1 s); a crafted small one can
+//   take tens of seconds and gigabytes; a very large file that is not a PDF
+//   at all can end the tab (200 MiB of zeros did); and a worker that dies in
+//   the middle of a read leaves the read unanswered. The desktop's route
+//   stops a file at 37.5 MiB and has no limit on time either (F13-10, F13-13).
 // - The bytes handed in are consumed when they are a whole buffer (an
 //   ArrayBuffer, or a Uint8Array over all of one, which is what both callers
 //   hand in): the array is empty afterwards, and handing the same one in
 //   twice is refused as unreadable.
 // - Each read makes a worker and ends it; a REFUSED read leaves its worker,
-//   with what that worker held, until the page unloads (16 MB for a small
-//   file, more with the file's size: 250 MB after a 200 MiB locked PDF),
-//   because the package keeps no handle to a load that failed (the browser's
-//   F13-05).
+//   with what that worker held, until the page unloads (about 16 MB for a
+//   small file on the built site, three times that on the dev server, and
+//   more with the file's size: 250 MB after a 200 MiB locked PDF), because
+//   the package keeps no handle to a load that failed (the browser's F13-05).
 // - Nothing is fetched from anywhere but the site, and with isEvalSupported
 //   off no code is ever made from a PDF's contents.
 // - Loading the package leaves four globals on the page (pdfjs, pdfjsLib,
@@ -133,7 +133,8 @@ function loadReader() {
 
 /**
  * The words of a PDF, page by page.
- * @param {Uint8Array} bytes  the file's bytes, and only bytes: never an address. They are consumed.
+ * @param {Uint8Array} bytes  the file's bytes, and only bytes: never an address. A whole buffer is consumed (the
+ *   header says when); hand in fresh bytes each time.
  * @returns {Promise<{ text: string, numPages: number }>}
  * @throws {PdfTextError}
  */

@@ -58,10 +58,16 @@ describe('the intake toast names the files it could not read', () => {
     expect(banner().getAttribute('role')).toBe('alert')
     // Told of what changed, not the whole list again each time a file is added (an alert is atomic unless told).
     expect(banner().getAttribute('aria-atomic')).toBe('false')
+    // The count is one piece of text, atomic by itself: when it changes, the whole line has, not its one digit.
+    const count = banner().querySelector('[data-unread-count]')
+    expect(count.getAttribute('aria-atomic')).toBe('true')
+    expect(count.childNodes).toHaveLength(1)
+    expect(count.firstChild.nodeType).toBe(3)
+    expect(count.firstChild.nodeValue).toBe('1 file could not be read')
     expect(screen.getByText('Extracting 2 files…')).toBeTruthy()
   })
 
-  it('never wider than the window allows (the Banner\'s sentences widen the toast to its full width)', () => {
+  it('no wider than the window allows, down to a 320 px window (the Banner\'s sentences widen the toast to its full width)', () => {
     mount({ phase: 'running', chunksDone: 0, chunksTotal: 0, fileCount: 1, files: [file('locked.pdf', LOCKED)] })
     const root = banner().parentElement
     expect(root.className).toMatch(/(?:^|\s)fixed(?:\s|$)/)

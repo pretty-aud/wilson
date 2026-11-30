@@ -39,9 +39,12 @@
 // 🚨 To run this file alone, name both lanes:
 //   npx playwright test tests/e2e/pdf-text.spec.ts --project=chromium --project=chromium-web
 // Without the two flags Playwright keeps the project `chromium-boards`, which
-// depends on both lanes, and so loads and runs EVERY spec of both: the ones
-// that sign in to the hosted practice project (review round 1, read in
-// Playwright 1.59's loader; the dependency is MO4's design).
+// depends on both lanes, and so LOADS every spec of both (it still runs only
+// this file's cases). The sign-in specs throw as they load on a computer
+// that has no password for the hosted practice project, and the run stops
+// there with nothing run (review rounds 1 and 2: measured on a copy of the
+// three projects under Playwright 1.59.1, and read in its loader; the
+// dependency is MO4's design).
 //
 // One thing the dev lane's page is not: free of Vite. The dev server hands the
 // package and the worker over with its own client in front, so the page and
