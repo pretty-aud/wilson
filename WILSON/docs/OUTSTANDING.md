@@ -6180,7 +6180,13 @@ limit) stay as recorded.
 
 **Hers to rule (asked in F13's chat and in walkthrough 102)**
 
-- **F13-01 · In the browser nothing reads a PDF's text** (Session 12's choice): the rate card says "PDF import runs in
+- ~~**F13-01 · In the browser nothing reads a PDF's text**~~ **CLOSED by F14 (2026-11-30, `79803242` and `bad338aa`),
+  on her answer "Yes, in a later session":** the browser branch of both callers reads through
+  `src/lib/pdfTextBrowser.js`, which loads the package's browser build on its first call (a chunk of its own, 521,094
+  bytes, nothing of it in the main chunk) with its worker a file of the site (2,076,112 bytes, emitted once, as it is),
+  and answers the desktop route's words: the same text, page count and refusal on 21 hand-built PDFs. Proved in
+  Chromium on the dev server and on both builds, and on CI by `tests/e2e/pdf-text.spec.ts`. What it left is in F14's
+  section below. The entry as it stood (Session 12's choice): the rate card says "PDF import runs in
   the desktop app only…", and intake treats a PDF as empty with only a console warning. MEASURED by reading, not by
   building: the package has a browser build (its `browser` export, `dist/pdf-parse/web/pdf-parse.es.js`, 1,012,345
   bytes before minifying; its minified UMD twin is 480,992) with a worker of its own (`web/pdf.worker.mjs`, 2,076,112
@@ -6188,7 +6194,12 @@ limit) stay as recorded.
   chunk of about half a megabyte, nothing in the main chunk), the worker served as a file of the site and named with
   `PDFParse.setWorker(url)`, and the same joining of pages the desktop does. The browser has `DOMMatrix`, so it needs
   no native canvas. Not built, not tried in a browser.
-- **F13-02 · Intake says nothing when a PDF cannot be read.** A file that is not a PDF, or one locked with a
+- ~~**F13-02 · Intake says nothing when a PDF cannot be read.**~~ **CLOSED by F14 (2026-11-30, `40cf3448`), on her
+  answer "Yes, tell me (Recommended)":** every core file's result carries `unread_reason` (null when its words were
+  read, else one plain sentence), the intake toast names each such file with its sentence, and the run goes on with
+  the other files; when no core file gave any text the run fails in words where it said "Breakdown ready", 0 of 0. On
+  the desktop and in the browser alike, and for more than PDFs (a file with no words, a Word or PowerPoint file that
+  does not open, a file whose bytes cannot be had). The entry as it stood: A file that is not a PDF, or one locked with a
   password, now gets plain words from the route (422), which the rate card shows; intake still catches every refusal,
   warns in the console ("extract-pdf 422") and reads the file as empty, so the AI is sent nothing from it and nobody is
   told. Whether intake should name the file it could not read is hers.
@@ -6234,6 +6245,10 @@ find two of the three sites.
   `pdfjs-dist` is not a declared dependency, so `electronRules.test.js` refuses its name under `electron/`, and
   declaring it is a dependency change, not F13's; a path found from `pdf-parse`'s own folder would avoid that. The rate
   card's row scan gains nothing (it needs a–z letters in a role; older). MEDIUM. Owner: whoever the controller names.
+  **In the browser, measured by F14's design round (2026-11-30), nothing built:** the browser's reader drops the same
+  words (`UniJIS-UCS2-H`, `UniGB-UCS2-H` and `UniKS-UCS2-H` each read as "1250"; Identity-H with a ToUnicode map
+  reads "監督 1250 film"), in Chromium on the dev server and on the built site alike. There the fix needs the same
+  169 files (1,167,747 bytes) served as files of the site, on its own origin, and `cMapUrl` pointed at them.
 - **F13-09 · One page that cannot be read loses the whole document.** A bad entry in the page tree (a missing object,
   an integer, a Pages node that loops) opens, reads page 1, then throws on page 2: the route answers 500 and the import
   shows "extract-pdf 500" (MEASURED by the reviewer with three hand-built PDFs; the route's test uses one). Fix shape:
@@ -6254,7 +6269,8 @@ find two of the three sites.
 - **F13-13 · The 50 MB body, measured** (F12-03, F12-19): the largest PDF that fits is 39,321,555 bytes (37.50 MiB);
   4 KB under that reads (200, 254 ms); 4 KB over is a 413 that `localServerErrorHandler` answers 500 "internal error",
   so the import shows "extract-pdf 500", as it does for JSON that does not parse. INFO.
-- **F13-14 · A comment in intake still says the route lives in `main.cjs`** (`intake/pipeline.js`, the comment above
+- ~~**F13-14 · A comment in intake still says the route lives in `main.cjs`**~~ **CLOSED by F14 (`bad338aa`):** the
+  comment names `electron/pdfText.cjs`. As it stood: (`intake/pipeline.js`, the comment above
   its `.pdf` branch). In the callers F13 was given only the words shown for a refused PDF, so it waits for that
   file's next edit. INFO.
 
@@ -6285,3 +6301,173 @@ package made to fail, every file gets the fixed 500, which is what walkthrough 1
 - **F13-19 · The two tests F12 fixed** (the Notes editor's jsdom stubs and forcing case; `binsDesktopProvider.test.jsx`)
   passed in every run here, and the order of the provider's loads (F12-13) is as F12 left it. No other test failed
   in any run here either: four full runs, and 40 runs of the Notes file alone (10 before, 30 after).
+
+## F14 (2026-11-30, after wave 4 of `docs/sessions/PLAN_WEEK_2026-11-04.md`) — left open
+
+The browser reads a PDF's text and intake says what it could not read (F13-01 and F13-02, closed above; F13-14 with
+them, and a note under F13-08). What F14 built is in its hand-off (`docs/sessions/handoffs/po-f14-2026-11-30.md`);
+what it measured and left is here. Measured in Playwright's Chromium 147 on her PC unless a line says otherwise, by
+the design round (one agent) and review rounds 1 and 2 (three agents, then one), all on Fable 5.2 at her word. No
+finding was a security defect or broke one of plan section 0's four conditions; what the reviews found in F14's own
+new code is corrected (`65384005`, `1572072a`), and the rest is below.
+
+**Hers to rule, or for the controller to bring**
+
+- **F14-01 · Whether the beta's host hands the reader's worker over as a script is proved only by the beta.** The
+  worker is emitted as `assets/pdf.worker-<hash>.mjs`; a module worker is refused on any content type that is not
+  JavaScript. Both local servers send `text/javascript` (`scripts/serve-web.mjs`, `vite preview`; CI's web lane
+  asserts it for the first). Vercel's documentation gives no table of types by extension (READ by the design round),
+  and M.O.T.H.'s layout worker is a `.js` file, so nothing on the beta has yet shown a `.mjs`. If it is wrong, every
+  PDF read on the beta says "The PDF reader could not be loaded. Check your connection, reload the page and try
+  again.", after a reload too. Remedy: one `headers` rule for `/wilson/assets/(.*).mjs` in `vercel.json` (the
+  controller's), or `assetFileNames` in `vite.config.js`. Walkthrough 103 asks her for the one import that shows it.
+  MEDIUM until seen.
+- **F14-02 · The browser's reader has no limit on size, pages or time, and a file it refuses leaves memory held.**
+  It makes a worker for each read and ends it when the document closes, but the package keeps no handle to a load
+  that failed (the browser's F13-05), so a refused read's worker stays until the page is reloaded, with what it held.
+  MEASURED by reviewer A on the web build's reader (the page's private bytes): ten small refusals, 41 to 204 MB (16
+  MB each); a 200 MiB locked PDF, 250 MB still held; 64 MiB of bytes with no line breaks, 1,551 MB; 128 MiB of zeros,
+  3,177 MB; 200 MiB of zeros, 4,425 MB and then the page's process was gone, the read unanswered after 150 s (twice).
+  Honest PDFs are fine: 2,000 pages of 40 lines (6 MB) read in 1.3 s with no gap over 21 ms on the page, and PDFs
+  carrying an unused stream of 40 MiB, 300 MiB and 1 GiB read in 0.1 s. A crafted PDF is not (design round, many small
+  text items in a Flate stream): 0.2 MB inflating to 64 MiB, 3.8 s and 787 MB; 0.8 MB to 256 MiB, 16 s, 2.5 GB and a
+  527 ms freeze; 1.5 MB to 512 MiB, 38 s, 4.6 GB and a 1.9 s freeze (the result lands on the page's own heap). A
+  worker that dies in the middle of a read leaves the read unanswered for ever (reviewer A, ended from outside 250 ms
+  into a read; pdf.js listens for its worker's error only until it is ready). The desktop has no time limit either
+  (F13-10) and stops a file at 37.5 MiB by accident (F13-13). Fix shape, driven from the page against the built chunk
+  by the design round and not built: the reader makes its own Worker, hands pdf.js its port and ends it in `finally`
+  whatever happened (no worker left, same refusals; a blocked worker then fails in 2 to 34 ms and the next read
+  works), with a wall-clock cap raced against the read (a cancel resolved in about 100 ms) and a size cap said in
+  words. It needs `globalThis.pdfjsLib.PDFWorker`, which the package's module does not export. A size cap alone would
+  refuse the honest 300 MiB PDF and not stop the crafted 0.2 MB one. MEDIUM. Asked in F14's chat and in walkthrough
+  103 (question 1).
+- **F14-03 · A text file with an accent in it reaches the AI garbled** (older than F14; `decodeDataUrlAsText` in
+  `intake/pipeline.js`, `atob`, one byte a character). The wizard hands every core file over as a base64 data URL, so
+  a `.txt`, `.md` or `.fountain` in UTF-8 is decoded wrong: MEASURED by reviewer B, the line "INT. CAFÉ – NIGHT"
+  arrives with two wrong characters for each accented one ("CAFÉ" as "CAFÃ" and one more); the same bytes as a File
+  arrive right. For F14's blank check it means a `.txt` that is only a byte-order mark, or only no-break spaces,
+  counts as read and one chunk of those bytes is sent. Fix shape: decode the data URL's bytes as UTF-8
+  (`TextDecoder`). MEDIUM.
+- **F14-04 · A cancelled run's late reports land in the next run** (older; `state/RabbitProvider.jsx`
+  `startBackgroundIngestion`, whose progress, done and failure writes do not ask which run they belong to, and
+  `runWorkerPool`'s `finally`). MEASURED by reviewer B in the dev fixtures with the AI held: run 1 cancelled, run 2
+  started, run 1's answer arrives, and the healthy second run's toast turns "Breakdown failed / aborted" and the
+  wizard "Intake failed / aborted"; with run 2 already finished it flips to failed and its counts become run 1's.
+  F14's own report of the files is guarded (never after a cancel) and held. Fix shape: the provider ignores a run
+  whose controller is no longer the current one. MEDIUM.
+- **F14-05 · "Review breakdown" pressed from another tab lands on an empty Prepare step** (older; `Rabbit.jsx` mounts
+  the wizard only while the Intake tab is open and the wizard keeps its step and result in its own state). MEASURED
+  by reviewer B: start a run, open Summary, let it finish, press the toast's button: the breakdown cannot be reached,
+  though the run's page says "You can leave this view". Fix shape: on mount the wizard takes a finished
+  `ingestionRun.result` to its review step. MEDIUM.
+
+**F14's own, left as built**
+
+- **F14-06 · A reader that could not be fetched stays failed until the page is reloaded, and one case is silent.**
+  MEASURED on the built site and the dev server alike: the worker's file blocked, answered 404, or served as
+  `application/octet-stream`, `text/plain` or `text/html` (what a hash gone after a redeploy gets: a missing asset is
+  answered with the shell, 200) makes every read reject at once with the package's "Setting up fake worker failed…",
+  and keep rejecting after the fault is repaired; the lazy chunk blocked or offline is the same (Chromium fetched a
+  failed module once and never again). Hence "reload the page" in the sentence, which is the one thing that works in
+  each. The silent case: when only the Worker cannot be made and its file can still be imported (a policy against
+  workers, an old browser), pdf.js reads on the page's own thread for the rest of the page's life, with no word: the
+  2,000-page read becomes one 1.1 s freeze (4.8 s on a crafted file; Firefox 161, 300 pages, 294 ms). F14-02's fix
+  shape cures both. LOW.
+- **F14-07 · A PDF neither reader can get through is said three ways.** In the browser "This PDF could not be read.";
+  the desktop's rate card import "extract-pdf 500" (F13's, pinned by its test); the desktop's intake "This PDF could
+  not be read (extract-pdf 500)." The two refusals proper (not a PDF, locked) are letter for letter the same on both,
+  in the source and in both built entries. 6 of reviewer A's 120 files land here (a page tree that loops, a missing
+  page object, a Flate stream cut short, a stray token in a page's content, an encryption handler that is not the
+  standard one): F13-09 is wider than its entry, on both backends. Fix shape: the route's 500 carries the sentence
+  (`electron/`), or the callers show it for a 500. LOW.
+- **F14-08 · Reasons intake gives that need a design.** (a) The desktop branch shows any 4xx's JSON `error` string as
+  the file's reason; the route's only other such words are "dataUrl is required", which this caller cannot cause. (b)
+  A PDF over the desktop's 50 MB body says "(extract-pdf 500)" with no word about size (F12-03, F13-13). (c) When the
+  Word or zip reader's own code does not arrive (its chunk blocked) the file gets "This file could not be read." with
+  no word about reloading, on every try until a reload. (d) A Word or PowerPoint file locked with a password is not a
+  zip, so it is said to be damaged or not that kind of file. (e) The toast's status line is one line, cut (older, and
+  its shape is pinned by `typeScale.test.js`): the failure's sentence is cut there, and with one file it repeats the
+  list's line; the wizard shows it whole. (f) What a screen reader says of the toast's list was not heard: the
+  Banner is an alert that is not atomic, with its count line atomic by itself, which is read from the roles and from
+  the changes Chromium makes to the page, not from a screen reader. INFO.
+- **F14-09 · The desktop app carries 2,597,206 bytes of the browser's reader that it never runs** (the lazy chunk
+  521,094 and the worker 2,076,112: electron-builder's `files` takes `dist/**/*`, and `hasLocalServer()` is always
+  true there). And the other way round, for the day the desktop's reader is looked at again (F13-03, not F14's): the
+  browser build gave the desktop's exact text on 120 hand-built PDFs and needs no native canvas; above 37.5 MiB the
+  browser reads where the desktop answers 500. INFO.
+- **F14-10 · What loading the package does to the page, and which browsers were tried.** Four globals appear
+  (`pdfjs`, `pdfjsLib`, `_pdfjsTestingUtils`, `__core-js_shared__`), and its core-js replaces `globalThis.DOMException`
+  and wraps `Function.prototype.toString` (the browser's own errors still pass `instanceof`; MEASURED in Chromium
+  147). The browser build uses `Promise.withResolvers` and `URL.parse`. Read correctly: Playwright's Chromium 147 on
+  all three lanes; her installed Chrome 157 and Edge 158 on the web lane and Firefox 161 on the dev lane, started
+  headless with throw-away profiles by reviewer A (0 differences from the desktop's reader on 112 and 105 PDFs).
+  Not tried: Safari, any older browser. Each read asks for the worker's file again (a 304, 0 bytes); a first read
+  fetches 562 KB gzip or 450 KB brotli. INFO.
+- **F14-11 · The rate card shows nothing between choosing a PDF and its preview** (`RateCardPage.jsx`,
+  `handlePdfSelected`, not F14's file; no busy state). In the browser the first read fetches the reader first:
+  MEASURED 3.1 s with the worker held back 2.5 s, the page unchanged meanwhile. With F14-02's dead worker the wait
+  has no end. Fix shape: a busy state around the call. LOW.
+- **F14-12 · Both backends alike, found while comparing them** (reviewer A, INFO): a negative `/Count` answers
+  `numPages` -2 and no text, so the rate card says "empty or image-only" for a PDF with words; a `/Count` too small
+  drops pages silently; words drawn outside the page's box are not read; the text can carry U+0000 (a role label
+  goes on to the rate card as it is; no database was tried). F13-11 (a form's typed values) is the same in the
+  browser.
+- **F14-13 · The tests' scaffolding, and what no run has shown.** Two hand-built PDF makers (`src/lib/testPdf.js`;
+  F13's own copy in `pdfText.test.js`, pinned unedited, folds onto it at that file's next edit) and three `FileReader`
+  stand-ins. Under Vitest the Word reader's Node build takes `{ buffer }` where the browser build the app gets takes
+  `{ arrayBuffer }` ("Could not find file in options"), so `pipeline.test.js` bridges the two. The reader's unit test
+  loads the package's ES-module entry and `pdfjs-dist`'s legacy build, which no run had loaded on CI's Linux before
+  F14's branch push (the hand-off says what that run showed). INFO.
+- **F14-14 · The browser case, as built.** `npx playwright test tests/e2e/pdf-text.spec.ts` without
+  `--project=chromium --project=chromium-web` LOADS every spec of both lanes, though it would run only this file's
+  cases: `chromium-boards` depends on both and Playwright then gives them all their files back, and the sign-in specs
+  throw as they load where the practice project's password is not set, so the run stops with nothing run (MEASURED
+  by round 2 on a copy of the three projects under 1.59.1, and READ in its loader; the spec's header has the
+  command; F14's correction commit `65384005` says "runs", which is wrong). The dev lane's page holds Vite's client, so a reload sent by the dev server would end a case in its
+  read (not seen in 276 runs; a flaky case under CI's retries, not a red one). The web lane reads the
+  lazy chunk's and the worker's names out of the entry script: if the rate card and intake ever leave the entry, it
+  fails closed and must follow them. The unit pins on the spec have a limited reach: the load pin does not see a
+  `//` comment before a dynamic import's specifier, and the "selects nothing" pin sees `getBy…(` and `locator(` only.
+  INFO.
+
+**Intake and its wizard: older, measured by the reviews, recorded**
+
+- **F14-15 · The Kind picked in the wizard never reaches the pipeline.** The wizard's table writes `document_kind`
+  and `detectDocumentKind` reads `file.documentKind`: MEASURED, design.txt set to GDD came back "notes"; every PDF and
+  Word file with words goes to the classifier. INFO.
+- **F14-16 · The wizard around a run that failed or was cancelled** (`views/intake/IntakeProgress.jsx`,
+  `IntakeReview.jsx`; MEASURED by reviewer B, none F14's to change). After a failed run the toast's X leaves the
+  wizard on "Preparing intake…" with no button; "Back to settings" dismisses the toast, so the reasons are gone and
+  Prepare lists the same files unmarked; Review says "The pipeline merged 3 source files" when two of the three gave
+  nothing; after a cancel "Cancelled." becomes "aborted" and is headed "Breakdown failed"; a failed run still says
+  "the breakdown keeps running in the background"; in the review step the wizard's Back button is under the toast.
+  LOW.
+- **F14-17 · Smaller things in intake's reading** (INFO): chunks that fail are tolerated in silence ("12/12 chunks ·
+  complete"); after a cancel the AI calls in flight are not stopped; a binary file named `.txt` is read and sent; the
+  `.pptx` text starts with a form feed, so the deck chunker sends an empty "Slide 1" and numbers the rest one late;
+  the `.pptx` reader looks for slide parts named `slide<number>.xml` only, so a deck whose parts are named otherwise
+  reads as one with no words; and for a route answer whose `text` is a number or an object (not reachable with
+  today's route) intake names the file, where the rate card's desktop branch still throws "text.trim is not a
+  function" to the page, as before F14.
+
+**Measured out of the row: the brief's six, and two chance failures**
+
+- **F14-18 · The six things the brief set aside.** (1) The desktop's route and everything under `electron/`:
+  untouched; F14-09 holds what was learned about one reader for both. (2) F13-08, text in Chinese, Japanese or Korean
+  with a predefined CMap: measured for the browser and noted there, nothing built. (3) F13-03, the 94 MB behind the
+  desktop's reader: her ruling "Leave it for now" stands. (4) No dependency was added; `package.json` and the
+  lockfile are as they were. (5) No workflow was touched; the browser case rides the existing job. (6) The other
+  things intake could say: done where it was the same few lines (a file of any kind with no words; a Word or
+  PowerPoint file that does not open; a file whose bytes cannot be had); "which kinds it reads at all" needs nothing
+  (the wizard accepts seven extensions and already says what it skipped); what needs a design is F14-08.
+- **F14-19 · Two tests that failed once by chance in a full run under load, in files F14 did not touch.**
+  `storage/networkShareOps.test.js`, "removes a bin entry, and repeating it is fine": `fetch failed`, `ECONNRESET`,
+  once in F14's own full run while three servers ran beside it (alone: 66 of 66). `gateway/test/doorsInside.test.mjs`,
+  "a real TLS client is cut before it sees a certificate": timed out at 5,021 ms once in reviewer C's full run while
+  two other reviewers were measuring (alone: 3 of 3; its promise settles only on `secureConnect` or `error`). If the
+  unit job goes red on either, it is this (F12-13's kind). INFO.
+- **F14-20 · A session's dev server runs the Vite of the checkout above its worktree.** The launch entries
+  `session-a` to `session-c` run `npx vite WILSON` from the worktree's root, which has no `node_modules` of its own,
+  so `npx` finds the one in the folder above: MEASURED by reviewers A and C on its command line and on the path its
+  client's file is served from. Same version (6.4.1), read only; the dependency cache it writes is the worktree's
+  own. INFO.
