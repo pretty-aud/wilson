@@ -10,8 +10,18 @@
 //
 // Inspired by Otter's queue window — small, dismissible, with
 // a progress bar and a "Jump to review" CTA when the run finishes.
+//
+// F14 (2026-11-30; OUTSTANDING F13-02): the toast names every core file
+// intake got no text from, each with why, in a kit Banner between the
+// header and the body: while the run is going, when it is ready, and
+// when it failed. The pipeline tells the run's files as each is done
+// (`run.files`: intake/pipeline.js, `unread_reason`), and the finished
+// run's result carries the same list. The Banner is mounted only when
+// there is such a file, so a run that read everything draws what it
+// drew before.
 
-import { Sparkles, Loader2, X, Check, AlertCircle, ArrowRight } from 'lucide-react'
+import { Sparkles, Loader2, X, Check, AlertCircle, ArrowRight, FileWarning } from 'lucide-react'
+import { Banner } from '../../../ui/Banner'
 import { useRabbit } from '../state/RabbitProvider'
 import { useRabbitLive } from '../state/rabbitLive'
 
@@ -25,6 +35,8 @@ export default function IngestionToast({ onJumpToReview }) {
 
   const { phase, chunksDone, chunksTotal, lastLabel, fileCount, error } = run
   const pct = chunksTotal > 0 ? Math.round((chunksDone / chunksTotal) * 100) : 0
+  // F14: the core files no text came from, each with its sentence.
+  const unread = (run.files || run.result?.files || []).filter(f => f?.unread_reason)
 
   const headline =
     phase === 'running' ? 'Breaking down…' :
@@ -86,6 +98,26 @@ export default function IngestionToast({ onJumpToReview }) {
           <X className="w-3 h-3" />
         </button>
       </div>
+
+      {/* F14: the files intake could not read, each named with why. The kit
+          Banner (the Dense step in the sans, its warning tone, an alert to a
+          screen reader); `px-3` lines its text up with the header's. The list
+          scrolls past about eight lines so a long one never pushes the
+          toast's own controls off the window. */}
+      {unread.length > 0 && (
+        <Banner tone="warning" Icon={FileWarning} className="px-3 items-start" data-unread-files>
+          <div className="font-semibold">
+            {unread.length} file{unread.length === 1 ? '' : 's'} could not be read
+          </div>
+          <div className="max-h-40 overflow-y-auto wilson-dark-scroll">
+            {unread.map((f, i) => (
+              <div key={f.file_id || `${f.file_name}:${i}`} className="mt-1 break-words">
+                <bdi>{f.file_name}</bdi>: {f.unread_reason}
+              </div>
+            ))}
+          </div>
+        </Banner>
+      )}
 
       {/* Body */}
       <div className="px-3 py-2 flex flex-col gap-2">

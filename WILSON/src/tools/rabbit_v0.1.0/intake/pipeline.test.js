@@ -11,6 +11,14 @@
 //    the same reader as the rate card's import; the desktop still asks its
 //    route.
 //
+// 2. Intake says what it could not read (item 3). Every core file's result
+//    carries `unread_reason`: null when its words were read, else one plain
+//    sentence. The run goes on with the other files; it tells the files so
+//    far as each is done (so the toast can name one while the run is still
+//    going, and after the AI step fails); it fails in words when no core file
+//    gave any text, where it answered an empty breakdown as a finished one;
+//    and a file with no text is never put to the classifier.
+//
 // The AI is a stand-in (cloud/aiProxy's callAI): it answers the classifier
 // with a kind and each chunk with one phase named after the call, so a test
 // can see which words were sent and that the breakdown was built from them.
@@ -20,8 +28,8 @@
 // src/lib/pdfTextBrowser.test.js; FIRST_LOAD_MS for the same reason as there.
 // =============================================================================
 
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { pdfOf } from '../../../lib/testPdf.js'
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
+import { pdfOf, pdfWithSecondPageMissing } from '../../../lib/testPdf.js'
 
 const FIRST_LOAD_MS = 30_000
 
@@ -53,8 +61,19 @@ vi.mock('../../../lib/pdfTextBrowser.js', async (importOriginal) => {
   return { ...real, readPdfText: vi.fn((bytes) => { reader.given.push(Uint8Array.from(bytes)); return real.readPdfText(bytes) }) }
 })
 
-const { runIngestion } = await import('./pipeline.js')
-const { readPdfText } = await import('../../../lib/pdfTextBrowser.js')
+// The Word reader, real, behind the one difference between its two builds. Intake hands it `{ arrayBuffer }`, which
+// its BROWSER build takes (the one Vite gives the app); under Vitest the package's Node build loads, which takes
+// `{ buffer }` and answers "Could not find file in options" to anything else (MEASURED: a good .docx then fails like
+// a damaged one, for the wrong reason). This hands the same bytes over the way the Node build takes them.
+vi.mock('mammoth', async (importOriginal) => {
+  const real = await importOriginal()
+  const mammoth = real.default ?? real
+  return { default: { ...mammoth, extractRawText: ({ arrayBuffer }) => mammoth.extractRawText({ buffer: Buffer.from(arrayBuffer) }) } }
+})
+
+const pipeline = await import('./pipeline.js')
+const { runIngestion, NO_WORDS_IN_PDF, NO_WORDS, WORD_FILE_NOT_OPENED, POWERPOINT_NOT_OPENED, FILE_NOT_READ, pdfNotReadByRoute } = pipeline
+const { readPdfText, PdfTextError, NOT_A_PDF, LOCKED, UNREADABLE, READER_NOT_LOADED } = await import('../../../lib/pdfTextBrowser.js')
 
 // A core file as the wizard's first step hands it over (views/intake/IntakePrepare.jsx).
 const dataUrlOf = (bytes, type) => `data:${type};base64,${Buffer.from(bytes).toString('base64')}`
@@ -121,4 +140,201 @@ describe('intake reads a PDF in the browser', () => {
     expect(analysed().join('\n')).toContain('Mara climbs the stairs.')
     expect(out.files[0].chunk_count).toBeGreaterThan(0)
   })
+})
+
+describe('intake says what it could not read', () => {
+  // The Word and PowerPoint branches read their file through a FileReader; node has none, so this one does what a
+  // browser's does with a Blob. Without it both would fail for the wrong reason, before the file was ever opened.
+  class FileReaderOfBlobs {
+    readAsArrayBuffer(blob) {
+      blob.arrayBuffer().then((bytes) => { this.result = bytes; this.onload() }, (err) => { this.error = err; this.onerror() })
+    }
+  }
+  beforeAll(() => { vi.stubGlobal('FileReader', FileReaderOfBlobs) })
+  afterAll(() => { vi.unstubAllGlobals() })
+  // What intake writes to the console about a file it could not read is not this file's to print.
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  const text = (name, words) => coreFile(name, new TextEncoder().encode(words), 'text/plain')
+  const reasons = (out) => out.files.map((f) => [f.file_name, f.unread_reason])
+  const SCRIPT = 'INT. LIGHTHOUSE - NIGHT\nMara climbs the stairs.'
+  // A zip with these entries, as bytes.
+  const zipOf = async (entries) => {
+    const JSZip = (await import('jszip')).default
+    const zip = new JSZip()
+    for (const [path, body] of Object.entries(entries)) zip.file(path, body)
+    return zip.generateAsync({ type: 'uint8array' })
+  }
+  const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  const PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+
+  it('each core file no text came from is named with why, and the breakdown goes on with the others (browser)', async () => {
+    const out = await runIngestion({
+      projectId: 'p1',
+      files: [
+        coreFile('script.pdf', pdfOf(SCRIPT_PAGES)),
+        coreFile('locked.pdf', pdfOf([['Secret 1250']], { password: true })),
+        coreFile('renamed.pdf', new TextEncoder().encode('Role, Day rate\nProducer, 1250\n')),
+        coreFile('scan.pdf', pdfOf([[]])),
+        text('empty.txt', '  \n\n '),
+        coreFile('broken.pdf', pdfWithSecondPageMissing()),
+      ],
+    })
+    expect(reasons(out)).toEqual([
+      ['script.pdf', null],
+      ['locked.pdf', LOCKED],
+      ['renamed.pdf', NOT_A_PDF],
+      ['scan.pdf', NO_WORDS_IN_PDF],
+      ['empty.txt', NO_WORDS],
+      ['broken.pdf', UNREADABLE],
+    ])
+    // It went on: the one file that was read is what the AI was sent, and what the breakdown was built from.
+    expect(out.files.map((f) => f.chunk_count > 0)).toEqual([true, false, false, false, false, false])
+    expect(analysed().join('\n')).toContain('Mara climbs the stairs.')
+    expect(analysed().join('\n')).not.toMatch(/Secret|Producer/)
+    expect(out.breakdown.phases.length).toBeGreaterThan(0)
+    // No file was put to the classifier: the script is settled by its text, the others have none.
+    expect(classified()).toEqual([])
+  }, FIRST_LOAD_MS)
+
+  it('the desktop says the same, from its route: the words of a 4xx, the status of anything else', async () => {
+    host.desktop = true
+    const answers = {
+      'script.pdf': () => new Response(JSON.stringify({ text: SCRIPT_TEXT, numPages: 2 }), { status: 200 }),
+      'locked.pdf': () => new Response(JSON.stringify({ error: LOCKED }), { status: 422 }),
+      'renamed.pdf': () => new Response(JSON.stringify({ error: NOT_A_PDF }), { status: 422 }),
+      'scan.pdf': () => new Response(JSON.stringify({ text: '', numPages: 1 }), { status: 200 }),
+      'broken.pdf': () => new Response(JSON.stringify({ error: 'extract-pdf failed' }), { status: 500 }),
+      'odd.pdf': () => new Response('not json', { status: 400 }),
+    }
+    host.answer = () => answers[JSON.parse(host.asked.at(-1).init.body).name]()
+    const out = await runIngestion({ projectId: 'p1', files: Object.keys(answers).map((name) => coreFile(name, pdfOf([['x']]))) })
+    expect(reasons(out)).toEqual([
+      ['script.pdf', null],
+      ['locked.pdf', LOCKED],
+      ['renamed.pdf', NOT_A_PDF],
+      ['scan.pdf', NO_WORDS_IN_PDF],
+      ['broken.pdf', 'This PDF could not be read (extract-pdf 500).'],
+      ['odd.pdf', 'This PDF could not be read (extract-pdf 400).'],
+    ])
+    expect(pdfNotReadByRoute(500)).toBe('This PDF could not be read (extract-pdf 500).')
+    expect(readPdfText).not.toHaveBeenCalled()
+    expect(analysed().join('\n')).toContain('Mara climbs the stairs.')
+  })
+
+  it('the reader not loading is said in the reader\'s own words', async () => {
+    readPdfText.mockImplementationOnce(async () => { throw new PdfTextError('reader', new TypeError('Failed to fetch dynamically imported module')) })
+    const out = await runIngestion({ projectId: 'p1', files: [coreFile('brief.pdf', pdfOf([['x']])), text('script.txt', SCRIPT)] })
+    expect(reasons(out)).toEqual([['brief.pdf', READER_NOT_LOADED], ['script.txt', null]])
+  })
+
+  it('a Word or PowerPoint file that does not open says so; one that opens is read', async () => {
+    const docx = await zipOf({
+      '[Content_Types].xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+      '_rels/.rels': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+      'word/document.xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>INT. KITCHEN - DAY</w:t></w:r></w:p><w:p><w:r><w:t>A kettle boils.</w:t></w:r></w:p></w:body></w:document>',
+    })
+    const pptx = await zipOf({ 'ppt/slides/slide1.xml': '<p:sld><a:t>Opening titles over black</a:t></p:sld>' })
+    const garbage = new TextEncoder().encode('this is not a zip file at all')
+    const out = await runIngestion({
+      projectId: 'p1',
+      files: [coreFile('bad.docx', garbage, DOCX), coreFile('bad.pptx', garbage, PPTX), coreFile('good.docx', docx, DOCX), coreFile('good.pptx', pptx, PPTX)],
+    })
+    expect(reasons(out)).toEqual([
+      ['bad.docx', WORD_FILE_NOT_OPENED],
+      ['bad.pptx', POWERPOINT_NOT_OPENED],
+      ['good.docx', null],
+      ['good.pptx', null],
+    ])
+    expect(analysed().join('\n')).toContain('A kettle boils.')
+    expect(analysed().join('\n')).toContain('Opening titles over black')
+  }, FIRST_LOAD_MS)
+
+  it('a file whose bytes cannot be had is named with a fixed sentence, and no library\'s own message is shown', async () => {
+    const ghost = (name) => ({ id: `id-${name}`, name, is_core_definer: true })
+    const out = await runIngestion({ projectId: 'p1', files: [ghost('ghost.pdf'), ghost('ghost.xyz'), ghost('ghost.txt'), text('script.txt', SCRIPT)] })
+    expect(reasons(out)).toEqual([['ghost.pdf', FILE_NOT_READ], ['ghost.xyz', FILE_NOT_READ], ['ghost.txt', FILE_NOT_READ], ['script.txt', null]])
+  })
+
+  it('tells the files so far as each is done: a copy each time, before any chunk is analysed', async () => {
+    const told = []
+    const out = await runIngestion({
+      projectId: 'p1',
+      files: [text('one.txt', SCRIPT), coreFile('locked.pdf', pdfOf([['Secret']], { password: true })), text('two.txt', SCRIPT)],
+      onProgress: (p) => told.push({ ...p, aiCallsSoFar: ai.calls.length }),
+    })
+    const files = told.filter((p) => p.files)
+    expect(files.map((p) => p.files.map((f) => f.unread_reason))).toEqual([[null], [null, LOCKED], [null, LOCKED, null]])
+    // Each report is its own array (the provider keeps what it is told; a list that grew under it would never draw).
+    expect(new Set(files.map((p) => p.files)).size).toBe(3)
+    expect(files.at(-1).files).toEqual(out.files)
+    // All three were told before the AI was asked anything, and before any chunk's progress.
+    expect(files.map((p) => p.aiCallsSoFar)).toEqual([0, 0, 0])
+    expect(told.findIndex((p) => 'chunksDone' in p)).toBeGreaterThan(told.lastIndexOf(files.at(-1)))
+  }, FIRST_LOAD_MS)
+
+  it('no core file gave any text: the run fails in words, after telling which, and the AI is never asked', async () => {
+    const told = []
+    const one = await runIngestion({
+      projectId: 'p1', files: [coreFile('locked.pdf', pdfOf([['Secret']], { password: true }))], onProgress: (p) => told.push(p),
+    }).then(() => null, (e) => e)
+    expect(one).toBeInstanceOf(Error)
+    expect(one.message).toBe(`locked.pdf could not be read. ${LOCKED}`)
+    expect(told).toEqual([{ files: [{ file_id: 'id-locked.pdf', file_name: 'locked.pdf', document_kind: 'treatment', chunk_count: 0, unread_reason: LOCKED }] }])
+
+    const several = await runIngestion({
+      projectId: 'p1', files: [coreFile('locked.pdf', pdfOf([['Secret']], { password: true })), coreFile('scan.pdf', pdfOf([[]])), text('empty.md', '')],
+    }).then(() => null, (e) => e)
+    expect(several.message).toBe('None of the 3 files could be read, so there is nothing to break down.')
+    expect(ai.calls).toEqual([])
+  }, FIRST_LOAD_MS)
+
+  it('a file that could not be read is already told when the AI then fails for every chunk', async () => {
+    vi.useFakeTimers()
+    try {
+      ai.fail = 'ai_not_configured'
+      const told = []
+      const run = runIngestion({
+        projectId: 'p1', files: [text('script.txt', SCRIPT), { id: 'id-ghost.pdf', name: 'ghost.pdf', is_core_definer: true }], onProgress: (p) => told.push(p),
+      }).then(() => null, (e) => e)
+      await vi.runAllTimersAsync()
+      const err = await run
+      expect(err.message).toBe('AI analysis failed for every chunk — ai_not_configured')
+      expect(told.filter((p) => p.files).at(-1).files.map((f) => [f.file_name, f.unread_reason])).toEqual([['script.txt', null], ['ghost.pdf', FILE_NOT_READ]])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('after a cancel nothing more is told', async () => {
+    host.desktop = true
+    const controller = new AbortController()
+    // The run is cancelled while its first file is being read.
+    host.answer = () => { controller.abort(); return new Response(JSON.stringify({ text: SCRIPT_TEXT, numPages: 2 }), { status: 200 }) }
+    const told = []
+    const err = await runIngestion({
+      projectId: 'p1', files: [coreFile('one.pdf', pdfOf([['x']])), coreFile('two.pdf', pdfOf([['x']]))], signal: controller.signal, onProgress: (p) => told.push(p),
+    }).then(() => null, (e) => e)
+    expect(err.message).toBe('aborted')
+    expect(told).toEqual([])
+    expect(host.asked).toHaveLength(1)
+  })
+
+  it('a file with no text is never put to the classifier; a file with text whose kind is not plain still is', async () => {
+    ai.kind = 'brief'
+    const out = await runIngestion({
+      projectId: 'p1', files: [coreFile('plain.pdf', pdfOf([['Hello there, this is a document.']])), coreFile('scan.pdf', pdfOf([[]]))],
+    })
+    expect(classified()).toHaveLength(1)
+    expect(classified()[0].messages[0].content).toContain('Hello there')
+    expect(out.files.map((f) => [f.file_name, f.document_kind, f.unread_reason])).toEqual([
+      ['plain.pdf', 'brief', null],
+      // Its extension's hint, as the classifier's fallback has always been.
+      ['scan.pdf', 'treatment', NO_WORDS_IN_PDF],
+    ])
+  }, FIRST_LOAD_MS)
 })

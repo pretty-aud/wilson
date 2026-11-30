@@ -696,7 +696,13 @@ export function RabbitProvider({ children }) {
   //   null                                              — idle
   //   { phase, chunksDone, chunksTotal, lastLabel,      — running
   //     fileCount, error, result, projectId,
-  //     abortController }
+  //     abortController,
+  //     files }      — F14: the core files' results so far, each with
+  //                    `unread_reason` (why no text came from it, or
+  //                    null). The pipeline tells them through
+  //                    onProgress, which merges whatever it is told;
+  //                    a new run's first state replaces the last
+  //                    run's whole, so no list is carried over.
   const [ingestionRun, setIngestionRun] = useState(null);
   const ingestionAbortRef = useRef(null);
 
