@@ -43,27 +43,43 @@
 // inside a Worker constructor: Vite would then bundle the 2 MB file as a
 // worker chunk of its own making.
 //
-// MEASURED in Chromium 147, in the dev server and in both builds:
+// MEASURED in Chromium 147, in the dev server and in both builds, by the design
+// round and review round 1 (what each leaves open is in OUTSTANDING, F14):
 // - Under Vitest none of this runs: the dynamic import resolves to the
 //   package's Node build, which says so itself (isNodeJS) and keeps its own
 //   worker, so the worker is named only where the package runs in a browser.
-// - When the worker's file or the package's chunk cannot be fetched (blocked,
-//   offline, a wrong content type, a page left open across a redeploy), every
-//   read fails at once and KEEPS failing until the page is reloaded: the
-//   browser does not fetch a failed module again, and pdf.js keeps its failed
-//   worker. Hence "reload the page" in the sentence. The package's own message
-//   is the only sign of the worker's case.
-// - The reading runs in the worker and the page stays responsive: 2,000 pages
-//   of 40 lines (6 MB) read in 1.3 s with no gap over 19 ms on the page.
-// - There is NO limit on size, pages or time here, as there is none on the
-//   desktop. A crafted small file can take tens of seconds and gigabytes
-//   (OUTSTANDING F14, beside the desktop's F13-10).
-// - The bytes handed in are consumed: the array is empty afterwards.
-// - Each read makes a worker and ends it; a REFUSED read leaves its worker
-//   until the page unloads (about 15 MB each), because the package keeps no
-//   handle to a load that failed (OUTSTANDING F14, the browser's F13-05).
+// - When the worker's code cannot be had at all (its file blocked, offline, a
+//   wrong content type, a page left open across a redeploy), or the package's
+//   chunk cannot be fetched, every read fails at once and KEEPS failing until
+//   the page is reloaded: the browser does not fetch a failed module again,
+//   and pdf.js keeps its failed worker. Hence "reload the page" in the
+//   sentence. The package's own message is the only sign of the worker's case.
+// - 🚨 When only the Worker cannot be made and its file can still be imported
+//   (a policy against workers, an old browser), pdf.js reads on the page's own
+//   thread instead, silently and for the rest of the page's life: the same
+//   answers, with the page held while it reads (2,000 pages: one 1.1 s freeze).
+// - Otherwise the reading runs in the worker and the page stays responsive:
+//   2,000 pages of 40 lines (6 MB) read in 1.3 s, no gap over 21 ms on the page.
+// - There is NO limit on size, pages or time here. An honest PDF of 1 GiB
+//   reads; a crafted small one can take tens of seconds and gigabytes; a very
+//   large file that is not a PDF at all can end the tab (200 MiB of zeros
+//   did); and a worker that dies in the middle of a read leaves the read
+//   unanswered. The desktop's route stops a file at 37.5 MiB and has no limit
+//   on time either (F13-10, F13-13).
+// - The bytes handed in are consumed when they are a whole buffer (an
+//   ArrayBuffer, or a Uint8Array over all of one, which is what both callers
+//   hand in): the array is empty afterwards, and handing the same one in
+//   twice is refused as unreadable.
+// - Each read makes a worker and ends it; a REFUSED read leaves its worker,
+//   with what that worker held, until the page unloads (16 MB for a small
+//   file, more with the file's size: 250 MB after a 200 MiB locked PDF),
+//   because the package keeps no handle to a load that failed (the browser's
+//   F13-05).
 // - Nothing is fetched from anywhere but the site, and with isEvalSupported
 //   off no code is ever made from a PDF's contents.
+// - Loading the package leaves four globals on the page (pdfjs, pdfjsLib,
+//   _pdfjsTestingUtils and core-js's own store), and its core-js replaces
+//   globalThis.DOMException and wraps Function.prototype.toString.
 // =============================================================================
 
 export const NOT_A_PDF = 'This file is not a PDF, or it is damaged.'

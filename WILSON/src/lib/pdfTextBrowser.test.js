@@ -7,8 +7,14 @@
 //
 // 🚨 What this file can and cannot prove. Vitest runs under Node, where the
 // package's BROWSER build and its worker do not run: a dynamic import of the
-// package resolves to its Node build here, the same one F13's route test
-// loads. So the first half below is the reader's own logic on real PDFs
+// package resolves to its Node build here. MEASURED by review round 1 with a
+// resolve hook: that is the package's ES-module entry (dist/pdf-parse/esm),
+// which loads pdfjs-dist's legacy build and that build's worker; F13's route
+// test loads the package's CommonJS entry instead, which carries a pdf.js of
+// its own. So the case below that holds this reader to the desktop's answer
+// compares two builds of the package, and this file is the first to load the
+// ES-module one (no run had loaded it on CI's Linux before F14's push).
+// So the first half below is the reader's own logic on real PDFs
 // through that Node build (the joining of pages, the two refusals in the
 // desktop's words, a PDF the package cannot finish), and the second half is a
 // stand-in for the package (a class with the same four members the reader
@@ -73,22 +79,27 @@ describe('the reader, on real PDFs (the package\'s Node build stands in)', () =>
     expect(await readPdfText(pdfOf([[]]))).toEqual({ text: '', numPages: 1 })
   }, FIRST_LOAD_MS)
 
-  it('a file that is not a PDF, and an empty one, are refused in the desktop\'s words', async () => {
+  it('a file that is not a PDF, and an empty one, are refused in the desktop\'s words, and nothing is logged', async () => {
     const { readPdfText, PdfTextError, NOT_A_PDF } = await freshReader()
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
     for (const bytes of [new TextEncoder().encode('Role, Day rate\nProducer, 1250\n'), new Uint8Array(0)]) {
       const err = await readPdfText(bytes).then(() => null, (e) => e)
       expect(err).toBeInstanceOf(PdfTextError)
       expect(err.message).toBe(NOT_A_PDF)
       expect(err.reason).toBe('not_a_pdf')
     }
+    // A refusal is the file's own fault, not a failure of the reader's: as on the desktop, it is not logged.
+    expect(logged).not.toHaveBeenCalled()
   }, FIRST_LOAD_MS)
 
-  it('a PDF locked with a password is refused in the desktop\'s words', async () => {
+  it('a PDF locked with a password is refused in the desktop\'s words, and nothing is logged', async () => {
     const { readPdfText, PdfTextError, LOCKED } = await freshReader()
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
     const err = await readPdfText(pdfOf([['Secret 1250']], { password: true })).then(() => null, (e) => e)
     expect(err).toBeInstanceOf(PdfTextError)
     expect(err.message).toBe(LOCKED)
     expect(err.reason).toBe('locked')
+    expect(logged).not.toHaveBeenCalled()
   }, FIRST_LOAD_MS)
 
   it('a PDF the package cannot finish says so in a fixed sentence; the detail is logged, never shown', async () => {
@@ -205,9 +216,16 @@ describe('loading the package (a stand-in for its browser build)', () => {
     const fake = fakePackage()
     fake.module.PDFParse.prototype.destroy = async () => { throw new Error('worker already gone') }
     vi.doMock('pdf-parse', () => fake.module)
-    const { readPdfText } = await import('./pdfTextBrowser.js')
+    const { readPdfText, PdfTextError, NOT_A_PDF } = await import('./pdfTextBrowser.js')
     expect(await readPdfText(new Uint8Array([1]))).toEqual({ text: 'page one\n\npage two', numPages: 2 })
     expect(logged).toHaveBeenCalledTimes(1)
+    // And the refusal: the file's own sentence still, not the release's failure.
+    fake.module.PDFParse.prototype.getText = async () => { throw Object.assign(new Error('Invalid PDF structure.'), { name: 'InvalidPDFException' }) }
+    const err = await readPdfText(new Uint8Array([1])).then(() => null, (e) => e)
+    expect(err).toBeInstanceOf(PdfTextError)
+    expect(err.message).toBe(NOT_A_PDF)
+    expect(logged).toHaveBeenCalledTimes(2)
+    expect(logged.mock.calls.map((c) => c[0])).toEqual(['[pdf text] the reader was not released:', '[pdf text] the reader was not released:'])
   })
 
   it('a worker that does not arrive is said in the same words (the package\'s own message is the only sign of it)', async () => {
@@ -269,6 +287,13 @@ describe('what tests/e2e/pdf-text.spec.ts names, pinned to where it comes from',
     }
   })
 
+  it('the spec selects nothing on a page, which is why the sign-in specs\' selector pins do not read it', () => {
+    // src/cloud/auth/authSelectors.test.js leaves this spec out on that premise; a getBy… added to it later would be
+    // checked by no test, so it is held here.
+    const code = read(SPEC).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    expect(code).not.toMatch(/\bgetBy[A-Z]\w*\(|\blocator\(/)
+  })
+
   it('the two strings the web lane looks for are in none of the app\'s own code that names the package', () => {
     // If the reader or a caller wrote either string, the built entry would hold it and the lane would fail for a
     // reason that is not the package.
@@ -285,9 +310,11 @@ describe('nothing of the package at startup', () => {
     if (entry.isDirectory()) return sources(full)
     return /\.(js|jsx)$/.test(entry.name) && !/\.test\.(js|jsx)$/.test(entry.name) ? [full] : []
   })
-  // Any way of loading the package: a static import, a re-export, a require or a dynamic import whose specifier
-  // names it anywhere (by its name, by a subpath, by a relative path into node_modules), in any kind of quote.
-  const LOADS = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)(['"`])[^'"`\n]*pdf-parse[^'"`\n]*\1\s*\)?/g
+  // Any way of loading the package, or the pdf.js it is built on (pdfjs-dist is installed beside it and would bring
+  // the same code into whatever imported it): a static import, a re-export, a require or a dynamic import whose
+  // specifier names either anywhere (by its name, by a subpath, by a relative path into node_modules), in any kind
+  // of quote, with or without a comment before the specifier.
+  const LOADS = /(?:\bfrom\s*|\bimport\s*\(\s*(?:\/\*[\s\S]*?\*\/\s*)*|\brequire\s*\(\s*|\bimport\s+)(['"`])[^'"`\n]*(?:pdf-parse|pdfjs-dist)[^'"`\n]*\1\s*\)?/g
 
   it('the pin sees every way of loading it (the control)', () => {
     const sees = (line) => (line.match(LOADS) || []).length
@@ -298,7 +325,10 @@ describe('nothing of the package at startup', () => {
       "const p = require('pdf-parse')",
       "const p = await import('pdf-parse')",
       'const p = await import(`pdf-parse`)',
+      "const p = await import(/* webpackIgnore: true */ /* @vite-ignore */ 'pdf-parse')",
       "import w from '../../node_modules/pdf-parse/dist/pdf-parse/web/pdf.worker.mjs?url'",
+      "import * as pdfjs from 'pdfjs-dist'",
+      "const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')",
     ]) expect(sees(line), line).toBe(1)
     // Naming the worker's file is not loading the package.
     expect(sees("new URL('../../node_modules/pdf-parse/dist/pdf-parse/web/pdf.worker.mjs', import.meta.url)")).toBe(0)

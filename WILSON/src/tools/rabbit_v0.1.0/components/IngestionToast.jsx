@@ -70,7 +70,9 @@ export default function IngestionToast({ onJumpToReview }) {
         backgroundColor: '#292524',
         border: `1px solid ${accent}`,
         minWidth: 300,
-        maxWidth: 360,
+        // F14 review: never wider than the window allows. A clean toast is 300 wide; the Banner's sentences widen
+        // it to the full 360, which at a phone's width put its right edge, and Dismiss, off the window.
+        maxWidth: 'min(360px, calc(100vw - 32px))',
       }}
     >
       {/* Header */}
@@ -103,9 +105,14 @@ export default function IngestionToast({ onJumpToReview }) {
           Banner (the Dense step in the sans, its warning tone, an alert to a
           screen reader); `px-3` lines its text up with the header's. The list
           scrolls past about eight lines so a long one never pushes the
-          toast's own controls off the window. */}
+          toast's own controls off the window. `aria-atomic="false"`: the
+          files are told one by one as the run reads them, and an alert is
+          atomic unless told otherwise, so each new file would have a screen
+          reader read the whole list again; it is asked for what changed
+          (review round 1; inferred from the role, not heard on a screen
+          reader). */}
       {unread.length > 0 && (
-        <Banner tone="warning" Icon={FileWarning} className="px-3 items-start" data-unread-files>
+        <Banner tone="warning" Icon={FileWarning} className="px-3 items-start" aria-atomic="false" data-unread-files>
           <div className="font-semibold">
             {unread.length} file{unread.length === 1 ? '' : 's'} could not be read
           </div>

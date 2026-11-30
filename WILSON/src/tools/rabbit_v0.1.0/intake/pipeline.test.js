@@ -226,6 +226,22 @@ describe('intake says what it could not read', () => {
     expect(analysed().join('\n')).toContain('Mara climbs the stairs.')
   })
 
+  it('an answer that is not text at all names the file and does not stop the run (review round 1)', async () => {
+    // Not reachable with today's route, which answers a string or nothing. Before the fix the number went on to the
+    // next line that reads the text and the whole run stopped there ("rawText.slice is not a function"), the other
+    // file lost with it.
+    host.desktop = true
+    const answers = {
+      'odd.pdf': () => new Response(JSON.stringify({ text: 42, numPages: 1 }), { status: 200 }),
+      'script.pdf': () => new Response(JSON.stringify({ text: SCRIPT_TEXT, numPages: 2 }), { status: 200 }),
+    }
+    host.answer = () => answers[JSON.parse(host.asked.at(-1).init.body).name]()
+    const out = await runIngestion({ projectId: 'p1', files: Object.keys(answers).map((name) => coreFile(name, pdfOf([['x']]))) })
+    expect(reasons(out)).toEqual([['odd.pdf', FILE_NOT_READ], ['script.pdf', null]])
+    expect(out.files.map((f) => f.chunk_count > 0)).toEqual([false, true])
+    expect(analysed().join('\n')).toContain('Mara climbs the stairs.')
+  })
+
   it('the reader not loading is said in the reader\'s own words', async () => {
     readPdfText.mockImplementationOnce(async () => { throw new PdfTextError('reader', new TypeError('Failed to fetch dynamically imported module')) })
     const out = await runIngestion({ projectId: 'p1', files: [coreFile('brief.pdf', pdfOf([['x']])), text('script.txt', SCRIPT)] })
@@ -242,13 +258,23 @@ describe('intake says what it could not read', () => {
     const garbage = new TextEncoder().encode('this is not a zip file at all')
     const out = await runIngestion({
       projectId: 'p1',
-      files: [coreFile('bad.docx', garbage, DOCX), coreFile('bad.pptx', garbage, PPTX), coreFile('good.docx', docx, DOCX), coreFile('good.pptx', pptx, PPTX)],
+      files: [
+        coreFile('bad.docx', garbage, DOCX), coreFile('bad.pptx', garbage, PPTX), coreFile('good.docx', docx, DOCX), coreFile('good.pptx', pptx, PPTX),
+        // Review round 1: a zip that opens but holds no slide is not a PowerPoint file (a Word file renamed, any other
+        // zip), and was said to have no words in it. A real one whose slides are pictures only has none.
+        coreFile('renamed.pptx', docx, PPTX),
+        coreFile('other.pptx', await zipOf({ 'readme.txt': 'hello' }), PPTX),
+        coreFile('pictures.pptx', await zipOf({ 'ppt/slides/slide1.xml': '<p:sld><p:pic/></p:sld>' }), PPTX),
+      ],
     })
     expect(reasons(out)).toEqual([
       ['bad.docx', WORD_FILE_NOT_OPENED],
       ['bad.pptx', POWERPOINT_NOT_OPENED],
       ['good.docx', null],
       ['good.pptx', null],
+      ['renamed.pptx', POWERPOINT_NOT_OPENED],
+      ['other.pptx', POWERPOINT_NOT_OPENED],
+      ['pictures.pptx', NO_WORDS],
     ])
     expect(analysed().join('\n')).toContain('A kettle boils.')
     expect(analysed().join('\n')).toContain('Opening titles over black')
@@ -283,8 +309,12 @@ describe('intake says what it could not read', () => {
       projectId: 'p1', files: [coreFile('locked.pdf', pdfOf([['Secret']], { password: true }))], onProgress: (p) => told.push(p),
     }).then(() => null, (e) => e)
     expect(one).toBeInstanceOf(Error)
-    expect(one.message).toBe(`locked.pdf could not be read. ${LOCKED}`)
+    // One file: its name and its sentence, as the toast's list says it. (A lead-in said it twice for the fixed
+    // sentences: "ghost.xyz could not be read. This file could not be read." Review round 1.)
+    expect(one.message).toBe(`locked.pdf: ${LOCKED}`)
     expect(told).toEqual([{ files: [{ file_id: 'id-locked.pdf', file_name: 'locked.pdf', document_kind: 'treatment', chunk_count: 0, unread_reason: LOCKED }] }])
+    const ghost = await runIngestion({ projectId: 'p1', files: [{ id: 'id-ghost.xyz', name: 'ghost.xyz', is_core_definer: true }] }).then(() => null, (e) => e)
+    expect(ghost.message).toBe('ghost.xyz: This file could not be read.')
 
     const several = await runIngestion({
       projectId: 'p1', files: [coreFile('locked.pdf', pdfOf([['Secret']], { password: true })), coreFile('scan.pdf', pdfOf([[]])), text('empty.md', '')],

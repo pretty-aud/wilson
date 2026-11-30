@@ -18,7 +18,7 @@
 // in src/lib/pdfTextBrowser.test.js; FIRST_LOAD_MS for the same reason as there.
 // =============================================================================
 
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { pdfOf, TWO_PAGES, pdfWithSecondPageMissing } from '../../../lib/testPdf.js'
 
 const FIRST_LOAD_MS = 30_000
@@ -46,6 +46,9 @@ beforeEach(() => {
   host.answer = null
   readPdfText.mockClear()
 })
+// A spy on the console is put back whatever the case did, so a failed case never mutes the ones after it. (The
+// watched reader is a vi.fn of the mock's own making, which restoreAllMocks leaves as it is.)
+afterEach(() => { vi.restoreAllMocks() })
 
 describe('the rate card\'s PDF import in the browser', () => {
   it('reads the rows of both pages, from the words alone, and asks no route', async () => {
@@ -71,12 +74,18 @@ describe('the rate card\'s PDF import in the browser', () => {
   }, FIRST_LOAD_MS)
 
   it('shows a fixed sentence for a PDF the package cannot finish, and none of its detail', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {}) // put back after each case, below
     const out = await importPdf(fileOf(pdfWithSecondPageMissing(), 'broken.pdf'), 'USD')
     expect(out.rows).toEqual([])
     expect(out.errors).toEqual([`PDF text extraction failed: ${UNREADABLE}`])
-    vi.restoreAllMocks()
   }, FIRST_LOAD_MS)
+
+  it('a file that cannot be read at all is thrown to the page, as on the desktop, and the reader is never asked', async () => {
+    const gone = fileOf(pdfOf([['Gaffer 950']]))
+    gone.arrayBuffer = async () => { throw new DOMException('The requested file could not be read.', 'NotReadableError') }
+    await expect(importPdf(gone, 'USD')).rejects.toThrow('The requested file could not be read.')
+    expect(readPdfText).not.toHaveBeenCalled()
+  })
 
   it('a PDF with no words in it says what it said before', async () => {
     const out = await importPdf(fileOf(pdfOf([[]]), 'scan.pdf'), 'USD')
@@ -116,6 +125,23 @@ describe('the desktop\'s branch is as F13 left it', () => {
       expect(host.asked[0].init.method).toBe('POST')
       expect(JSON.parse(host.asked[0].init.body)).toEqual({ name: 'rates.pdf', dataUrl: `data:application/pdf;base64,${Buffer.from(bytes).toString('base64')}` })
       expect(readPdfText).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('a file that cannot be read at all is thrown to the page and no route is asked, as before F14', async () => {
+    // The desktop reads its file as a data URL BEFORE the try: review round 1 found the first cut of F14 had moved
+    // that read inside it, which turned this throw into a line of the preview.
+    class FileReaderThatFails {
+      readAsDataURL() { queueMicrotask(() => { this.error = new DOMException('The requested file could not be read.', 'NotReadableError'); this.onerror() }) }
+    }
+    vi.stubGlobal('FileReader', FileReaderThatFails)
+    try {
+      host.desktop = true
+      host.answer = () => new Response(JSON.stringify({ text: 'Producer 1250' }), { status: 200 })
+      await expect(importPdf(fileOf(pdfOf([['Producer 1250']])), 'USD')).rejects.toThrow('The requested file could not be read.')
+      expect(host.asked).toEqual([])
     } finally {
       vi.unstubAllGlobals()
     }

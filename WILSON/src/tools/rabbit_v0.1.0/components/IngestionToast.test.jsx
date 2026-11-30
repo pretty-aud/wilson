@@ -27,10 +27,13 @@ vi.mock('../state/RabbitProvider', () => ({ useRabbit: () => rabbit.current }))
 vi.mock('../../../cloud/aiProxy', () => ({ callAI: vi.fn() }))
 
 const { default: IngestionToast } = await import('./IngestionToast')
-const { NO_WORDS_IN_PDF, NO_WORDS, WORD_FILE_NOT_OPENED, POWERPOINT_NOT_OPENED, FILE_NOT_READ, pdfNotReadByRoute } = await import('../intake/pipeline')
-const { NOT_A_PDF, LOCKED, READER_NOT_LOADED, UNREADABLE } = await import('../../../lib/pdfTextBrowser.js')
+const pipeline = await import('../intake/pipeline')
+const reader = await import('../../../lib/pdfTextBrowser.js')
+const { NO_WORDS_IN_PDF, NO_WORDS, WORD_FILE_NOT_OPENED, POWERPOINT_NOT_OPENED, FILE_NOT_READ, pdfNotReadByRoute } = pipeline
+const { NOT_A_PDF, LOCKED, READER_NOT_LOADED, UNREADABLE } = reader
 
-afterEach(cleanup)
+// A spy on the console is put back whatever the case did, so a failed case never mutes the ones after it.
+afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 const file = (name, unread_reason = null, more = {}) => ({ file_id: `id-${name}`, file_name: name, document_kind: 'treatment', chunk_count: unread_reason ? 0 : 2, unread_reason, ...more })
 const mount = (ingestionRun) => {
@@ -53,7 +56,21 @@ describe('the intake toast names the files it could not read', () => {
     expect(banner().className).toMatch(/(?:^|\s)ui-banner(?:\s|$)/)
     expect(banner().getAttribute('data-tone')).toBe('warning')
     expect(banner().getAttribute('role')).toBe('alert')
+    // Told of what changed, not the whole list again each time a file is added (an alert is atomic unless told).
+    expect(banner().getAttribute('aria-atomic')).toBe('false')
     expect(screen.getByText('Extracting 2 files…')).toBeTruthy()
+  })
+
+  it('never wider than the window allows (the Banner\'s sentences widen the toast to its full width)', () => {
+    mount({ phase: 'running', chunksDone: 0, chunksTotal: 0, fileCount: 1, files: [file('locked.pdf', LOCKED)] })
+    const root = banner().parentElement
+    expect(root.className).toMatch(/(?:^|\s)fixed(?:\s|$)/)
+    // 360 px or the window less its two 16 px margins, whichever is less (jsdom writes the sum its own way round).
+    const max = root.style.maxWidth
+    expect(max).toMatch(/^min\(360px, /)
+    expect(max).toContain('100vw')
+    expect(max).toContain('32px')
+    expect(root.style.minWidth).toBe('300px')
   })
 
   it('shows every sentence intake can give, as it is', () => {
@@ -68,6 +85,10 @@ describe('the intake toast names the files it could not read', () => {
     // Ten sentences, none of them empty and no two the same: a reason that lost its words would show here.
     expect(new Set(all.map(([, why]) => why)).size).toBe(10)
     for (const [, why] of all) expect(why).toMatch(/^[A-Z].+\.$/)
+    // And the list above is every sentence there is: each one the pipeline and the reader export as a string, and
+    // the route's by its function. A sentence added to either must be added here, or this fails.
+    const exported = (module) => Object.values(module).filter((v) => typeof v === 'string')
+    expect([...exported(pipeline), ...exported(reader), pdfNotReadByRoute(500)].sort()).toEqual(all.map(([, why]) => why).sort())
   })
 
   it('when the breakdown is ready: still named, above "Review breakdown"', () => {
@@ -97,7 +118,6 @@ describe('the intake toast names the files it could not read', () => {
     mount({ phase: 'running', chunksDone: 0, chunksTotal: 0, fileCount: 2, files: [file('brief.pdf', LOCKED, { file_id: null }), file('brief.pdf', NOT_A_PDF, { file_id: null })] })
     expect(lines()).toEqual([`brief.pdf: ${LOCKED}`, `brief.pdf: ${NOT_A_PDF}`])
     expect(said).not.toHaveBeenCalled()
-    said.mockRestore()
   })
 })
 

@@ -241,6 +241,9 @@ async function extractTextFromFile(file) {
       const slideNames = Object.keys(zip.files)
         .filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n))
         .sort()
+      // A zip with no slide in it is not a PowerPoint file (a Word file renamed, say): it is said as one that did
+      // not open, not as one with no words (review round 1).
+      if (slideNames.length === 0) throw new Error('no slide in the file')
       const parts = []
       for (const name of slideNames) {
         const xml = await zip.files[name].async('string')
@@ -548,6 +551,9 @@ export async function runIngestion(opts) {
       }
     } catch (err) {
       console.warn('[RABBIT intake] text extraction failed:', file?.name, err)
+      // Whatever was half read is dropped: an answer that is not text at all (a route's `text` that is no string)
+      // throws at the blank check above, and must not go on to stop the run at the next line that reads it.
+      rawText = ''
       unreadReason = unreadReasonOf(err)
     }
 
@@ -592,9 +598,11 @@ export async function runIngestion(opts) {
   // F14: no core file gave any text, so there is nothing to break down. The
   // run fails in words (its files are already told above) where it used to
   // answer an empty breakdown as a finished one: "Breakdown ready", 0 of 0.
+  // One file is said as the toast's list says it, its name and its sentence
+  // (the sentence already says what went wrong; a lead-in said it twice).
   if (fileResults.every((f) => f.unread_reason)) {
     throw new Error(fileResults.length === 1
-      ? `${fileResults[0].file_name} could not be read. ${fileResults[0].unread_reason}`
+      ? `${fileResults[0].file_name}: ${fileResults[0].unread_reason}`
       : `None of the ${fileResults.length} files could be read, so there is nothing to break down.`)
   }
 

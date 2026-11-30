@@ -35,6 +35,20 @@
 // Seconds, not minutes (measured here: about 0.6 s the dev lane, 0.3 s the
 // web lane, 4 s the first read ever on a cold dev server). Nothing waits on a
 // guess: each step awaits the read itself.
+//
+// 🚨 To run this file alone, name both lanes:
+//   npx playwright test tests/e2e/pdf-text.spec.ts --project=chromium --project=chromium-web
+// Without the two flags Playwright keeps the project `chromium-boards`, which
+// depends on both lanes, and so loads and runs EVERY spec of both: the ones
+// that sign in to the hosted practice project (review round 1, read in
+// Playwright 1.59's loader; the dependency is MO4's design).
+//
+// One thing the dev lane's page is not: free of Vite. The dev server hands the
+// package and the worker over with its own client in front, so the page and
+// each worker hold a socket to the server, and a reload sent down it (a
+// dependency bundled again while a case is in its read) would end that case's
+// evaluate. Not seen in 183 runs here, and nothing edits files on CI; under
+// CI's retries it would show as a flaky case, not a red one.
 // =============================================================================
 
 import { test, expect, type Page } from '@playwright/test'
@@ -60,6 +74,12 @@ function watch(page: Page, origin: string) {
   })
   page.on('worker', (worker) => workers.push(worker.url()))
   return { elsewhere, workers }
+}
+
+/** The page that was opened is the licence's text file, not the app's shell (a missing path is answered with the shell, 200). */
+function expectTheQuietPage(opened: Awaited<ReturnType<Page['goto']>>) {
+  expect(opened?.status()).toBe(200)
+  expect(opened?.headers()['content-type']).toMatch(/^text\/plain/)
 }
 
 /** Three reads made three workers, each a file of this site: never another origin, never a blob made to reach one. */
@@ -95,7 +115,7 @@ test('dev server: the reader reads a PDF\'s words, its worker a file of the site
   const origin = new URL(baseURL!).origin
   const seen = watch(page, origin)
 
-  await page.goto('/fonts/LICENSE-Geist.txt')
+  expectTheQuietPage(await page.goto('/fonts/LICENSE-Geist.txt'))
   const out = await readThroughTheReader(page, FILES())
 
   expect(out.twoPages).toEqual({ text: TWO_PAGES_TEXT, numPages: 2 })
@@ -108,10 +128,14 @@ test('dev server: the reader reads a PDF\'s words, its worker a file of the site
 
 test('dev server: says so in words when the worker\'s file cannot be fetched', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'chromium', 'the dev server\'s lane')
-  await page.route(/pdf\.worker/, (route) => route.abort())
-  await page.goto('/fonts/LICENSE-Geist.txt')
+  // Only the worker's file is kept back, and it is asked for. The package's own chunk kept back instead gives the
+  // same sentence, so without the count this case would not show that the worker is what failed.
+  let askedForTheWorker = 0
+  await page.route(/pdf\.worker/, (route) => { askedForTheWorker += 1; return route.abort() })
+  expectTheQuietPage(await page.goto('/fonts/LICENSE-Geist.txt'))
   const out = await readThroughTheReader(page, { twoPages: FILES().twoPages })
   expect(out.twoPages).toEqual({ refused: READER_NOT_LOADED, reason: 'reader' })
+  expect(askedForTheWorker).toBeGreaterThan(0)
 })
 
 // ── The web lane: what ships, as the built site serves it ────────────────────
@@ -131,6 +155,8 @@ test('web build: nothing of the package in the entry; its lazy chunk and worker 
   const entry = await (await request.get(entryPath!)).text()
   const chunkName = entry.match(/pdf-parse\.es-[\w-]+\.js/)?.[0]
   const workerPath = entry.match(/\/wilson\/assets\/pdf\.worker-[\w-]+\.mjs/)?.[0]
+  // If the rate card and intake are ever moved out of the entry script, the reader goes with them and this lane must
+  // read the chunk that then holds it: a miss here is not by itself the package in the entry.
   expect(chunkName, 'the entry loads the package as a chunk of its own').toBeTruthy()
   expect(workerPath, 'the entry names the worker under /wilson/assets/').toBeTruthy()
   const chunkPath = `/wilson/assets/${chunkName}`
@@ -148,7 +174,7 @@ test('web build: nothing of the package in the entry; its lazy chunk and worker 
   expect(worker.headers()['content-type']).toMatch(/javascript/)
 
   // That chunk with that worker, in the page, as the app's reader uses them.
-  await page.goto('/wilson/fonts/LICENSE-Geist.txt')
+  expectTheQuietPage(await page.goto('/wilson/fonts/LICENSE-Geist.txt'))
   const out = await page.evaluate(async ({ files, chunkPath, workerPath }) => {
     const { PDFParse } = await import(/* @vite-ignore */ chunkPath)
     PDFParse.setWorker(new URL(workerPath, location.href).href)
