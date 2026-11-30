@@ -222,6 +222,62 @@ describe('loading the package (a stand-in for its browser build)', () => {
   })
 })
 
+// The Playwright case runs only where a browser is (CI, or a computer with Chromium installed), minutes after a push.
+// Each line names a thing tests/e2e/pdf-text.spec.ts says or opens and the file it comes from: change either side
+// alone and this fails first, here. (src/cloud/auth/authSelectors.test.js names this file as that spec's pin.)
+describe('what tests/e2e/pdf-text.spec.ts names, pinned to where it comes from', () => {
+  const ROOT = resolve(here, '..', '..')
+  const read = (rel) => readFileSync(join(ROOT, rel), 'utf8')
+  const SPEC = 'tests/e2e/pdf-text.spec.ts'
+  const READER = 'src/lib/pdfTextBrowser.js'
+  const BROWSER_BUILD = 'node_modules/pdf-parse/dist/pdf-parse/web/pdf-parse.es.js'
+
+  it('each thing the spec names is where it says', async () => {
+    const { NOT_A_PDF, LOCKED, READER_NOT_LOADED } = await freshReader()
+    // [in the spec, the file it comes from, in that file]
+    const PINS = [
+      // The reader, by its served path on the dev server, and the three sentences and reasons it is asked for.
+      ["import(/* @vite-ignore */ '/src/lib/pdfTextBrowser.js')", READER, 'export async function readPdfText('],
+      [`const NOT_A_PDF = '${NOT_A_PDF}'`, READER, `export const NOT_A_PDF = '${NOT_A_PDF}'`],
+      [`const LOCKED = '${LOCKED}'`, READER, `export const LOCKED = '${LOCKED}'`],
+      [`const READER_NOT_LOADED = '${READER_NOT_LOADED}'`, READER, `export const READER_NOT_LOADED = '${READER_NOT_LOADED}'`],
+      ["reason: 'not_a_pdf'", READER, "return 'not_a_pdf'"],
+      ["reason: 'locked'", READER, "return 'locked'"],
+      ["reason: 'reader'", READER, "return 'reader'"],
+      // The page that is not the app: a file of the site, in the dev server and (copied by the build) under /wilson/.
+      ["page.goto('/fonts/LICENSE-Geist.txt')", 'public/fonts/LICENSE-Geist.txt', 'Geist'],
+      ["page.goto('/wilson/fonts/LICENSE-Geist.txt')", 'package.json', '"build:web": "vite build --base=/wilson/ --outDir dist-web"'],
+      // The web lane's two names: Rollup calls the lazy chunk after the package's browser entry, and the worker's
+      // file keeps its own name.
+      ['/pdf-parse\\.es-[\\w-]+\\.js/', 'node_modules/pdf-parse/package.json', '"default": "./dist/pdf-parse/web/pdf-parse.es.js"'],
+      ['/\\/wilson\\/assets\\/pdf\\.worker-[\\w-]+\\.mjs/', READER, "'../../node_modules/pdf-parse/dist/pdf-parse/web/pdf.worker.mjs'"],
+      // The two strings only the package holds, and the two refusals by the package's own names.
+      ["'page_number of total_number'", BROWSER_BUILD, 'page_number of total_number'],
+      ["'GlobalWorkerOptions'", BROWSER_BUILD, 'No "GlobalWorkerOptions.workerSrc" specified.'],
+      ["refused: 'InvalidPDFException'", BROWSER_BUILD, 'this.name = "InvalidPDFException"'],
+      ["refused: 'PasswordException'", BROWSER_BUILD, 'this.name = "PasswordException"'],
+      // The two lanes by their project names, and the one line that puts the spec on the web lane.
+      ["testInfo.project.name !== 'chromium'", 'playwright.config.ts', "name: 'chromium',"],
+      ["testInfo.project.name !== 'chromium-web'", 'playwright.config.ts', "name: 'chromium-web',"],
+      ['web build:', 'playwright.config.ts', 'testMatch: /(web-path|pdf-text)\\.spec\\.ts/'],
+    ]
+    const spec = read(SPEC)
+    for (const [inSpec, file, inFile] of PINS) {
+      expect(spec.includes(inSpec), `the spec has ${inSpec}`).toBe(true)
+      expect(existsSync(join(ROOT, file)), `${file} exists`).toBe(true)
+      expect(read(file).includes(inFile), `${file} has ${inFile}`).toBe(true)
+    }
+  })
+
+  it('the two strings the web lane looks for are in none of the app\'s own code that names the package', () => {
+    // If the reader or a caller wrote either string, the built entry would hold it and the lane would fail for a
+    // reason that is not the package.
+    for (const file of [READER, 'src/components/RateCard/importers/pdfImporter.js', 'src/tools/rabbit_v0.1.0/intake/pipeline.js']) {
+      for (const only of ['page_number of total_number', 'GlobalWorkerOptions']) expect(read(file).includes(only), `${file}: ${only}`).toBe(false)
+    }
+  })
+})
+
 describe('nothing of the package at startup', () => {
   // Every source file under src that is not a test.
   const sources = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
