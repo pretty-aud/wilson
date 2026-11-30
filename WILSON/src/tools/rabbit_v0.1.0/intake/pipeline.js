@@ -7,8 +7,12 @@
 //   1. For each `is_core_definer` file:
 //      a. Detect document_kind (extension + first-page Haiku
 //         classifier when ambiguous).
-//      b. Extract raw text (.pdf via main-process route, .docx
-//         via mammoth, .md/.txt direct read, .pptx best-effort).
+//      b. Extract raw text (.pdf via main-process route, or in
+//         the page where there is none; .docx via mammoth,
+//         .md/.txt direct read, .pptx via JSZip). A file no text
+//         came from is kept with why (`unread_reason`, F14) and
+//         the run goes on with the others; if none gave any, the
+//         run fails in words.
 //      c. Run the matching chunker → array of raw chunks.
 //      d. Hand each chunk to the worker pool (concurrency 3).
 //   2. Worker:
@@ -51,6 +55,9 @@ import reducers from './reducers'
 // B3 (Track B): the desktop loopback API refuses /api without the per-launch
 // token; localFetch attaches it (same-origin URLs only).
 import { localFetch } from '../../../lib/localServerFetch.js'
+// F14: the browser's PDF text reader. It loads the PDF package on its first
+// call, never here. What it throws is a PdfTextError, its message plain words.
+import { readPdfText, PdfTextError } from '../../../lib/pdfTextBrowser.js'
 
 // ─────────────────────────────────────────────────────────────
 // Constants
@@ -126,6 +133,37 @@ Rules:
 const DEFAULT_CONCURRENCY = 3
 
 // ─────────────────────────────────────────────────────────────
+// What intake says about a file it got no text from (F14)
+// ─────────────────────────────────────────────────────────────
+//
+// Every core file's result carries `unread_reason`: null when its words
+// were read, else one plain sentence saying why none came from it. The
+// run goes on with the other files; the toast (components/IngestionToast.jsx)
+// names each such file with its sentence. Until F14 a file that could not
+// be read was a console warning and an empty string, on the desktop and in
+// the browser alike, so the AI was sent nothing from it and nobody was told.
+//
+// A PDF that is not one, and a locked one, are said in the desktop route's
+// own two sentences on either backend: the route answers them (422) and
+// src/lib/pdfTextBrowser.js repeats them, letter for letter.
+export const NO_WORDS_IN_PDF = 'No words were found in this PDF. It may be a scan, or pictures only.'
+export const NO_WORDS = 'This file has no words in it.'
+export const WORD_FILE_NOT_OPENED = 'This Word file could not be opened. It may be damaged, or not a .docx file.'
+export const POWERPOINT_NOT_OPENED = 'This PowerPoint file could not be opened. It may be damaged, or not a .pptx file.'
+export const FILE_NOT_READ = 'This file could not be read.'
+// The desktop route's own failure: its status, as the rate card's import shows it.
+export const pdfNotReadByRoute = (status) => `This PDF could not be read (extract-pdf ${status}).`
+
+// A failed extraction whose message is plain words, fit to show as the file's reason.
+class UnreadFile extends Error {}
+
+// The sentence for a file whose extraction threw. Only the two kinds of error made to be shown are shown; anything
+// else (a library's own message, a missing body) is the fixed sentence, its detail left to the console.
+function unreadReasonOf(err) {
+  return err instanceof UnreadFile || err instanceof PdfTextError ? err.message : FILE_NOT_READ
+}
+
+// ─────────────────────────────────────────────────────────────
 // File text extraction
 // ─────────────────────────────────────────────────────────────
 
@@ -134,6 +172,7 @@ function extOf(name) {
   return m ? m[1] : ''
 }
 
+// The file's text. Throws when the file cannot be read: runIngestion keeps why (F14).
 async function extractTextFromFile(file) {
   // `file` may be a real File/Blob or our intake descriptor
   // ({ name, mimeType, dataUrl, path }). We try the cheap paths
@@ -152,47 +191,60 @@ async function extractTextFromFile(file) {
   if (ext === 'docx') {
     const mammoth = await import('mammoth')
     const arrayBuffer = await blobToArrayBuffer(await asBlob(file))
-    const result = await mammoth.default.extractRawText({ arrayBuffer })
-    return result?.value || ''
-  }
-
-  // .pdf — call the main process extractor. The route lives in
-  // electron/main.cjs and lazy-loads pdf-parse on demand. The
-  // payload is JSON `{ name, dataUrl }` to match the existing
-  // rabbit file upload pattern (no multipart middleware).
-  if (ext === 'pdf') {
     try {
-      if (!hasLocalServer()) {
-        console.warn('[RABBIT intake] PDF text extraction runs in the desktop app only — treating', file?.name, 'as empty')
-        return ''
-      }
-      const dataUrl = file?.dataUrl || (await blobToDataUrl(await asBlob(file)))
-      const res = await localFetch('/api/extract-pdf', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: file?.name || 'upload.pdf', dataUrl }),
-      })
-      if (!res.ok) throw new Error(`extract-pdf ${res.status}`)
-      const data = await res.json()
-      return data?.text || ''
+      const result = await mammoth.default.extractRawText({ arrayBuffer })
+      return result?.value || ''
     } catch (err) {
-      console.warn('[RABBIT intake] /api/extract-pdf failed, returning empty text:', err)
-      return ''
+      throw new UnreadFile(WORD_FILE_NOT_OPENED, { cause: err })
     }
   }
 
-  // .pptx — extract slide text via JSZip if available, otherwise
-  // best-effort fall back to an empty string. Session 3 wires up
-  // the DOG slide parser if there's one to reuse.
-  if (ext === 'pptx') {
-    try {
-      const JSZip = (await import('jszip')).default
+  // .pdf — on the desktop, call the main process extractor. The route
+  // lives in electron/pdfText.cjs (mounted by main.cjs) and loads the
+  // reader on demand. The payload is JSON `{ name, dataUrl }` to match
+  // the existing rabbit file upload pattern (no multipart middleware).
+  // In the browser there is no such route (F14): the words are read in
+  // the page by src/lib/pdfTextBrowser.js, the same reader as the rate
+  // card's PDF import, which answers the same words as the route.
+  // F14: a PDF that cannot be read throws here, in plain words, where it
+  // used to warn in the console and read as empty: the reader's own
+  // sentences in the browser; on the desktop the route's words for a 4xx
+  // (not a PDF, or locked), as the rate card's import shows them, and its
+  // status for anything else.
+  if (ext === 'pdf') {
+    if (!hasLocalServer()) {
       const blob = await asBlob(file)
-      const buf = await blobToArrayBuffer(blob)
+      return (await readPdfText(new Uint8Array(await blob.arrayBuffer()))).text
+    }
+    const dataUrl = file?.dataUrl || (await blobToDataUrl(await asBlob(file)))
+    const res = await localFetch('/api/extract-pdf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: file?.name || 'upload.pdf', dataUrl }),
+    })
+    if (!res.ok) {
+      const words = res.status < 500 ? (await res.json().catch(() => null))?.error : null
+      throw new UnreadFile(typeof words === 'string' && words ? words : pdfNotReadByRoute(res.status))
+    }
+    const data = await res.json()
+    return data?.text || ''
+  }
+
+  // .pptx — extract slide text via JSZip. Session 3 wires up
+  // the DOG slide parser if there's one to reuse. F14: a file that does
+  // not open as one throws its sentence, where it read as empty.
+  if (ext === 'pptx') {
+    const JSZip = (await import('jszip')).default
+    const buf = await blobToArrayBuffer(await asBlob(file))
+    try {
       const zip = await JSZip.loadAsync(buf)
       const slideNames = Object.keys(zip.files)
         .filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n))
         .sort()
+      // A zip that is no PowerPoint file at all (a Word file renamed, any other zip: no presentation part and no
+      // slide) is said as one that did not open, not as one with no words (review round 1). A real deck with no
+      // slide in it has no words, and is said so below (round 2).
+      if (slideNames.length === 0 && !zip.files['ppt/presentation.xml']) throw new Error('not a PowerPoint file')
       const parts = []
       for (const name of slideNames) {
         const xml = await zip.files[name].async('string')
@@ -201,18 +253,14 @@ async function extractTextFromFile(file) {
       }
       return parts.join('\n')
     } catch (err) {
-      console.warn('[RABBIT intake] pptx extraction unavailable:', err)
-      return ''
+      throw new UnreadFile(POWERPOINT_NOT_OPENED, { cause: err })
     }
   }
 
-  // Unknown — try a Blob.text() as a last resort.
-  try {
-    const blob = await asBlob(file)
-    return await blob.text()
-  } catch {
-    return ''
-  }
+  // Unknown — try a Blob.text() as a last resort. F14: a file whose bytes
+  // cannot be had throws (it read as empty), so it is named as not read.
+  const blob = await asBlob(file)
+  return await blob.text()
 }
 
 async function asBlob(file) {
@@ -278,6 +326,10 @@ async function detectDocumentKind({ file, sampleText }) {
 
   // 3. Cheap text heuristics before reaching for the model.
   const text = (sampleText || '').slice(0, 2000)
+  // F14: a file with no text has nothing to tell kinds apart by. It keeps
+  // its extension's hint; the classifier used to be asked about "(empty)",
+  // one paid call for every file that could not be read.
+  if (!text.trim()) return hint || 'notes'
   if (/^(INT\.|EXT\.|INT\/EXT\.|I\/E\.)/m.test(text)) return 'script'
   if (/^slide\s+\d+/im.test(text)) return 'deck'
   if (/^#\s+act\s+(one|two|three|i{1,3})/im.test(text)) return 'treatment'
@@ -444,14 +496,17 @@ function extractJson(text) {
  * @param {string} opts.projectId               Active project (for telemetry / chunk row writes)
  * @param {Array<object>} opts.files            Files to ingest. Only those with `is_core_definer === true` are processed.
  * @param {string[]} [opts.personas]            Persona IDs to bias the prompt. Defaults to all three.
- * @param {(p: { chunksDone: number, chunksTotal: number, lastLabel: string }) => void} [opts.onProgress]
+ * @param {(p: { chunksDone?: number, chunksTotal?: number, lastLabel?: string, files?: object[] }) => void} [opts.onProgress]
+ *   Told `{ files }` (the per-file results so far) as each core file is done, then the chunk counts as each chunk is.
  * @param {AbortSignal} [opts.signal]           Abort hook.
  * @param {number} [opts.concurrency]           Worker pool size (defaults to 3).
  * @returns {Promise<{
  *   breakdown: object,
  *   chunks: object[],
  *   files: object[],
- * }>}
+ * }>} `files`: one `{ file_id, file_name, document_kind, chunk_count, unread_reason }` a core file; `unread_reason`
+ *   is null when the file's words were read, else one plain sentence saying why none came from it.
+ * @throws when no core file gave any text (in words), when the AI failed for every chunk, or on abort.
  */
 export async function runIngestion(opts) {
   const {
@@ -487,10 +542,21 @@ export async function runIngestion(opts) {
   for (const file of coreFiles) {
     if (signal?.aborted) throw new Error('aborted')
     let rawText = ''
+    // F14: why no text came from this file, in plain words; null when its words were read.
+    let unreadReason = null
     try {
       rawText = await extractTextFromFile(file)
+      if (!rawText.trim()) {
+        rawText = ''
+        unreadReason = extOf(file?.name) === 'pdf' ? NO_WORDS_IN_PDF : NO_WORDS
+      }
     } catch (err) {
       console.warn('[RABBIT intake] text extraction failed:', file?.name, err)
+      // Whatever was half read is dropped: an answer that is not text (a route's `text` that is a number or an
+      // object; nothing, zero or false has already become '' and is said as no words) throws at the blank check
+      // above, and must not go on to stop the run at the next line that reads it.
+      rawText = ''
+      unreadReason = unreadReasonOf(err)
     }
 
     const documentKind = await detectDocumentKind({
@@ -515,8 +581,31 @@ export async function runIngestion(opts) {
       file_name: file?.name || 'untitled',
       document_kind: documentKind,
       chunk_count: decoratedChunks.length,
+      unread_reason: unreadReason,
     })
     allChunks.push(...decoratedChunks)
+
+    // F14: the files so far, told as each is done, so the toast can name a
+    // file that could not be read while the run is still going, and still
+    // names it if the AI step fails later. A copy each time; never after a
+    // cancel (the provider merges whatever it is told into the run it holds,
+    // which by then may be the next one).
+    if (typeof onProgress === 'function' && !signal?.aborted) {
+      onProgress({ files: fileResults.slice() })
+    }
+  }
+
+  if (signal?.aborted) throw new Error('aborted')
+
+  // F14: no core file gave any text, so there is nothing to break down. The
+  // run fails in words (its files are already told above) where it used to
+  // answer an empty breakdown as a finished one: "Breakdown ready", 0 of 0.
+  // One file is said as the toast's list says it, its name and its sentence
+  // (the sentence already says what went wrong; a lead-in said it twice).
+  if (fileResults.every((f) => f.unread_reason)) {
+    throw new Error(fileResults.length === 1
+      ? `${fileResults[0].file_name}: ${fileResults[0].unread_reason}`
+      : `None of the ${fileResults.length} files could be read, so there is nothing to break down.`)
   }
 
   if (allChunks.length === 0) {

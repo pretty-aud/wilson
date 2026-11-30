@@ -73,7 +73,7 @@ export default defineConfig({
     {
       name: 'chromium-web',
       use: { ...devices['Desktop Chrome'], baseURL: WEB_URL },
-      testMatch: /web-path\.spec\.ts/,
+      testMatch: /(web-path|pdf-text)\.spec\.ts/, // F14: pdf-text.spec.ts has a web-build case too (it skips by project inside)
     },
   ],
 
