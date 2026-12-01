@@ -324,7 +324,12 @@ const ARIA_LABELS = new Set(ARIA_LABEL_SITES.keys())
 // MO4 (M.O.T.H. Session 4): a spec that is not about signing in is pinned by its own test, named here, so that no
 // spec in the folder goes unpinned and none is read twice. boards.spec.ts presses a canvas (it reads Konva's stage,
 // not the DOM) and titles built from a tool's name and key, which this file's extractors do not parse.
-const PINNED_ELSEWHERE = { 'boards.spec.ts': 'src/tools/moth_v0.1.0/board/boardsE2ePins.test.js' }
+// F14: pdf-text.spec.ts signs in to nothing and selects nothing on a page (it reads a PDF through the browser's
+// reader); what it names is pinned beside that reader's own test.
+const PINNED_ELSEWHERE = {
+  'boards.spec.ts': 'src/tools/moth_v0.1.0/board/boardsE2ePins.test.js',
+  'pdf-text.spec.ts': 'src/lib/pdfTextBrowser.test.js',
+}
 
 const specs = readdirSync(E2E)
   .filter((f) => /\.ts$/.test(f) && !(f in PINNED_ELSEWHERE))

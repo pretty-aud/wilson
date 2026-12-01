@@ -229,7 +229,7 @@ roughly 144 endpoints at runtime.
 | O.T.T.E.R. content | `GET/POST /api/software`, `…/:slug/subjects` (**incl. `PUT …/subjects/:sub`, S30**), `…/hotkeys`, `…/functions`, `…/nodes`, `…/progress`, `…/references`, `…/corrections`, `GET /api/export-all` | O.T.T.E.R. local mode |
 | O.T.T.E.R. quiz history | `GET/POST /api/otter/quiz-history` (**S30 — not per course, and the one `/api/otter/` route that is NOT cloud-only**) | O.T.T.E.R., both backends |
 | O.T.T.E.R. settings | `GET/POST /api/otter-settings`, `GET/POST /api/agent-skills` | Settings, agent |
-| Shared utilities | `POST /api/fetch-url`, `POST /api/fetch-raw`, `POST /api/extract-pdf` (since F13 mounted from `electron/pdfText.cjs`: a PDF's words page by page, a blank line between, no marker line; 422 in plain words for a file that is not a PDF or is locked with a password; `pdf-parse` loads on the first call and needs its native canvas binary) | O.T.T.E.R. references; RABBIT rate-card import; RABBIT intake |
+| Shared utilities | `POST /api/fetch-url`, `POST /api/fetch-raw`, `POST /api/extract-pdf` (since F13 mounted from `electron/pdfText.cjs`: a PDF's words page by page, a blank line between, no marker line; 422 in plain words for a file that is not a PDF or is locked with a password; `pdf-parse` loads on the first call and needs its native canvas binary; the desktop alone asks this route: in the browser, since F14, the two PDF callers read in the page through `src/lib/pdfTextBrowser.js`, which answers the same words, §3's web table) | O.T.T.E.R. references; RABBIT rate-card import; RABBIT intake |
 | R.A.B.B.I.T. projects | `GET/POST /api/rabbit/projects`, `GET/PATCH/DELETE /api/rabbit/projects/:id` | RABBIT local mode |
 | R.A.B.B.I.T. sub-entities | factory-generated POST/PATCH/DELETE for phases, tasks, dependencies, task-links, asset-versions, comments, ingestion-runs, team-assignments, budget-versions, expenses, budget-lines, budget-actuals, scenes, shots, levels, experiences, milestones, project-team | RABBIT |
 | Files | `POST /api/rabbit/projects/:p/files`, `…/files/:id/download`, PATCH/DELETE, `…/files/:id/events`, `…/file-events`, `…/files/relink-scan`, `…/files/relink-apply` | RABBIT attachments + relink |
@@ -544,7 +544,8 @@ anything that needs it is unavailable. The detection primitive is
 | R.A.B.B.I.T. storage mode | Boot **forces** `supabase`, overriding any carried-over saved preference (`RabbitProvider.jsx:303-311`) |
 | O.T.T.E.R. content | Cloud adapter when signed in; a synthetic `401`/`501` with a stated reason when not — never a silent 404 (`otter_v0.3.1/adapters/index.js:99-117`) |
 | Pet / O.T.T.E.R. settings / agent skills | `localStorage` keys `wilson.pet.<userId>`, `wilson.otter-settings`, `wilson.agent-skills` (`src/lib/localData.js`; on the desktop the pet is `otter-data/pet.<userId>.json`, reached through `GET/POST/DELETE /api/pet?user=<uuid>`) — but since **S31 (0046) these are a CACHE, not the authority**, for the pet and for the two things that follow the person (the seven edited prompts and the agent prompt overrides). `public.user_pets` / `public.user_settings` are keyed by user with no workspace, and `src/lib/userState.js` fills the cache from the account on sign-in. **A3 (2026-09-07): the pet's cache is keyed by ACCOUNT and deleted on sign-out**, because `resolveUserPet` reads it to decide adoption and an install-wide copy handed one person's pet to another underneath RLS; the old unattributed `wilson.pet` / `pet.json` is still read when nobody is signed in but is never adopted into an account again. **The pet is cloud-only** (Audrey's ruling 5): every save goes to `public.user_pets`, the local write is the cache mirror rather than a fallback, so with no connection a change is not stored anywhere — Settings' Companion section and the companion's failure banner both say so. **Migration 0068** refuses an UPDATE whose `last_updated_at` (the decay anchor, not the touch column) is older than the stored row's, raising SQLSTATE `WP001`; the client re-reads instead of retrying. Machine-specific keys in the same documents (`rabbit.adapterMode`, `rabbit.activeProjectId`, `storageLocation`) deliberately stay per-device — a saved disk path names a *different* folder on another computer |
-| PDF extraction, Google-Sheet import, URL scraping | Unavailable; each caller gates on `hasLocalServer()` independently |
+| PDF text | Read in the page since F14 (2026-11-30). `src/lib/pdfTextBrowser.js` loads `pdf-parse`'s browser build on the first read (a chunk of its own, 521,094 bytes; nothing of it in the main chunk) with its worker a file of the site, on the site's own origin (`assets/pdf.worker-<hash>.mjs`, 2,076,112 bytes, emitted once by each build), and answers what the desktop's route answers: the pages' own words, a blank line between pages, no marker line, and the same two sentences for a file that is not a PDF and for a locked one. Its two callers are the rate card's PDF import and R.A.B.B.I.T.'s intake. A reader that cannot be fetched says so and needs a reload; there is no limit on size or time (OUTSTANDING, F14's section) |
+| Google-Sheet import, URL scraping | Unavailable; each caller gates on `hasLocalServer()` independently |
 | Storage providers | Only Supabase Storage works; the Settings card marks the others unavailable (`SettingsPage.jsx:578-581`) |
 | D.O.G. | Runs off the open project's cloud context; attachments are refused at the adapter (§13.1) |
 | Sessions | `localStorage`, re-saved on `TOKEN_REFRESHED` — a static host has no server to set an httpOnly cookie |
@@ -5162,12 +5163,24 @@ action.
 
 **Intake pipeline**: `is_core_definer` files only → text extraction (`.txt`,
 `.md`, `.fountain` direct; `.docx` via mammoth; `.pdf` via the local Express
-route, desktop only; `.pptx` via a JSZip slide-XML strip) → document-kind
+route on the desktop and, since F14, in the page in the browser
+(`src/lib/pdfTextBrowser.js`, §3's web table); `.pptx` via a JSZip slide-XML strip) → document-kind
 detection (explicit → extension hint → regex heuristics → a Haiku classifier)
 → one of nine chunkers → a concurrency-3 worker pool calling Claude per chunk
 with a persona block (executive / creative / technical) → fuzzy-dedup merge →
 review → accept, which writes phases, then assets, then tasks through the
 ordinary provider mutators so each gets undo and history treatment.
+
+**A file intake could not read (F14, 2026-11-30)**: every core file's result
+carries `unread_reason`: null when its words were read, else one plain sentence
+(not a PDF or damaged, and locked, in the desktop route's own two sentences from
+either backend; no words in it; the route's failure with its status; the
+browser's reader not loading; a Word or PowerPoint file that does not open; a
+file whose bytes cannot be had). The run goes on with the other files and tells
+the files so far through `onProgress` as each is done, and the intake toast
+names each such file with its sentence in a kit Banner, in every phase. When no
+core file gave any text the run fails in words instead of answering an empty
+breakdown, and a file with no text is not put to the classifier.
 
 **Failure behaviour is deliberately asymmetric**: individual chunk failures are
 tolerated, but if **every** chunk fails the pool throws. Removing the per-user
@@ -6320,7 +6333,16 @@ and — Session 30 — `validatorSave`, `quizWiring` and `textFromMessage`.
 **Playwright** — two projects. `chromium` covers sign-in → home with an
 RLS-scoped directory, the admin invite flow, and forgot-password. `chromium-web`
 runs against a real built web bundle and covers deep links, history sync and
-signed-out deep links.
+signed-out deep links. Since F14 (2026-11-30) one spec, `pdf-text.spec.ts`,
+runs on both and signs in to nothing: it opens a text file of the site, not
+the app, and reads PDFs built in the test through the browser's reader (the
+dev lane imports `src/lib/pdfTextBrowser.js` by its served path; the web lane
+reads the built entry for the lazy chunk's and the worker's names, checks that
+nothing of the PDF package is in the entry and that the worker is served as
+JavaScript, and reads the same PDF with them). Run alone it needs both
+projects named (`--project=chromium --project=chromium-web`): without them
+Playwright loads every spec of both lanes, and the sign-in specs stop the run
+as they load where their password is not set (OUTSTANDING F14-14).
 
 **pgTAP without Docker.** The development machine has no Docker, so
 `supabase test db` only runs in CI. `scripts/tap-hosted.py` bridges the gap:
@@ -8144,6 +8166,21 @@ Panel's handle)**
   lockfile 1,298 → 1,048 entries, deletions only; `scripts/` 48 → 45 files;
   the bridge 51 → 50 channels; `electron/` 46 files before and after
   (922,613 → 918,840 bytes).
+- **The browser's PDF reader, measured (F14, 2026-11-30; `vite build` and
+  `vite build --base=/wilson/`, the bytes on disk).** The main chunk
+  4,277,618 → 4,280,623 bytes in the desktop's build (+3,005) and
+  4,277,364 → 4,280,335 in the web build (+2,971): the reader's own code, the
+  two callers' branches, intake's sentences and the toast's list. Nothing of
+  the PDF package is in it. Each build gains two files that are fetched on the
+  first PDF read and never before: the package's browser build as a chunk of
+  its own, `pdf-parse.es-<hash>.js`, 521,094 bytes, and its worker as it is,
+  `pdf.worker-<hash>.mjs`, 2,076,112 (over the wire 562 KB with gzip, 450 KB
+  with brotli). The desktop app carries both and never runs them, since it
+  reads through its route (OUTSTANDING F14-09). What the reader does not do
+  (no limit on size or time; a refused read's worker stays until reload; a
+  reader that could not be fetched needs a reload) is OUTSTANDING F14-02 and
+  F14-06, and whether the beta's host serves the `.mjs` as a script is
+  F14-01.
 - **A cache lives as long as its isolate, and no longer than its secret.**
   The master keys, and the opened ticket key, are kept per isolate and checked
   against the environment's value (and, for the ticket key, the row read on
