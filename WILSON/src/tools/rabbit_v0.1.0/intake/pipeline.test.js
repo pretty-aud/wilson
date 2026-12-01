@@ -53,12 +53,12 @@ vi.mock('../../../lib/localData', () => ({ hasLocalServer: () => host.desktop })
 vi.mock('../../../lib/localServerFetch.js', () => ({
   localFetch: async (url, init) => { host.asked.push({ url, init }); return host.answer() },
 }))
-// The real reader, watched. The bytes it is handed are copied as they arrive: the reader consumes them (the array is
-// empty once it has read), so the call's own argument says nothing afterwards.
+// The real reader, watched: what it is handed is kept. Since 2026-12-01 that is the file itself (a Blob), which the
+// reader reads after checking its size, and a Blob can be read again afterwards.
 const reader = vi.hoisted(() => ({ given: [] }))
 vi.mock('../../../lib/pdfTextBrowser.js', async (importOriginal) => {
   const real = await importOriginal()
-  return { ...real, readPdfText: vi.fn((bytes) => { reader.given.push(Uint8Array.from(bytes)); return real.readPdfText(bytes) }) }
+  return { ...real, readPdfText: vi.fn((...args) => { reader.given.push(args); return real.readPdfText(...args) }) }
 })
 
 // The Word reader, real, behind the one difference between its two builds. Intake hands it `{ arrayBuffer }`, which
@@ -73,7 +73,7 @@ vi.mock('mammoth', async (importOriginal) => {
 
 const pipeline = await import('./pipeline.js')
 const { runIngestion, NO_WORDS_IN_PDF, NO_WORDS, WORD_FILE_NOT_OPENED, POWERPOINT_NOT_OPENED, FILE_NOT_READ, pdfNotReadByRoute } = pipeline
-const { readPdfText, PdfTextError, NOT_A_PDF, LOCKED, UNREADABLE, READER_NOT_LOADED } = await import('../../../lib/pdfTextBrowser.js')
+const { readPdfText, PdfTextError, NOT_A_PDF, LOCKED, UNREADABLE, READER_NOT_LOADED, TOO_LARGE, TOO_LONG, MAX_PDF_BYTES } = await import('../../../lib/pdfTextBrowser.js')
 
 // A core file as the wizard's first step hands it over (views/intake/IntakePrepare.jsx).
 const dataUrlOf = (bytes, type) => `data:${type};base64,${Buffer.from(bytes).toString('base64')}`
@@ -103,10 +103,12 @@ describe('intake reads a PDF in the browser', () => {
   it('a PDF core file\'s words reach the AI, read in the page by the same reader as the rate card\'s import', async () => {
     const bytes = pdfOf(SCRIPT_PAGES)
     const out = await runIngestion({ projectId: 'p1', files: [coreFile('script.pdf', bytes)] })
-    // Read by the browser's reader, from the file's own bytes; no route was asked (there is none).
+    // Read by the browser's reader, handed the file itself and nothing else (its limits are its own); the file holds
+    // the PDF's own bytes; no route was asked (there is none).
     expect(readPdfText).toHaveBeenCalledTimes(1)
-    expect(reader.given[0]).toBeInstanceOf(Uint8Array)
-    expect(Buffer.from(reader.given[0]).equals(Buffer.from(bytes))).toBe(true)
+    expect(reader.given[0]).toHaveLength(1)
+    expect(reader.given[0][0]).toBeInstanceOf(Blob)
+    expect(Buffer.from(await reader.given[0][0].arrayBuffer()).equals(Buffer.from(bytes))).toBe(true)
     expect(host.asked).toEqual([])
     // Both pages' words, a blank line between, no marker line, in what the AI was sent.
     const sent = analysed().join('\n')
@@ -246,6 +248,25 @@ describe('intake says what it could not read', () => {
     readPdfText.mockImplementationOnce(async () => { throw new PdfTextError('reader', new TypeError('Failed to fetch dynamically imported module')) })
     const out = await runIngestion({ projectId: 'p1', files: [coreFile('brief.pdf', pdfOf([['x']])), text('script.txt', SCRIPT)] })
     expect(reasons(out)).toEqual([['brief.pdf', READER_NOT_LOADED], ['script.txt', null]])
+  })
+
+  it('a read the reader had to stop, and a PDF over its size limit, are each named with the reader\'s sentence, and the run goes on', async () => {
+    // The first PDF's read is stopped by the reader's clock (a stand-in for that one call; the rest is the real reader).
+    readPdfText.mockImplementationOnce(async () => { throw new PdfTextError('too_long', new Error('the read was stopped after 30000 ms')) })
+    // The second is a File that says it is 100 MB and one byte (no test needs to hold one): the reader asks its size
+    // before anything else and reads none of it. 🚨 What this shows is the READER reading nothing. It is not intake
+    // sparing the memory: the wizard hands a file over as a data URL it has already read whole when the file was
+    // chosen (views/intake/IntakePrepare.jsx; MEASURED by the review, 101 MiB: a string of 141 million characters,
+    // then 1.4 s back to a Blob, and only then this refusal). A File is the shape that lets a test see the reader's
+    // own part; OUTSTANDING F14-27 has the wizard's.
+    const big = Object.assign(new File([pdfOf(SCRIPT_PAGES)], 'deck.pdf', { type: 'application/pdf' }), { is_core_definer: true })
+    Object.defineProperty(big, 'size', { value: MAX_PDF_BYTES + 1 })
+    const read = vi.spyOn(big, 'arrayBuffer')
+    const out = await runIngestion({ projectId: 'p1', files: [coreFile('slow.pdf', pdfOf([['x']])), big, text('script.txt', SCRIPT)] })
+    expect(reasons(out)).toEqual([['slow.pdf', TOO_LONG], ['deck.pdf', TOO_LARGE], ['script.txt', null]])
+    expect(reader.given.at(-1)).toEqual([big])
+    expect(read).not.toHaveBeenCalled()
+    expect(analysed().join('\n')).toContain('Mara climbs the stairs.')
   })
 
   it('a Word or PowerPoint file that does not open says so; one that opens is read', async () => {

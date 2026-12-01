@@ -6311,9 +6311,27 @@ the design round (one agent) and review rounds 1 and 2 (three agents, then one),
 finding was a security defect or broke one of plan section 0's four conditions; what the reviews found in F14's own
 new code is corrected (`65384005`, `1572072a`), and the rest is below.
 
+**2026-12-01, the same session, at her word "Do it now"** (her answer to F14-02's question): the reader makes and
+ends its own worker and has its limits (`07ef8dc0`). F14-02 and two of F14-06's three parts are closed in place
+below; what that leaves is F14-21 onward, at the end of this section. Measured with the reader's own source against
+the built site, and reviewed in two rounds of one agent each, on Fable 5.2: no security finding and none against
+plan section 0. The first round's five LOW and six INFO are corrected where they were in the new code
+(`a80edf34`) and recorded where they were not (F14-26 to F14-29). The second round found all six corrections
+sound, and nine statements of F14's wrong or unproven: corrected in `cb6decd5` and in the entries below (F14-31).
+
 **Hers to rule, or for the controller to bring**
 
-- **F14-01 · Whether the beta's host hands the reader's worker over as a script is proved only by the beta.** The
+- ~~**F14-01 · Whether the beta's host hands the reader's worker over as a script is proved only by the beta.**~~
+  **CLOSED by the controller's measurement on the beta itself, 2026-12-01** (after the beta merge `b1b97684`, which
+  carries F14's first day only; reported to F14 by the controller, not measured by F14): the beta serves
+  `/wilson/assets/pdf.worker-EEsElJ1r.mjs` with 200 and `application/javascript; charset=utf-8`, 2,076,112 bytes,
+  the package's own file by its sha256, and the lazy chunk with the same type, 521,094 bytes. In Playwright's
+  Chromium 147, on the beta's quiet page, through the beta's own chunk and worker as the web lane does it: the
+  two-page test PDF read to the expected words, the file that is not a PDF and the locked one refused, three workers
+  started and each that same-origin file, nothing read on the page's own thread, no request to another origin. So no
+  `headers` rule is needed in `vercel.json`. NOT YET COVERED: the reader of 2026-12-01 makes its Worker itself (the
+  same file, a module worker as before), and that has not been on the beta; the controller reads it the same way
+  after its beta merge, and her first import there shows it too. The entry as it stood: The
   worker is emitted as `assets/pdf.worker-<hash>.mjs`; a module worker is refused on any content type that is not
   JavaScript. Both local servers send `text/javascript` (`scripts/serve-web.mjs`, `vite preview`; CI's web lane
   asserts it for the first). Vercel's documentation gives no table of types by extension (READ by the design round),
@@ -6322,7 +6340,30 @@ new code is corrected (`65384005`, `1572072a`), and the rest is below.
   again.", after a reload too. Remedy: one `headers` rule for `/wilson/assets/(.*).mjs` in `vercel.json` (the
   controller's), or `assetFileNames` in `vite.config.js`. Walkthrough 103 asks her for the one import that shows it.
   MEDIUM until seen.
-- **F14-02 · The browser's reader has no limit on size, pages or time, and a file it refuses leaves memory held.**
+- ~~**F14-02 · The browser's reader has no limit on size, pages or time, and a file it refuses leaves memory held.**~~
+  **CLOSED by F14 on 2026-12-01 (`07ef8dc0`, and the reviews' corrections in `a80edf34` and `cb6decd5`), on her
+  answer "Do it now":** the reader makes its own worker for every read and ends it whatever the read came to, handing
+  pdf.js its port through `globalThis.pdfjsLib.PDFWorker`. Three limits, each said in words. A file over 100 MB is refused
+  before the reader reads a byte of it or fetches its own code ("This PDF is too large to read: the limit is 100
+  MB."): from the rate card nothing of the file is read at all; in intake the wizard has read it already (F14-27).
+  The reader's own code, the package and then each worker's, is waited for no longer than 60 s and then said as the
+  reader that could not be loaded. A read that has not answered 30 s after its worker showed life is stopped ("This
+  PDF took more than 30 seconds to read, so it was stopped. It may be damaged, or very long."). A worker that fails
+  in the middle of a read ends the read as unreadable. Pages have no limit of their own: the read's clock is theirs
+  (F14-26). MEASURED with the reader's own source against the built site (Chromium 147): forty refused files, the
+  page's private bytes 36 MB before and 40 MB after, no worker left (54 and 655 MB before this, forty workers left);
+  a 200 MiB locked PDF refused at once, unread (250 MB had stayed held); 99 MiB of one letter behind a PDF header,
+  the worst kind found under the limit, refused in 6.3 s at a peak of 2,582 MB and the page back at 38 MB ten seconds
+  later; a read stopped 1.5 s into a page of a million text items leaves 3 MB on the page's heap. Two more ways a
+  read could stay on the page were found on the way and cured. That last number was 155 MB for good at first: pdf.js
+  takes a page's text as a stream, and Chromium keeps a stream's reader with a read pending as a "pending activity"
+  (read in a heap snapshot), and with it the worker object, the document and the text so far; the reader ends that
+  stream itself (`endWaitingStreams`). And the review found that an error made inside the worker's own error
+  listener keeps the Worker in its unread stack for as long as anyone keeps the error (MEASURED by it: 15.4 MB held
+  against 2.5 MB after a worker's error in a 6,000-page read; 20 of 20 Worker objects after 20 reads with the
+  worker's file missing); that end is said from a turn of its own now. In the app (dev fixtures) a 101 MB file gives
+  the rate card's preview "PDF text extraction failed: This PDF is too large to read: the limit is 100 MB." What this
+  leaves is F14-21 to F14-31 below. The entry as it stood:
   It makes a worker for each read and ends it when the document closes, but the package keeps no handle to a load
   that failed (the browser's F13-05), so a refused read's worker stays until the page is reloaded, with what it held.
   MEASURED by reviewer A on the web build's reader (the page's private bytes): ten small refusals, 41 to 204 MB (16
@@ -6363,7 +6404,15 @@ new code is corrected (`65384005`, `1572072a`), and the rest is below.
 
 **F14's own, left as built**
 
-- **F14-06 · A reader that could not be fetched stays failed until the page is reloaded, and one case is silent.**
+- ~~**F14-06 · A reader that could not be fetched stays failed until the page is reloaded, and one case is silent.**~~
+  **CLOSED in two of its three parts by F14 on 2026-12-01 (`07ef8dc0`), with F14-02.** A worker that cannot start
+  (its file blocked, a 404, served as `application/octet-stream`, or the shell answered in its place as after a
+  redeploy) fails that one read in words within 1 to 34 ms, and the very next read works once the file can be had,
+  with no reload (MEASURED on the built site; CI holds it on the dev lane). And nothing is read on the page's own
+  thread any more: pdf.js is handed its worker and makes none, and where no Worker can be made the reader says it
+  could not be loaded. STILL TRUE, the third part: the package's own chunk, once its fetch has failed, is not fetched
+  again by Chromium until the page is reloaded, which is why the sentence still says "reload the page". LOW. The
+  entry as it stood:
   MEASURED on the built site and the dev server alike: the worker's file blocked, answered 404, or served as
   `application/octet-stream`, `text/plain` or `text/html` (what a hash gone after a redeploy gets: a missing asset is
   answered with the shell, 200) makes every read reject at once with the package's "Setting up fake worker failed…",
@@ -6405,7 +6454,7 @@ new code is corrected (`65384005`, `1572072a`), and the rest is below.
   fetches 562 KB gzip or 450 KB brotli. INFO.
 - **F14-11 · The rate card shows nothing between choosing a PDF and its preview** (`RateCardPage.jsx`,
   `handlePdfSelected`, not F14's file; no busy state). In the browser the first read fetches the reader first:
-  MEASURED 3.1 s with the worker held back 2.5 s, the page unchanged meanwhile. With F14-02's dead worker the wait
+  MEASURED 3.1 s with the worker held back 2.5 s, the page unchanged meanwhile. With a worker that had died the wait had no end; since 2026-12-01 it ends at the reader's limits (F14-02). Before that: with F14-02's dead worker the wait
   has no end. Fix shape: a busy state around the call. LOW.
 - **F14-12 · Both backends alike, found while comparing them** (reviewer A, INFO): a negative `/Count` answers
   `numPages` -2 and no text, so the rate card says "empty or image-only" for a PDF with words; a `/Count` too small
@@ -6471,3 +6520,90 @@ new code is corrected (`65384005`, `1572072a`), and the rest is below.
   so `npx` finds the one in the folder above: MEASURED by reviewers A and C on its command line and on the path its
   client's file is served from. Same version (6.4.1), read only; the dependency cache it writes is the worktree's
   own. INFO.
+
+**Left by the reader's limits (2026-12-01)**
+
+- **F14-21 · The size limit is 100 MB, and it refuses an honest PDF over it.** `MAX_PDF_BYTES` in
+  `src/lib/pdfTextBrowser.js`, one constant with its sentence (a test holds the two together). An honest PDF of any
+  size reads cheaply (before the limit, PDFs carrying an unused stream of 300 MiB and of 1 GiB read in 0.1 s), so the
+  limit is there for the file pdf.js has to search for its objects (damaged, cut short, or not a PDF at all), which
+  costs up to 25 times its size where it has long runs with no line break: under 100 MB the worst kind found is
+  survived and given back (2,582 MB at the peak), at 128 MiB it was 3,177 MB and at 200 MiB the tab was gone. The
+  desktop's route stops at 37.5 MiB, by accident and with no word about size (F13-13). Hers to rule if a PDF over 100
+  MB matters to her (a deck with many pictures can be one): raising the number trades that for the tab when a large
+  file is damaged. Asked in walkthrough 103 (question 2). LOW.
+- **F14-22 · The time limit does not bound memory.** A small PDF built for it can still take gigabytes before its 30
+  seconds are up, most of it on the page's own heap: 196 KB inflating to 64 MiB of tiny text items answers in 3.4 to
+  6.5 s as the PC's load varied, at 768 MB, the page held for up to 0.2 s at a time; 0.8 MB to 256 MiB, 16 s and 2.5 GB (the design round, before the
+  limits; the same reading). The 1.5 MB one that took 38 s is stopped at 30 now, NOT MEASURED with the limit (about
+  3.6 GB by then at the rate measured). A cap on what one page may give would need the package's own page loop
+  replaced. Nobody attacks their own tab; a PDF sent by someone else could. LOW.
+- **F14-23 · The reader walks two things of pdf.js that are not its API.** The class it hands a worker through,
+  `globalThis.pdfjsLib.PDFWorker` (the package's module does not export it): if it goes, every read says the reader
+  could not be loaded, in words, and the unit pin and both browser lanes fail. And the way to a page's waiting
+  stream, `parser.doc._transport.messageHandler.streamControllers` (with `isClosed` on each): if one of those names
+  goes, nothing fails in the app and a stopped read holds its memory again; the browser case that stops a read in
+  the middle of a page fails then, and a unit pin reads the eight lines in the installed build. To look at whenever
+  `pdf-parse` is upgraded. INFO.
+- **F14-24 · A cancel does not end a read in flight.** Intake's Cancel is asked between files, so a PDF being read
+  goes on to its answer or to its 30 seconds. The reader's worker is its own to end, so it could take the run's
+  signal. Not built: not asked for. INFO.
+- **F14-25 · What a worker held is given back some seconds after it is ended, not at once.** MEASURED (the page's
+  private bytes, built site): 2,000 honest pages, 258 MB when the answer came, 204 MB ten seconds later, 40 MB at
+  twenty; the 99 MiB refusal of F14-02, 2,274 MB four seconds after and 38 MB at ten; a stopped read, 288 MB after,
+  94 MB at ten seconds, 42 MB at twenty. A read made in those seconds works (0.1 s; once, after 99 MiB of zeros with
+  no header, the next read took 19 s, not seen again). INFO.
+- **F14-26 · The read's clock also stops an honest PDF that is very long.** MEASURED by the two reviews with the
+  limits as they are, on hand-built PDFs of 40 lines a page: 2,000 pages, 1.1 s; 15,000 pages, 27.6 s; 16,000,
+  stopped (round 2, a quiet PC). The PC's load moves it: round 1 read 10,000 pages (28.6 MiB) in 23.7 s and round 2
+  the same in 11.9 to 12.8 s. READ in the worker: pdf.js finds a page by walking the PDF's list of pages from its
+  top, so with one flat list (as these PDFs have; a PDF with a tree of pages was not measured) the time grows with
+  the square of the page count. The desktop's route has no clock: MEASURED by round 2, 20,000 pages of 5 lines (11.4
+  MiB) take the desktop's reader 37.8 s and are stopped in the browser. The sentence says so since `a80edf34` ("It
+  may be damaged, or very long."). Raising `READ_LIMIT_MS` trades this for F14-22. LOW.
+- **F14-27 · Intake has every core file in memory before any limit is asked** (older than F14;
+  `views/intake/IntakePrepare.jsx` reads each chosen file to a data URL, and `asBlob` in `intake/pipeline.js` fetches
+  it back). MEASURED by the review on a 101 MiB file: 191 ms to a string of 141,208,264 characters, 1,356 ms back to
+  a Blob, and only then the reader's refusal, at once. So in intake the size limit spares the reading and the
+  reader's own code, not the memory; from the rate card, which hands over the file as chosen, nothing is read. Fix
+  shape: the wizard asks a file's size before reading it, or hands the File itself on. LOW.
+- **F14-28 · Small things in the reader, as built** (the reviews, INFO). The first read's worker gets pdf.js's own
+  default verbosity and later ones the package's, so "Warning: Indexing all PDF objects" shows in the console on a
+  page's first read only. After a stopped read's stream is ended, a piece of it still delivered would throw inside
+  pdf.js's handler: none is (MEASURED, 0 messages after the worker is ended in every stop, thousands in flight),
+  and the stream is also marked closed. A File, a Blob and bytes of exactly 100 MiB are read (0.1 s); each of them,
+  and an ArrayBuffer, one byte over is refused. A worker's error that arrives after its read has ended is cancelled
+  and said nowhere (a worker that throws three times: the first is said). Two changes of the reader that no unit test
+  turns red, neither a fault today: cancelling a worker's error only once the worker has shown life; and an error
+  made inside the worker's listener with only the stop put off (the browser case does turn red there: 2 workers
+  held).
+- **F14-29 · What nothing here has shown.** A browser other than Chromium: that a message posted to a module worker
+  before its code has loaded is kept for it, that a worker whose file cannot be had says `error`, and that messages
+  on their way are dropped when a worker is ended were READ by the reviews from the standards and from pdf.js's
+  source, not tried (the first day's read in Firefox was of the reader before it made its own worker). The reader
+  inside the built, minified entry was read, not run by itself: what ran against the built site is the reader's
+  source with the two things the build does to it done by hand, and the dev lane runs the source as it is. A PDF
+  whose pages are a tree was not timed (F14-26). What WAS shown, against two things first written here as not: the
+  three clocks were waited out for real by round 2 (60,008, 60,008 and 30,013 ms); and Chromium's own console, with
+  no inspector attached, does keep the errors it is shown (20 of 20 Worker objects held through it on `07ef8dc0`,
+  none on `a80edf34`). INFO.
+- **F14-30 · On 2026-12-01 full runs on her PC were red by chance, for two reasons that are the PC's.** At the usual
+  31 workers, four runs each ended on 5 s (once 20 s) timeouts in four whole-source scans F14 did not touch
+  (`src/ui/typeScale.test.js`, `src/components/codeHighlighter.test.jsx`, `src/layout/pages.test.js`,
+  `src/layout/PageSurface.test.jsx`; alone, 179 of 179 in 8 s), different ones each run: everything ran slower that
+  day (the same build 16 to 19 s against 10 s the day before; a full run 196 s against 147 s). With
+  `--maxWorkers=12` one run was green (on `07ef8dc0`: 567 files, 14,953 passed, 152 s); the four after it, on
+  `a80edf34`, each failed one to four tests that talk to a local server, different ones each run, with `connect
+  EADDRINUSE` (the first and third) or `connect ETIMEDOUT` (the second and fourth) on 127.0.0.1, and once a 5 s
+  timeout in such a test: another program on the PC held about 14,000 TCP connections, where the PC has 16,384 local
+  ports to give. The seven files that failed so pass alone (237 of 237), so every test passed on that code in some
+  run; CI's Linux is the check. F12-13's and F14-19's kind. INFO.
+- **F14-31 · Said wrongly by F14 on this day, and where the right word is.** In commit messages, which stay as they
+  are: `07ef8dc0` counts 35 controls on the reader for its 33 (two re-runs counted as new) and says a file is
+  refused "before a byte of it is read", which is true of the rate card and not of intake (F14-27); `a80edf34` says
+  the browser case's 64 MiB page takes "6.1 to 6.5 s" (read on a busy PC; 3.4 to 3.6 s on a quiet one, five times
+  its clock, not nine) and names its three added unit cases loosely (they are the package's clock, a handle pdf.js
+  refuses and one that cannot be released). In comments, corrected in `a80edf34` and `cb6decd5`: "MEASURED: 3 s"
+  for a 32 MiB page that was never timed (1.8 s); "some tens of kilobytes" and "65 KB" for a PDF of 196 KB; "some
+  eleven thousand pages" for a limit nobody had measured (F14-26). Both reviews were asked to hold every number
+  against the measurements, and the second found nine such. INFO.

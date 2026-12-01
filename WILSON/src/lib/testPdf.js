@@ -18,6 +18,9 @@
 // cross-reference table computed from the bytes. The text is Latin-1 only
 // (one byte a character, which is what makes a string's length its byte
 // length here); anything else throws rather than write a table that lies.
+// One more kind since 2026-12-01 (F14-02): a single page whose content the
+// caller hands in already packed, for the browser case that stops a read in
+// the middle of a very long page.
 // =============================================================================
 
 // Latin-1 text to bytes.
@@ -48,6 +51,12 @@ function sourceOf(pages, { password = false } = {}) {
     objs.push(`<< /Length ${ops.length} >>\nstream\n${ops}\nendstream`)
   })
   if (password) objs.push(`<< /Filter /Standard /V 1 /R 2 /Length 40 /O <${'A1'.repeat(32)}> /U <${'B2'.repeat(32)}> /P -44 >>`)
+  const locked = password ? ` /Encrypt ${objs.length} 0 R /ID [<${'C3'.repeat(16)}> <${'C3'.repeat(16)}>]` : ''
+  return fileOf(objs, locked)
+}
+
+// The file around its objects: the header, each object numbered from 1, the cross-reference table and the trailer.
+function fileOf(objs, trailerExtra = '') {
   let out = '%PDF-1.4\n'
   const at = objs.map((body, i) => {
     const offset = out.length
@@ -56,8 +65,7 @@ function sourceOf(pages, { password = false } = {}) {
   })
   const xref = out.length
   out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${at.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
-  const locked = password ? ` /Encrypt ${objs.length} 0 R /ID [<${'C3'.repeat(16)}> <${'C3'.repeat(16)}>]` : ''
-  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R${locked} >>\nstartxref\n${xref}\n%%EOF\n`
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R${trailerExtra} >>\nstartxref\n${xref}\n%%EOF\n`
   return out
 }
 
@@ -70,6 +78,27 @@ export function pdfOf(pages, options) {
 export const TWO_PAGES = [['Producer 1250 5000', 'Director 2000'], ['Editor 900 3600', 'Colorist 1100']]
 /** The words of TWO_PAGES as both readers answer them: the pages' own text, a blank line between, no marker line. */
 export const TWO_PAGES_TEXT = 'Producer 1250 5000\nDirector 2000\n\nEditor 900 3600\nColorist 1100'
+
+/**
+ * A one-page PDF whose page is the content handed in, already packed with Flate (the caller packs it: this file has
+ * no Node API in it). For a page far larger than a test could carry unpacked. MANY_TEXT_ITEMS is such a page's
+ * content, one of its two lines a time: every one is a text item of its own to a reader, so a page of some tens of
+ * megabytes of them takes a reader seconds (MEASURED: 64 MiB, 3.4 to 6.5 s in Chromium 147 on her PC as its load
+ * varied) while its packed bytes are some two hundred kilobytes (195,940 for those 64 MiB). The browser case uses it
+ * to stop a read in the middle of a page.
+ */
+export function pdfWithPackedPage(packed) {
+  let stream = ''
+  for (let i = 0; i < packed.length; i += 1) stream += String.fromCharCode(packed[i])
+  return bytesOf(fileOf([
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [4 0 R] /Count 1 >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>',
+    `<< /Length ${stream.length} /Filter /FlateDecode >>\nstream\n${stream}\nendstream`,
+  ]))
+}
+export const MANY_TEXT_ITEMS = { before: 'BT /F1 12 Tf 72 720 Td\n', line: '1 0 0 1 72 700 Tm (A) Tj 1 0 0 1 72 680 Tm (B) Tj\n', after: 'ET' }
 
 /**
  * TWO_PAGES whose second page names an object that is not there (9 for 6, so
