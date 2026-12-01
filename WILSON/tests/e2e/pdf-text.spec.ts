@@ -24,15 +24,19 @@
 // unreachable the person is told so in words, and the very next read works
 // with no reload once the file can be had (F14-06: the failure used to be
 // kept); and the limits, each said in words with its worker ended: a file
-// over the size limit refused before anything of the package is fetched, a
-// worker that never arrives, one that arrives and never answers, and one that
-// falls over in the middle of a read. The three workers that misbehave are
-// stand-ins served in the worker file's place; the reader is the real one.
-// And with the real worker: a read stopped in the middle of a very long page
-// leaves nothing of it on the page, which the browser's collector is asked to
-// show (a worker the page still held would hold the document and the text
-// read so far with it; before the reader ended pdf.js's waiting stream it
-// held them for good).
+// over the size limit refused before anything of the package is fetched, the
+// package itself held back on its way, a worker that never arrives, one that
+// arrives and never answers, and one that falls over in the middle of a read
+// (whose error, said in words, must not also reach the page as an uncaught
+// one). The three workers that misbehave are stand-ins served in the worker
+// file's place; the reader is the real one. And with the real worker: a read
+// stopped in the middle of a very long page leaves nothing of it on the page,
+// which the browser's collector is asked to show (a worker the page still
+// held would hold the document and the text read so far with it; before the
+// reader ended pdf.js's waiting stream it held them for good); and the same
+// for a read ended by its worker's own error while the page keeps the error
+// it was given (review of 2026-12-01: an error made inside the worker's error
+// listener held the Worker).
 //
 // The web lane (project `chromium-web`, the built site under /wilson/) is the
 // proof of what ships. The built app's reader is inside its entry script and
@@ -49,9 +53,11 @@
 //
 // Seconds, not minutes (measured here: about 0.6 s the first dev case, 0.3 s
 // the web lane, 4 s the first read ever on a cold dev server; the limits'
-// case waits out two clocks of 0.3 s that it sets itself). Nothing waits on a
-// guess: each step awaits the read itself, and the one clock a case shortens
-// is the one whose worker can never answer.
+// case waits out three clocks of 0.3 s that it sets itself and the last dev
+// case one of 0.7 s, about 3 s each in all). Nothing waits on a guess: each
+// step awaits the read itself, and a clock a case shortens is one whose
+// answer can never come before it (a package or a worker held back, a worker
+// that never answers, a page that takes nine times the clock).
 //
 // 🚨 To run this file alone, name both lanes:
 //   npx playwright test tests/e2e/pdf-text.spec.ts --project=chromium --project=chromium-web
@@ -80,7 +86,7 @@ const LOCKED = 'This PDF is locked with a password. Save a copy without the pass
 const READER_NOT_LOADED = 'The PDF reader could not be loaded. Check your connection, reload the page and try again.'
 const UNREADABLE = 'This PDF could not be read.'
 const TOO_LARGE = 'This PDF is too large to read: the limit is 100 MB.'
-const TOO_LONG = 'This PDF took too long to read, so it was stopped. It may be damaged.'
+const TOO_LONG = 'This PDF took more than 30 seconds to read, so it was stopped. It may be damaged, or very long.'
 
 const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64')
 const FILES = () => ({
@@ -122,9 +128,12 @@ const expectNoWorkerLeft = (page: Page) => expect.poll(() => page.workers().leng
 
 // ── The dev lane: the reader itself, by its served path ──────────────────────
 
-/** Reads each named file through the reader, in the page; a refusal comes back as its words. `limits` is the reader's own second argument. */
-async function readThroughTheReader(page: Page, files: Record<string, string>, limits?: { maxBytes?: number, startMs?: number, readMs?: number }) {
-  return page.evaluate(async ({ files, limits }) => {
+/**
+ * Reads each named file through the reader, in the page; a refusal comes back as its words. `limits` is the reader's
+ * own second argument. With `keep`, each error the reader threw is also kept by the page, unread (`keptErrors`).
+ */
+async function readThroughTheReader(page: Page, files: Record<string, string>, limits?: { maxBytes?: number, loadMs?: number, readMs?: number }, { keep = false } = {}) {
+  return page.evaluate(async ({ files, limits, keep }) => {
     const reader = await import(/* @vite-ignore */ '/src/lib/pdfTextBrowser.js')
     const out: Record<string, unknown> = {}
     for (const [name, b64] of Object.entries(files)) {
@@ -132,11 +141,12 @@ async function readThroughTheReader(page: Page, files: Record<string, string>, l
       try {
         out[name] = await reader.readPdfText(bytes, limits)
       } catch (err) {
+        if (keep) ((globalThis as unknown as { keptErrors?: unknown[] }).keptErrors ??= []).push(err)
         out[name] = { refused: (err as Error).message, reason: (err as { reason?: string }).reason }
       }
     }
     return out
-  }, { files, limits })
+  }, { files, limits, keep })
 }
 
 test('dev server: the reader reads a PDF\'s words, its worker a file of the site, and no worker is left', async ({ page, baseURL }, testInfo) => {
@@ -184,6 +194,13 @@ test('dev server: the limits, each said in words, with nothing left running', as
   const origin = new URL(baseURL!).origin
   const seen = watch(page, origin)
   expectTheQuietPage(await page.goto('/fonts/LICENSE-Geist.txt'))
+  // An error nobody caught, as the page's own window is told of it (what an error reporter listens to). A worker's
+  // own error becomes one unless whoever listens on the worker cancels it.
+  await page.evaluate(() => {
+    const told: string[] = []
+    window.addEventListener('error', (event) => { told.push(event.message) })
+    Object.assign(globalThis, { uncaughtErrors: () => told })
+  })
   const twoPages = { twoPages: FILES().twoPages }
 
   // Size: refused before anything of the package is fetched (the limit handed in is smaller than the PDF; the
@@ -192,11 +209,26 @@ test('dev server: the limits, each said in words, with nothing left running', as
   expect(seen.asked.filter((url) => /pdf-parse|pdf\.worker/.test(url))).toEqual([])
   expect(seen.workers).toEqual([])
 
-  // A worker whose code never arrives: stopped at the start's clock, as the reader that could not be loaded.
+  // The package itself, held back on its way (a fetch that stalls, which the browser ends for nobody): the wait is
+  // ended at the load's clock, as the reader that could not be loaded, and no worker was made for it. Let go, it
+  // arrives, and the very next read finds it.
+  let letThePackageGo = () => {}
+  const packageHeld = new Promise<void>((resolve) => { letThePackageGo = resolve })
+  let askedForThePackage = 0
+  await page.route(/\.vite\/deps\/pdf-parse\.js/, async (route) => { askedForThePackage += 1; await packageHeld; await route.continue() })
+  expect((await readThroughTheReader(page, twoPages, { loadMs: 300 })).twoPages).toEqual({ refused: READER_NOT_LOADED, reason: 'reader' })
+  expect(askedForThePackage).toBe(1)
+  expect(seen.workers).toEqual([])
+  letThePackageGo()
+  expect((await readThroughTheReader(page, twoPages)).twoPages).toEqual({ text: TWO_PAGES_TEXT, numPages: 2 })
+  expect(askedForThePackage).toBe(1)
+  await expectNoWorkerLeft(page)
+
+  // A worker whose code never arrives: stopped at the same clock, as the reader that could not be loaded.
   let letGo = () => {}
   const held = new Promise<void>((resolve) => { letGo = resolve })
   await page.route(/pdf\.worker/, async (route) => { await held; await route.abort().catch(() => {}) })
-  expect((await readThroughTheReader(page, twoPages, { startMs: 300 })).twoPages).toEqual({ refused: READER_NOT_LOADED, reason: 'reader' })
+  expect((await readThroughTheReader(page, twoPages, { loadMs: 300 })).twoPages).toEqual({ refused: READER_NOT_LOADED, reason: 'reader' })
   letGo()
   await page.unroute(/pdf\.worker/)
   await expectNoWorkerLeft(page)
@@ -207,7 +239,8 @@ test('dev server: the limits, each said in words, with nothing left running', as
   await page.unroute(/pdf\.worker/)
   await expectNoWorkerLeft(page)
 
-  // A worker that falls over in the middle of a read: the read ends as unreadable, where it was left unanswered.
+  // A worker that falls over in the middle of a read: the read ends as unreadable, where it was left unanswered,
+  // and its error, said in words, is not also an uncaught error of the page.
   await page.route(/pdf\.worker/, (route) => route.fulfill(asTheWorker(`${SAYS_READY}\nsetTimeout(() => { throw new Error('the worker fell over') }, 30)`)))
   expect((await readThroughTheReader(page, twoPages)).twoPages).toEqual({ refused: UNREADABLE, reason: 'unreadable' })
   await page.unroute(/pdf\.worker/)
@@ -216,22 +249,27 @@ test('dev server: the limits, each said in words, with nothing left running', as
   // And after all of it the real worker reads, on the same page.
   expect((await readThroughTheReader(page, twoPages)).twoPages).toEqual({ text: TWO_PAGES_TEXT, numPages: 2 })
   await expectNoWorkerLeft(page)
+  expect(await page.evaluate(() => (globalThis as unknown as { uncaughtErrors(): string[] }).uncaughtErrors())).toEqual([])
   expect(seen.elsewhere).toEqual([])
 })
 
-// One page of 32 MiB of tiny text items: seconds of reading (MEASURED: 3 s in Chromium 147 on her PC), in a PDF of
-// some tens of kilobytes. Long enough that a clock of 0.7 s always stops it in the middle of the page.
+// One page of 64 MiB of tiny text items, in a PDF of some tens of kilobytes. MEASURED on the built site in Chromium
+// 147 on her PC (2026-12-01): the whole page takes 6.1 to 6.5 s, so a clock of 0.7 s stops it in the middle of the
+// page with room to spare. (The 32 MiB page first used here took 1.8 s: a machine two and a half times faster
+// would have read it through. The review measured it.)
 const aVeryLongPage = () => {
   const { before, line, after } = MANY_TEXT_ITEMS
-  const content = before + line.repeat(Math.floor((32 * 2 ** 20) / line.length)) + after
+  const content = before + line.repeat(Math.floor((64 * 2 ** 20) / line.length)) + after
   return base64(pdfWithPackedPage(zlib.deflateSync(Buffer.from(content, 'latin1'), { level: 9 })))
 }
 
-test('dev server: a read stopped in the middle of a page leaves nothing of it on the page', async ({ page }, testInfo) => {
+test('dev server: a read that was stopped, or whose worker failed, leaves nothing of it on the page', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'chromium', 'the dev server\'s lane')
   expectTheQuietPage(await page.goto('/fonts/LICENSE-Geist.txt'))
   // Every Worker the page makes from here on is counted and held weakly, so that what the browser's collector may
   // take, it takes: a worker still counted after a collection is one the page still holds, with all it can reach.
+  // And the page's console.error does nothing here: a test's browser reads the stack of every error that is logged,
+  // which lets go of what an unread stack holds, and would hide the second half of this case.
   await page.evaluate(() => {
     const made: WeakRef<Worker>[] = []
     const TheBrowsers = globalThis.Worker
@@ -239,7 +277,9 @@ test('dev server: a read stopped in the middle of a page leaves nothing of it on
       constructor(url: string | URL, options?: WorkerOptions) { super(url, options); made.push(new WeakRef(this)) }
     }
     Object.assign(globalThis, { workersMade: () => made.length, workersStillHeld: () => made.filter((ref) => ref.deref() !== undefined).length })
+    console.error = () => {}
   })
+  const made = () => page.evaluate(() => (globalThis as unknown as { workersMade(): number }).workersMade())
   const stillHeld = async () => { await page.requestGC(); return page.evaluate(() => (globalThis as unknown as { workersStillHeld(): number }).workersStillHeld()) }
 
   // pdf.js takes a page's text as a stream, and a browser keeps a stream that is waiting to be read, with the worker,
@@ -247,15 +287,30 @@ test('dev server: a read stopped in the middle of a page leaves nothing of it on
   // The reader ends that stream itself; here the page is seen to let go.
   const out = await readThroughTheReader(page, { longPage: aVeryLongPage() }, { readMs: 700 })
   expect(out.longPage).toEqual({ refused: TOO_LONG, reason: 'too_long' })
-  expect(await page.evaluate(() => (globalThis as unknown as { workersMade(): number }).workersMade())).toBe(1)
+  expect(await made()).toBe(1)
   await expectNoWorkerLeft(page)
   await expect.poll(stillHeld, { timeout: 15_000 }).toBe(0)
 
-  // And a read that answers, and one that is refused, are let go of as well.
+  // A read that answers, and one that is refused, are let go of as well.
   const more = await readThroughTheReader(page, { twoPages: FILES().twoPages, locked: FILES().locked })
   expect(more.twoPages).toEqual({ text: TWO_PAGES_TEXT, numPages: 2 })
   expect(more.locked).toEqual({ refused: LOCKED, reason: 'locked' })
-  expect(await page.evaluate(() => (globalThis as unknown as { workersMade(): number }).workersMade())).toBe(3)
+  expect(await made()).toBe(3)
+  await expect.poll(stillHeld, { timeout: 15_000 }).toBe(0)
+
+  // And a read ended by its worker's own error, while the page KEEPS the error it was given and never reads it (as a
+  // caller that logs it does, and a console that keeps what it is shown). An error made inside the worker's error
+  // listener held the Worker in its unread stack (the review measured it: every such worker stayed); the reader
+  // says that end from a turn of its own. One worker that cannot start, one that falls over in the middle of a read.
+  const twoPages = { twoPages: FILES().twoPages }
+  await page.route(/pdf\.worker/, (route) => route.abort())
+  expect((await readThroughTheReader(page, twoPages, undefined, { keep: true })).twoPages).toEqual({ refused: READER_NOT_LOADED, reason: 'reader' })
+  await page.unroute(/pdf\.worker/)
+  await page.route(/pdf\.worker/, (route) => route.fulfill(asTheWorker(`${SAYS_READY}\nsetTimeout(() => { throw new Error('the worker fell over') }, 30)`)))
+  expect((await readThroughTheReader(page, twoPages, undefined, { keep: true })).twoPages).toEqual({ refused: UNREADABLE, reason: 'unreadable' })
+  await page.unroute(/pdf\.worker/)
+  expect(await made()).toBe(5)
+  expect(await page.evaluate(() => (globalThis as unknown as { keptErrors: unknown[] }).keptErrors.length)).toBe(2)
   await expect.poll(stillHeld, { timeout: 15_000 }).toBe(0)
 })
 

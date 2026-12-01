@@ -213,8 +213,10 @@ async function extractTextFromFile(file) {
   // status for anything else.
   if (ext === 'pdf') {
     if (!hasLocalServer()) {
-      // The reader is handed the file itself: it refuses one over its size limit before a byte is read, and reads
-      // the rest in a worker it ends itself (F14-02).
+      // The reader is handed the file itself: one over its size limit it refuses without reading it or fetching its
+      // own code, and the rest it reads in a worker it ends itself (F14-02). The file is in memory by now all the
+      // same, whatever its size: the wizard reads every core file to a data URL as it is chosen (older than F14;
+      // OUTSTANDING F14-27), so here the limit spares the reading, not the memory.
       return (await readPdfText(await asBlob(file))).text
     }
     const dataUrl = file?.dataUrl || (await blobToDataUrl(await asBlob(file)))

@@ -285,7 +285,15 @@ describe('in a browser, every read has a worker of its own, made here and ended 
     const reading = refusal(readPdfText(new Uint8Array([1])))
     await vi.waitFor(() => expect(fake.seen.options).toHaveLength(1))
     await browser.made[0].loaded
-    browser.made[0].say('error', { message: 'Uncaught RangeError: Invalid string length' })
+    const event = { message: 'Uncaught RangeError: Invalid string length', preventDefault: vi.fn() }
+    browser.made[0].say('error', event)
+    // Said in words here, so the worker's error is cancelled and does not also reach the page as an uncaught one.
+    expect(event.preventDefault).toHaveBeenCalledTimes(1)
+    // 🚨 And nothing is made of it inside the listener: an error made there keeps the Worker (the listener's
+    // receiver, in the error's unread stack) for as long as anyone keeps the error. MEASURED by the review in
+    // Chromium: 15.4 MB held against 2.5 MB. The stop comes in a turn of its own.
+    expect(logged).not.toHaveBeenCalled()
+    expect(browser.made[0].terminated).toBe(0)
     const err = await reading
     expect(err.message).toBe(UNREADABLE)
     expect(err.reason).toBe('unreadable')
@@ -293,33 +301,52 @@ describe('in a browser, every read has a worker of its own, made here and ended 
     expect(browser.made[0].terminated).toBe(1)
   })
 
+  // 🚨 The cases below fake the clock. Each makes one read under the real clock first, so that the package has
+  // arrived before the clock is faked: the reader waits for the package and only then makes its worker and sets
+  // its clocks, and a stand-in package that took one more turn of the event loop to arrive would set them after
+  // the faked time had already been moved on (the review of 2026-12-01 made it so, and three cases timed out).
+  const ANSWERS = async () => ({ pages: [{ num: 1, text: 'page one' }, { num: 2, text: 'page two' }], text: '', total: 2 })
+  const arrivedReader = async (fake) => {
+    vi.doMock('pdf-parse', () => fake.module)
+    const reader = await import('./pdfTextBrowser.js')
+    expect(await reader.readPdfText(new Uint8Array([1]))).toEqual(PAGES)
+    return reader
+  }
+
   it('a worker that shows no life in time is the reader that could not be loaded; a read that takes too long after it did is said so', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let answer = ANSWERS
+    const fake = fakePackage({ getText: () => answer() })
+    const browser = fakeBrowser()
+    const { readPdfText, READER_NOT_LOADED, TOO_LONG, LOAD_LIMIT_MS, READ_LIMIT_MS } = await arrivedReader(fake)
+    expect([LOAD_LIMIT_MS, READ_LIMIT_MS]).toEqual([60_000, 30_000])
+    answer = HANGS
+    browser.start = 'silent'
     vi.useFakeTimers()
-    const fake = fakePackage({ getText: HANGS })
-    const browser = fakeBrowser({ start: 'silent' })
-    vi.doMock('pdf-parse', () => fake.module)
-    const { readPdfText, READER_NOT_LOADED, TOO_LONG, WORKER_START_MS, READ_LIMIT_MS } = await import('./pdfTextBrowser.js')
-    expect([WORKER_START_MS, READ_LIMIT_MS]).toEqual([60_000, 30_000])
 
-    // No life: stopped at the start's limit, not a millisecond before, and no later clock is left.
+    // No life: stopped at the load's limit, not a millisecond before, and no later clock is left.
     let settled = null
     let reading = refusal(readPdfText(new Uint8Array([1]))).then((e) => { settled = e })
-    await vi.advanceTimersByTimeAsync(WORKER_START_MS - 1)
+    await vi.advanceTimersByTimeAsync(LOAD_LIMIT_MS - 1)
     expect(settled).toBeNull()
     await vi.advanceTimersByTimeAsync(1)
     await reading
     expect([settled.message, settled.reason]).toEqual([READER_NOT_LOADED, 'reader'])
     expect(logged.mock.calls.map((c) => [c[0], c[1]?.message])).toEqual([['[pdf text] the read failed:', 'the worker showed no life in 60000 ms']])
-    expect(browser.made[0].terminated).toBe(1)
+    expect(browser.made[1].terminated).toBe(1)
     expect(vi.getTimerCount()).toBe(0)
 
-    // Life late, then a read that never answers: the read's own time starts when the worker showed life.
+    // Life late, then a read that never answers: the read's own time starts when the worker showed life, ONCE.
+    // The worker goes on talking all through a read (a long page was 26,850 messages, measured), and a clock that
+    // each message started again would never stop one.
     settled = null
     reading = refusal(readPdfText(new Uint8Array([1]))).then((e) => { settled = e })
-    await vi.advanceTimersByTimeAsync(WORKER_START_MS - 1)
-    browser.made[1].say('message')
-    await vi.advanceTimersByTimeAsync(READ_LIMIT_MS - 1)
+    await vi.advanceTimersByTimeAsync(LOAD_LIMIT_MS - 1)
+    browser.made[2].say('message')
+    await vi.advanceTimersByTimeAsync(READ_LIMIT_MS / 2)
+    browser.made[2].say('message')
+    browser.made[2].say('message')
+    await vi.advanceTimersByTimeAsync(READ_LIMIT_MS / 2 - 1)
     expect(settled).toBeNull()
     await vi.advanceTimersByTimeAsync(1)
     await reading
@@ -327,21 +354,21 @@ describe('in a browser, every read has a worker of its own, made here and ended 
     // A read that had to be stopped is logged with its detail, as a failure of the reader's is; the person sees the sentence.
     expect(logged.mock.calls.at(-1).map((c) => c?.message ?? c)).toEqual(['[pdf text] the read failed:', 'the read was stopped after 30000 ms'])
     expect(logged).toHaveBeenCalledTimes(2)
-    expect(browser.made[1].terminated).toBe(1)
-    expect(browser.handles[1].destroyed).toBe(1)
+    expect(browser.made[2].terminated).toBe(1)
+    expect(browser.handles[2].destroyed).toBe(1)
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('the two limits can be handed in (for the browser test), and no clock is left after a read that answered or was refused', async () => {
+  it('the limits can be handed in (for the browser test), and no clock is left after a read that answered or was refused', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    vi.useFakeTimers()
-    let answer = HANGS
+    let answer = ANSWERS
     const fake = fakePackage({ getText: () => answer() })
     const browser = fakeBrowser()
-    vi.doMock('pdf-parse', () => fake.module)
-    const { readPdfText, TOO_LONG, NOT_A_PDF, READER_NOT_LOADED } = await import('./pdfTextBrowser.js')
+    const { readPdfText, TOO_LONG, NOT_A_PDF, READER_NOT_LOADED } = await arrivedReader(fake)
+    answer = HANGS
+    vi.useFakeTimers()
     let settled = null
-    const reading = refusal(readPdfText(new Uint8Array([1]), { startMs: 50, readMs: 200 })).then((e) => { settled = e })
+    const reading = refusal(readPdfText(new Uint8Array([1]), { loadMs: 50, readMs: 200 })).then((e) => { settled = e })
     await vi.advanceTimersByTimeAsync(199)
     expect(settled).toBeNull()
     await vi.advanceTimersByTimeAsync(1)
@@ -361,8 +388,72 @@ describe('in a browser, every read has a worker of its own, made here and ended 
     const logged = console.error.mock.calls.length
     browser.made.at(-1).say('message', {}, { afterTheEnd: true })
     browser.made.at(-1).say('error', {}, { afterTheEnd: true })
+    await vi.advanceTimersByTimeAsync(0)
     expect(vi.getTimerCount()).toBe(0)
     expect(console.error.mock.calls.length).toBe(logged)
+  })
+
+  it('the package itself is waited for no longer than its limit, and a package that arrives late is found by the next read', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.useFakeTimers()
+    // A fetch that stalls (as against one that fails) is ended by nobody: MEASURED by the review, a read whose
+    // package was held back was still unanswered after 8 s with both clocks at 0.3 s.
+    let loads = 0
+    let arrive = null
+    const fake = fakePackage()
+    fakeBrowser()
+    vi.doMock('pdf-parse', () => { loads += 1; return new Promise((resolve) => { arrive = () => resolve(fake.module) }) })
+    const { readPdfText, PdfTextError, READER_NOT_LOADED, LOAD_LIMIT_MS } = await import('./pdfTextBrowser.js')
+    let settled = null
+    const reading = refusal(readPdfText(new Uint8Array([1]))).then((e) => { settled = e })
+    await vi.advanceTimersByTimeAsync(LOAD_LIMIT_MS - 1)
+    expect(settled).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    await reading
+    expect(settled).toBeInstanceOf(PdfTextError)
+    expect([settled.message, settled.reason]).toEqual([READER_NOT_LOADED, 'reader'])
+    expect(logged.mock.calls.map((c) => [c[0], c[1]?.message])).toEqual([['[pdf text] the read failed:', 'the package had not arrived in 60000 ms']])
+    expect(vi.getTimerCount()).toBe(0)
+    // The load itself was not thrown away: when it arrives, the next read uses it, and it was asked for once.
+    vi.useRealTimers()
+    await vi.waitFor(() => expect(arrive).toBeTypeOf('function'))
+    arrive()
+    expect(await readPdfText(new Uint8Array([1]))).toEqual(PAGES)
+    expect(loads).toBe(1)
+  })
+
+  it('pdf.js refusing the worker it is handed is the reader failing to be set up; the worker made for it is ended', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const fake = fakePackage()
+    const browser = fakeBrowser()
+    // An error by a name the package gives a file, thrown before any file was looked at: it is not the file's.
+    vi.stubGlobal('pdfjsLib', { PDFWorker: class { constructor() { throw Object.assign(new Error('Cannot use more than one PDFWorker per port.'), { name: 'InvalidPDFException' }) } } })
+    vi.doMock('pdf-parse', () => fake.module)
+    const { readPdfText, READER_NOT_LOADED } = await import('./pdfTextBrowser.js')
+    const err = await refusal(readPdfText(new Uint8Array([1])))
+    expect([err.message, err.reason]).toEqual([READER_NOT_LOADED, 'reader'])
+    expect(browser.made.map((w) => w.terminated)).toEqual([1])
+    expect(fake.seen.options).toEqual([])
+  })
+
+  it('a handle that cannot be released changes neither the answer nor the refusal, and a waiting stream is still ended', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const ended = []
+    const streams = { 1: { controller: { error: () => { ended.push('page 1') } } } }
+    let answer = ANSWERS
+    const fake = fakePackage({ getText: () => answer(), doc: { _transport: { messageHandler: { streamControllers: streams } } } })
+    const browser = fakeBrowser()
+    vi.doMock('pdf-parse', () => fake.module)
+    const { readPdfText, NOT_A_PDF } = await import('./pdfTextBrowser.js')
+    const gone = new Error('the port is already gone')
+    const release = vi.spyOn(globalThis.pdfjsLib.PDFWorker.prototype, 'destroy').mockImplementation(() => { throw gone })
+    expect(await readPdfText(new Uint8Array([1]))).toEqual(PAGES)
+    answer = async () => { throw Object.assign(new Error('Invalid PDF structure.'), { name: 'InvalidPDFException' }) }
+    await expect(readPdfText(new Uint8Array([1]))).rejects.toThrow(NOT_A_PDF)
+    expect(release).toHaveBeenCalledTimes(2)
+    expect(logged.mock.calls).toEqual([['[pdf text] the reader was not released:', gone], ['[pdf text] the reader was not released:', gone]])
+    expect(browser.made.map((w) => w.terminated)).toEqual([1, 1])
+    expect(ended).toEqual(['page 1', 'page 1'])
   })
 
   // A browser keeps a stream that is still waiting to be read alive, with everything it can reach. MEASURED in
@@ -371,17 +462,18 @@ describe('in a browser, every read has a worker of its own, made here and ended 
   // a browser then lets go is the browser case's to show (tests/e2e/pdf-text.spec.ts); this pins that it is asked.
   it('ends each stream pdf.js was still reading when a read is stopped or its worker fails, after the worker is ended', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    vi.useFakeTimers()
     const ended = []
     let browser = null
     const waiting = (name, { alreadyEnded = false } = {}) => ({
       controller: { error: (why) => { ended.push([name, why?.message, browser.made.at(-1).terminated]); if (alreadyEnded) throw new TypeError('Cannot error a stream that is closed') } },
     })
     const streams = {}
-    const fake = fakePackage({ getText: HANGS, doc: { _transport: { messageHandler: { streamControllers: streams } } } })
+    let answer = ANSWERS
+    const fake = fakePackage({ getText: () => answer(), doc: { _transport: { messageHandler: { streamControllers: streams } } } })
     browser = fakeBrowser()
-    vi.doMock('pdf-parse', () => fake.module)
-    const { readPdfText } = await import('./pdfTextBrowser.js')
+    const { readPdfText } = await arrivedReader(fake)
+    answer = HANGS
+    vi.useFakeTimers()
 
     // Stopped by the clock, two pages' streams waiting, one of which had ended by itself: both are asked, the
     // refusal of the one that had ended is passed over, and the read's own refusal stands.
@@ -390,6 +482,8 @@ describe('in a browser, every read has a worker of its own, made here and ended 
     await vi.advanceTimersByTimeAsync(50)
     expect((await reading).reason).toBe('too_long')
     expect(ended).toEqual([['page 1', 'the read was stopped', 1], ['page 2', 'the read was stopped', 1]])
+    // Each is also marked the way pdf.js marks a stream that takes no more, so a piece still on its way is dropped.
+    expect([streams[7].isClosed, streams[8].isClosed]).toEqual([true, true])
 
     // The worker fails in the middle of a page: the same.
     ended.length = 0
@@ -538,12 +632,14 @@ describe('the size limit, and a file the browser cannot hand over', () => {
   it('bytes are held to the same limit, and the sentence says the number the constant holds', async () => {
     const fake = fakePackage({ isNodeJS: true })
     vi.doMock('pdf-parse', () => fake.module)
-    const { readPdfText, TOO_LARGE, MAX_PDF_BYTES } = await import('./pdfTextBrowser.js')
+    const { readPdfText, TOO_LARGE, TOO_LONG, MAX_PDF_BYTES, READ_LIMIT_MS } = await import('./pdfTextBrowser.js')
     await expect(readPdfText(new Uint8Array(11), { maxBytes: 10 })).rejects.toThrow(TOO_LARGE)
     await expect(readPdfText(new ArrayBuffer(11), { maxBytes: 10 })).rejects.toThrow(TOO_LARGE)
     expect(await readPdfText(new Uint8Array(10), { maxBytes: 10 })).toEqual(PAGES)
     expect(MAX_PDF_BYTES).toBe(104_857_600)
     expect(TOO_LARGE).toBe(`This PDF is too large to read: the limit is ${MAX_PDF_BYTES / 2 ** 20} MB.`)
+    // And the read's clock with the sentence that says it.
+    expect(TOO_LONG).toBe(`This PDF took more than ${READ_LIMIT_MS / 1000} seconds to read, so it was stopped. It may be damaged, or very long.`)
   })
 
   it('a file the browser cannot hand over is thrown as the browser threw it, and the reader is not loaded for it', async () => {
@@ -640,14 +736,14 @@ describe('what tests/e2e/pdf-text.spec.ts names, pinned to where it comes from',
       [`const TOO_LONG = '${TOO_LONG}'`, READER, `export const TOO_LONG = '${TOO_LONG}'`],
       ["reason: 'not_a_pdf'", READER, "return 'not_a_pdf'"],
       ["reason: 'locked'", READER, "return 'locked'"],
-      ["reason: 'reader'", READER, "stop(alive ? 'unreadable' : 'reader',"],
-      ["reason: 'unreadable'", READER, "stop(alive ? 'unreadable' : 'reader',"],
+      ["reason: 'reader'", READER, "const reason = alive ? 'unreadable' : 'reader'"],
+      ["reason: 'unreadable'", READER, "const reason = alive ? 'unreadable' : 'reader'"],
       ["reason: 'too_large'", READER, "throw failure('too_large')"],
       ["reason: 'too_long'", READER, "stop('too_long',"],
       // The limits a case hands in are the reader's own second argument, by its names.
-      ['{ maxBytes: 100 }', READER, '{ maxBytes = MAX_PDF_BYTES, startMs = WORKER_START_MS, readMs = READ_LIMIT_MS } = {}'],
-      ['{ startMs: 300 }', READER, '{ maxBytes = MAX_PDF_BYTES, startMs = WORKER_START_MS, readMs = READ_LIMIT_MS } = {}'],
-      ['{ readMs: 300 }', READER, '{ maxBytes = MAX_PDF_BYTES, startMs = WORKER_START_MS, readMs = READ_LIMIT_MS } = {}'],
+      ['{ maxBytes: 100 }', READER, '{ maxBytes = MAX_PDF_BYTES, loadMs = LOAD_LIMIT_MS, readMs = READ_LIMIT_MS } = {}'],
+      ['{ loadMs: 300 }', READER, '{ maxBytes = MAX_PDF_BYTES, loadMs = LOAD_LIMIT_MS, readMs = READ_LIMIT_MS } = {}'],
+      ['{ readMs: 300 }', READER, '{ maxBytes = MAX_PDF_BYTES, loadMs = LOAD_LIMIT_MS, readMs = READ_LIMIT_MS } = {}'],
       // What a stand-in worker says to be a worker that arrived: the package's worker's own first message.
       ["action: \\'ready\\'", WORKER, 'handler.send("ready", null);'],
       // The web lane uses the chunk as the reader does: the class the chunk's load leaves on the page, handed a port.

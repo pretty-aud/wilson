@@ -59,8 +59,11 @@
 //
 // The limits, each said in words when it stops a file (the numbers are the
 // three constants below; the callers pass none):
-// - SIZE. A file over MAX_PDF_BYTES is refused before a byte of it is read
-//   and before the reader is fetched. Why a limit at all, when an honest PDF
+// - SIZE. A file over MAX_PDF_BYTES is refused before the reader reads a byte
+//   of it and before the reader is fetched (the rate card hands over the
+//   file as it was chosen, so nothing of it is read at all; intake's wizard
+//   has already read every file it is given into memory by then, which is
+//   older than this module). Why a limit at all, when an honest PDF
 //   of any size reads cheaply: a file that pdf.js has to search for its
 //   objects (damaged, cut short, or not a PDF) costs memory by its size, and
 //   by 25 times its size where it has long runs with no line break (MEASURED
@@ -71,14 +74,20 @@
 //   at a peak of 2,582 MB, the page back at 38 MB ten seconds later). The
 //   desktop's route stops a file at 37.5 MiB, by accident and without words
 //   (F13-13).
-// - THE WORKER'S START. A worker whose code has not arrived within
-//   WORKER_START_MS, or whose start fails, is ended and said as the reader
-//   that could not be loaded; the next read makes a new one, so nothing of
-//   that is kept until a reload.
+// - THE READER'S OWN CODE. The package is waited for no longer than
+//   LOAD_LIMIT_MS, and so is each worker's code (a worker shows life with its
+//   first message). One that has not arrived, or a worker whose start fails,
+//   is said as the reader that could not be loaded; the next read makes a new
+//   worker, so nothing of that is kept until a reload.
 // - THE READ. A read that has not answered READ_LIMIT_MS after its worker
-//   showed life is ended and said as one that took too long. A worker that
-//   fails in the middle of a read ends the read as unreadable, where the read
-//   was left unanswered for ever.
+//   showed life is ended and said as one that took more than that. It stops
+//   a damaged or a crafted PDF, and also an honest one that is very long
+//   (MEASURED by the review: 10,000 pages of 40 lines read in 23.7 s, 20,000
+//   are stopped; pdf.js finds each page by walking a flat list of pages from
+//   its top, so the time grows with the square of the page count; the
+//   desktop's route has no clock). A worker that fails in the middle of a
+//   read ends the read as unreadable, where the read was left unanswered for
+//   ever.
 //
 // MEASURED in Chromium 147, in the dev server and in both builds, by the design
 // round, review round 1 and, with this reader against the built site, on
@@ -92,7 +101,10 @@
 //   into a page of a million text items: 3 MB on the page's heap afterwards
 //   (155 MB for good, until this module ended pdf.js's waiting stream: see
 //   endWaitingStreams). What a worker held is given back some seconds after
-//   it is ended, not at once (up to ten seconds for 2.5 GB).
+//   it is ended, not at once (up to ten seconds for 2.5 GB). One more way a
+//   read could stay, found by the review: an error made inside the worker's
+//   own error listener kept the Worker for as long as the error was kept, so
+//   that end is said from a turn of its own (the listener below says why).
 // - A worker that cannot start (its file blocked, a 404, a wrong content
 //   type, the site's shell answered in its place after a redeploy) fails that
 //   read in words within 1 to 34 ms, and the very next read works once the
@@ -119,8 +131,10 @@
 
 // 100 MB, as a file manager counts it (100 x 2^20 bytes). TOO_LARGE says the number: change them together.
 export const MAX_PDF_BYTES = 100 * 2 ** 20
-// How long a worker's code may take to arrive and show life, and how long a read may then take.
-export const WORKER_START_MS = 60_000
+// How long each piece of the reader's code may take to arrive (the package, and then a worker's own code, which
+// shows life with its first message), and how long a read may then take. TOO_LONG says the second: change them
+// together.
+export const LOAD_LIMIT_MS = 60_000
 export const READ_LIMIT_MS = 30_000
 
 export const NOT_A_PDF = 'This file is not a PDF, or it is damaged.'
@@ -129,7 +143,8 @@ export const LOCKED = 'This PDF is locked with a password. Save a copy without t
 export const READER_NOT_LOADED = 'The PDF reader could not be loaded. Check your connection, reload the page and try again.'
 export const UNREADABLE = 'This PDF could not be read.'
 export const TOO_LARGE = 'This PDF is too large to read: the limit is 100 MB.'
-export const TOO_LONG = 'This PDF took too long to read, so it was stopped. It may be damaged.'
+// "Or very long": the clock also stops an honest PDF of some eleven thousand pages or more (the header says why).
+export const TOO_LONG = 'This PDF took more than 30 seconds to read, so it was stopped. It may be damaged, or very long.'
 
 const WORDS = { not_a_pdf: NOT_A_PDF, locked: LOCKED, reader: READER_NOT_LOADED, unreadable: UNREADABLE, too_large: TOO_LARGE, too_long: TOO_LONG }
 
@@ -216,11 +231,13 @@ function endWaitingStreams(parser) {
     } catch {
       // That stream had already ended.
     }
+    // pdf.js's own mark of a stream that takes no more: a piece still on its way would be dropped, not thrown on.
+    stream.isClosed = true
   }
 }
 
 // In a browser: one Worker for this read, made here and ended here.
-async function readInAWorker({ PDFParse, PDFWorker }, bytes, startMs, readMs) {
+async function readInAWorker({ PDFParse, PDFWorker }, bytes, loadMs, readMs) {
   let worker = null
   let handle = null
   let parser = null
@@ -236,8 +253,9 @@ async function readInAWorker({ PDFParse, PDFWorker }, bytes, startMs, readMs) {
     if (typeof PDFWorker !== 'function') throw new Error('the package no longer leaves its PDFWorker on the page')
     const url = workerUrl()
     worker = new Worker(url, { type: 'module' })
-    timer = setTimeout(() => stop('reader', `the worker showed no life in ${startMs} ms`), startMs)
-    // The worker's first message is its code saying it has loaded; the read's own time starts there.
+    timer = setTimeout(() => stop('reader', `the worker showed no life in ${loadMs} ms`), loadMs)
+    // The worker's FIRST message is its code saying it has loaded; the read's own time starts there, once (every
+    // later message is the read going on, and must not start the clock again).
     worker.addEventListener('message', () => {
       if (over) return
       alive = true
@@ -245,7 +263,16 @@ async function readInAWorker({ PDFParse, PDFWorker }, bytes, startMs, readMs) {
       timer = setTimeout(() => stop('too_long', `the read was stopped after ${readMs} ms`), readMs)
     }, { once: true })
     worker.addEventListener('error', (event) => {
-      stop(alive ? 'unreadable' : 'reader', `the worker ${alive ? 'failed in the middle of the read' : 'did not start'}: ${event?.message || 'no message'}`)
+      // Said here in words, so not also an uncaught error at the page (a worker's own error is one unless the
+      // event is cancelled; a file that cannot be had is not such an event, and cancelling it does nothing).
+      event?.preventDefault?.()
+      const reason = alive ? 'unreadable' : 'reader'
+      const detail = `the worker ${alive ? 'failed in the middle of the read' : 'did not start'}: ${event?.message || 'no message'}`
+      // 🚨 And said from a turn of its own, never inside this listener: an error made in here keeps the Worker (this
+      // listener's receiver, held in the error's stack until the stack is first read), and with it all pdf.js hangs
+      // on it, for as long as anyone keeps the error, a console included. MEASURED by the review (2026-12-01): a
+      // worker's error in a 6,000-page read, the thrown error kept unread, 15.4 MB held against 2.5 MB.
+      queueMicrotask(() => stop(reason, detail))
     })
     handle = new PDFWorker({ port: worker })
     reading = true
@@ -275,20 +302,26 @@ async function readInAWorker({ PDFParse, PDFWorker }, bytes, startMs, readMs) {
  * The words of a PDF, page by page.
  * @param {Blob|Uint8Array|ArrayBuffer} source  the file itself (read here, after its size is checked), or its bytes;
  *   never an address. Bytes that are a whole buffer are consumed: hand in fresh bytes each time.
- * @param {{ maxBytes?: number, startMs?: number, readMs?: number }} [limits]  for tests; the callers pass none.
+ * @param {{ maxBytes?: number, loadMs?: number, readMs?: number }} [limits]  for tests; the callers pass none.
  * @returns {Promise<{ text: string, numPages: number }>}
  * @throws {PdfTextError} for anything about the PDF or the reader; a file the browser cannot hand over is thrown
  *   as the browser threw it.
  */
-export async function readPdfText(source, { maxBytes = MAX_PDF_BYTES, startMs = WORKER_START_MS, readMs = READ_LIMIT_MS } = {}) {
+export async function readPdfText(source, { maxBytes = MAX_PDF_BYTES, loadMs = LOAD_LIMIT_MS, readMs = READ_LIMIT_MS } = {}) {
   const file = isFile(source)
   if ((file ? source.size : source?.byteLength) > maxBytes) throw failure('too_large')
   const bytes = file ? new Uint8Array(await source.arrayBuffer()) : source
+  // The package, waited for no longer than its limit. A fetch that fails is said by the browser; one that stalls is
+  // said by nobody, so the wait is ended here (the load itself goes on, and a later read finds it if it arrives).
   let reader
+  let timer = null
   try {
-    reader = await loadReader()
+    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`the package had not arrived in ${loadMs} ms`)), loadMs) })
+    reader = await Promise.race([loadReader(), late])
   } catch (err) {
     throw failure('reader', err)
+  } finally {
+    clearTimeout(timer)
   }
-  return reader.PDFParse.isNodeJS ? readThePackagesWay(reader.PDFParse, bytes) : readInAWorker(reader, bytes, startMs, readMs)
+  return reader.PDFParse.isNodeJS ? readThePackagesWay(reader.PDFParse, bytes) : readInAWorker(reader, bytes, loadMs, readMs)
 }

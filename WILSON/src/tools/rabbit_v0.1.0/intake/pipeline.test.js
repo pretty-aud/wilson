@@ -254,7 +254,11 @@ describe('intake says what it could not read', () => {
     // The first PDF's read is stopped by the reader's clock (a stand-in for that one call; the rest is the real reader).
     readPdfText.mockImplementationOnce(async () => { throw new PdfTextError('too_long', new Error('the read was stopped after 30000 ms')) })
     // The second is a File that says it is 100 MB and one byte (no test needs to hold one): the reader asks its size
-    // before anything else and reads none of it.
+    // before anything else and reads none of it. 🚨 What this shows is the READER reading nothing. It is not intake
+    // sparing the memory: the wizard hands a file over as a data URL it has already read whole when the file was
+    // chosen (views/intake/IntakePrepare.jsx; MEASURED by the review, 101 MiB: a string of 141 million characters,
+    // then 1.4 s back to a Blob, and only then this refusal). A File is the shape that lets a test see the reader's
+    // own part; OUTSTANDING F14-27 has the wizard's.
     const big = Object.assign(new File([pdfOf(SCRIPT_PAGES)], 'deck.pdf', { type: 'application/pdf' }), { is_core_definer: true })
     Object.defineProperty(big, 'size', { value: MAX_PDF_BYTES + 1 })
     const read = vi.spyOn(big, 'arrayBuffer')
