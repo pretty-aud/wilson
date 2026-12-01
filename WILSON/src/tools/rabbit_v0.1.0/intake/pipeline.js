@@ -213,8 +213,9 @@ async function extractTextFromFile(file) {
   // status for anything else.
   if (ext === 'pdf') {
     if (!hasLocalServer()) {
-      const blob = await asBlob(file)
-      return (await readPdfText(new Uint8Array(await blob.arrayBuffer()))).text
+      // The reader is handed the file itself: it refuses one over its size limit before a byte is read, and reads
+      // the rest in a worker it ends itself (F14-02).
+      return (await readPdfText(await asBlob(file))).text
     }
     const dataUrl = file?.dataUrl || (await blobToDataUrl(await asBlob(file)))
     const res = await localFetch('/api/extract-pdf', {

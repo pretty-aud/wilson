@@ -23,7 +23,7 @@ import { hasLocalServer } from '../../../lib/localData'
 // B3 (Track B): the desktop loopback API refuses /api without the per-launch
 // token; localFetch attaches it (same-origin URLs only).
 import { localFetch } from '../../../lib/localServerFetch.js'
-import { readPdfText } from '../../../lib/pdfTextBrowser.js'
+import { readPdfText, PdfTextError } from '../../../lib/pdfTextBrowser.js'
 
 const CURRENCY_SYMBOLS = {
   '$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY',
@@ -156,20 +156,22 @@ export async function importPdf(file, defaultCurrency = 'USD') {
     throw new Error('importPdf: expected a .pdf file')
   }
 
-  // The file itself is read before the try, on both hosts, as the desktop always read it: a file that cannot be read
-  // at all (gone, or not allowed) is thrown to the page, which says so in its own strip, and is not a line of the
-  // preview (review round 1: with the read inside the try the desktop's branch had changed there).
+  // A file that cannot be read at all (gone, or not allowed) is thrown to the page on both hosts, which says so in
+  // its own strip, and is not a line of the preview. The desktop reads its file here, before the try, as it always
+  // did (review round 1: with that read inside the try the desktop's branch had changed there). The browser's
+  // reader is handed the file itself, so that it can refuse one over its size limit before a byte is read, and it
+  // throws the browser's own error for a file it cannot be handed: the catch below sends that one on.
   const desktop = hasLocalServer()
   const dataUrl = desktop ? await fileToDataUrl(file) : null
-  const bytes = desktop ? null : new Uint8Array(await file.arrayBuffer())
 
   let text = ''
   try {
     if (!desktop) {
       // F14: the browser has no route to ask (Session 12 said "desktop app only" here), so the words are read in the
-      // page by src/lib/pdfTextBrowser.js, which loads the reader on its first call. What it throws is already plain
-      // words (not a PDF, locked, the reader did not load, the PDF could not be read), shown below as they are.
-      text = (await readPdfText(bytes)).text
+      // page by src/lib/pdfTextBrowser.js, which loads the reader on its first call. What it throws about the PDF is
+      // already plain words (not a PDF, locked, too large, took too long, the reader did not load, the PDF could not
+      // be read), shown below as they are.
+      text = (await readPdfText(file)).text
     } else {
       const res = await localFetch('/api/extract-pdf', {
         method: 'POST',
@@ -186,6 +188,8 @@ export async function importPdf(file, defaultCurrency = 'USD') {
       text = data?.text || ''
     }
   } catch (err) {
+    // In the browser, the one thing the reader throws that is not its own error is the file failing to be read.
+    if (!desktop && !(err instanceof PdfTextError)) throw err
     return {
       rows: [],
       columns: {},

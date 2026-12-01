@@ -30,7 +30,7 @@ const { default: IngestionToast } = await import('./IngestionToast')
 const pipeline = await import('../intake/pipeline')
 const reader = await import('../../../lib/pdfTextBrowser.js')
 const { NO_WORDS_IN_PDF, NO_WORDS, WORD_FILE_NOT_OPENED, POWERPOINT_NOT_OPENED, FILE_NOT_READ, pdfNotReadByRoute } = pipeline
-const { NOT_A_PDF, LOCKED, READER_NOT_LOADED, UNREADABLE } = reader
+const { NOT_A_PDF, LOCKED, READER_NOT_LOADED, UNREADABLE, TOO_LARGE, TOO_LONG } = reader
 
 // A spy on the console is put back whatever the case did, so a failed case never mutes the ones after it.
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
@@ -83,13 +83,14 @@ describe('the intake toast names the files it could not read', () => {
     const all = [
       ['renamed.pdf', NOT_A_PDF], ['locked.pdf', LOCKED], ['scan.pdf', NO_WORDS_IN_PDF], ['empty.txt', NO_WORDS],
       ['route.pdf', pdfNotReadByRoute(500)], ['offline.pdf', READER_NOT_LOADED], ['broken.pdf', UNREADABLE],
+      ['deck.pdf', TOO_LARGE], ['slow.pdf', TOO_LONG],
       ['bad.docx', WORD_FILE_NOT_OPENED], ['bad.pptx', POWERPOINT_NOT_OPENED], ['ghost.xyz', FILE_NOT_READ],
     ]
-    mount({ phase: 'running', chunksDone: 1, chunksTotal: 4, lastLabel: 'Scene 2', fileCount: 11, error: null, result: null, files: [file('read.txt'), ...all.map(([n, why]) => file(n, why))] })
-    expect(within(banner()).getByText('10 files could not be read')).toBeTruthy()
+    mount({ phase: 'running', chunksDone: 1, chunksTotal: 4, lastLabel: 'Scene 2', fileCount: 13, error: null, result: null, files: [file('read.txt'), ...all.map(([n, why]) => file(n, why))] })
+    expect(within(banner()).getByText('12 files could not be read')).toBeTruthy()
     expect(lines()).toEqual(all.map(([n, why]) => `${n}: ${why}`))
-    // Ten sentences, none of them empty and no two the same: a reason that lost its words would show here.
-    expect(new Set(all.map(([, why]) => why)).size).toBe(10)
+    // Twelve sentences, none of them empty and no two the same: a reason that lost its words would show here.
+    expect(new Set(all.map(([, why]) => why)).size).toBe(12)
     for (const [, why] of all) expect(why).toMatch(/^[A-Z].+\.$/)
     // And the list above is every sentence there is: each one the pipeline and the reader export as a string, and
     // the route's by its function. A sentence added to either must be added here, or this fails.
