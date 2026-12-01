@@ -518,8 +518,13 @@ describe('in a browser, every read has a worker of its own, made here and ended 
       'this.streamControllers = /* @__PURE__ */ Object.create(null);',
       'this.streamControllers[streamId] = {\n          controller,',
       'return this._transport.messageHandler.sendWithStream("GetTextContent", {',
+      // and pdf.js's own mark of a stream that takes no more, which the reader sets too
+      'isClosed: false',
+      'if (streamController.isClosed) {',
     ]) expect(build.includes(line), line).toBe(true)
-    expect(readFileSync(resolve(here, 'pdfTextBrowser.js'), 'utf8')).toContain('parser?.doc?._transport?.messageHandler?.streamControllers')
+    const reader = readFileSync(resolve(here, 'pdfTextBrowser.js'), 'utf8')
+    expect(reader).toContain('parser?.doc?._transport?.messageHandler?.streamControllers')
+    expect(reader).toContain('stream.isClosed = true')
   })
 
   it('where no Worker can be made the reader could not be loaded, in words; nothing is ever read on the page\'s own thread', async () => {
@@ -653,6 +658,31 @@ describe('the size limit, and a file the browser cannot hand over', () => {
     expect(err).toBe(gone)
     expect(err).not.toBeInstanceOf(PdfTextError)
     expect(loads).toBe(0)
+  })
+
+  it('a file that is slow to be handed over is not held against the clock on the package', async () => {
+    // The wait for the package starts once the file's bytes are had. MEASURED by review round 2 in Chromium: a File
+    // that took 900 ms to hand over, under a clock of 300 ms, is answered. Here the package is asked for only then
+    // and arrives 299 ms later: inside the clock if it started with the package, long after it if it had started
+    // with the file. (Only setTimeout is faked, so that the wait for the stand-in to be asked for is a real one.)
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let arrive = null
+    const fake = fakePackage()
+    fakeBrowser()
+    vi.doMock('pdf-parse', () => new Promise((resolve) => { arrive = () => resolve(fake.module) }))
+    const { readPdfText } = await import('./pdfTextBrowser.js')
+    const slow = { name: 'slow.pdf', size: 1, arrayBuffer: () => new Promise((resolve) => { setTimeout(() => resolve(new Uint8Array([1]).buffer), 900) }) }
+    let answer = null
+    const reading = readPdfText(slow, { loadMs: 300 }).then((a) => { answer = a }, (e) => { answer = e })
+    await vi.advanceTimersByTimeAsync(900)
+    while (!arrive) await new Promise((resolve) => { setImmediate(resolve) })
+    await vi.advanceTimersByTimeAsync(299)
+    expect(answer).toBeNull()
+    arrive()
+    await reading
+    expect(answer).toEqual(PAGES)
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
 

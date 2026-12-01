@@ -82,12 +82,13 @@
 // - THE READ. A read that has not answered READ_LIMIT_MS after its worker
 //   showed life is ended and said as one that took more than that. It stops
 //   a damaged or a crafted PDF, and also an honest one that is very long
-//   (MEASURED by the review: 10,000 pages of 40 lines read in 23.7 s, 20,000
-//   are stopped; pdf.js finds each page by walking a flat list of pages from
-//   its top, so the time grows with the square of the page count; the
-//   desktop's route has no clock). A worker that fails in the middle of a
-//   read ends the read as unreadable, where the read was left unanswered for
-//   ever.
+//   (MEASURED by the two reviews: on a quiet PC 15,000 pages of 40 lines read
+//   in 27.6 s and 16,000 are stopped; on a busy one 10,000 took 23.7 s.
+//   pdf.js finds each page by walking a flat list of pages from its top, so
+//   the time grows with the square of the page count. The desktop's route
+//   has no clock: 20,000 pages of 5 lines take its reader 37.8 s). A worker
+//   that fails in the middle of a read ends the read as unreadable, where
+//   the read was left unanswered for ever.
 //
 // MEASURED in Chromium 147, in the dev server and in both builds, by the design
 // round, review round 1 and, with this reader against the built site, on
@@ -116,9 +117,10 @@
 // - The reading runs in the worker and the page stays responsive: 2,000
 //   pages of 40 lines (6 MB) read in 1.2 s, no gap over 7 ms on the page.
 // - The time limit does not bound memory. A crafted small PDF can still take
-//   gigabytes before READ_LIMIT_MS is up (65 KB inflating to 64 MiB of text
-//   items: 6.5 s and 768 MB; 0.8 MB to 256 MiB: 16 s and 2.5 GB), most of it
-//   on the page's own heap, and the page is held for up to 0.2 s at a time.
+//   gigabytes before READ_LIMIT_MS is up (196 KB inflating to 64 MiB of text
+//   items: 3.4 to 6.5 s as the PC's load varies, and 768 MB; 0.8 MB to 256
+//   MiB: 16 s and 2.5 GB), most of it on the page's own heap, and the page is
+//   held for up to 0.2 s at a time.
 // - The bytes of a Uint8Array or ArrayBuffer handed in are consumed when they
 //   are a whole buffer (the array is empty afterwards); a File or Blob is
 //   read here and can be handed in again.
@@ -143,7 +145,8 @@ export const LOCKED = 'This PDF is locked with a password. Save a copy without t
 export const READER_NOT_LOADED = 'The PDF reader could not be loaded. Check your connection, reload the page and try again.'
 export const UNREADABLE = 'This PDF could not be read.'
 export const TOO_LARGE = 'This PDF is too large to read: the limit is 100 MB.'
-// "Or very long": the clock also stops an honest PDF of some eleven thousand pages or more (the header says why).
+// "Or very long": the clock also stops an honest PDF of some fifteen thousand pages (fewer on a slower or a busier
+// computer; the header has what was measured, and why).
 export const TOO_LONG = 'This PDF took more than 30 seconds to read, so it was stopped. It may be damaged, or very long.'
 
 const WORDS = { not_a_pdf: NOT_A_PDF, locked: LOCKED, reader: READER_NOT_LOADED, unreadable: UNREADABLE, too_large: TOO_LARGE, too_long: TOO_LONG }

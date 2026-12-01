@@ -83,8 +83,9 @@ export const TWO_PAGES_TEXT = 'Producer 1250 5000\nDirector 2000\n\nEditor 900 3
  * A one-page PDF whose page is the content handed in, already packed with Flate (the caller packs it: this file has
  * no Node API in it). For a page far larger than a test could carry unpacked. MANY_TEXT_ITEMS is such a page's
  * content, one of its two lines a time: every one is a text item of its own to a reader, so a page of some tens of
- * megabytes of them takes a reader seconds (MEASURED: 64 MiB, 6 s in Chromium 147 on her PC) while its packed bytes
- * are a few tens of kilobytes. The browser case uses it to stop a read in the middle of a page.
+ * megabytes of them takes a reader seconds (MEASURED: 64 MiB, 3.4 to 6.5 s in Chromium 147 on her PC as its load
+ * varied) while its packed bytes are some two hundred kilobytes (195,940 for those 64 MiB). The browser case uses it
+ * to stop a read in the middle of a page.
  */
 export function pdfWithPackedPage(packed) {
   let stream = ''

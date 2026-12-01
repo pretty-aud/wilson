@@ -57,7 +57,7 @@
 // case one of 0.7 s, about 3 s each in all). Nothing waits on a guess: each
 // step awaits the read itself, and a clock a case shortens is one whose
 // answer can never come before it (a package or a worker held back, a worker
-// that never answers, a page that takes nine times the clock).
+// that never answers, a page that takes five times the clock at the least).
 //
 // 🚨 To run this file alone, name both lanes:
 //   npx playwright test tests/e2e/pdf-text.spec.ts --project=chromium --project=chromium-web
@@ -253,10 +253,10 @@ test('dev server: the limits, each said in words, with nothing left running', as
   expect(seen.elsewhere).toEqual([])
 })
 
-// One page of 64 MiB of tiny text items, in a PDF of some tens of kilobytes. MEASURED on the built site in Chromium
-// 147 on her PC (2026-12-01): the whole page takes 6.1 to 6.5 s, so a clock of 0.7 s stops it in the middle of the
-// page with room to spare. (The 32 MiB page first used here took 1.8 s: a machine two and a half times faster
-// would have read it through. The review measured it.)
+// One page of 64 MiB of tiny text items, in a PDF of 196 KB. MEASURED on the built site in Chromium 147 on her PC
+// (2026-12-01): the whole page takes 3.4 to 3.6 s on a quiet PC (the second review, ten reads) and up to 6.5 s on a
+// busy one, so a clock of 0.7 s stops it in the middle of the page unless a machine reads it five times faster. (The
+// 32 MiB page first used here took 1.8 s, two and a half times the clock: the first review measured it.)
 const aVeryLongPage = () => {
   const { before, line, after } = MANY_TEXT_ITEMS
   const content = before + line.repeat(Math.floor((64 * 2 ** 20) / line.length)) + after
