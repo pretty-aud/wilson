@@ -29,9 +29,13 @@
 //   Entries with day_rate but no wage are migrated on read:
 //   wage = day_rate. The computed total replaces day_rate for consumers.
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { v4 as uuidv4 } from 'uuid'
 import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
+import { useRabbitOnline } from '../../tools/rabbit_v0.1.0/state/rabbitLive'
+import { usePermissions } from '../../permissions/usePermissions'
+import { adapterSupportsWrites } from '../../tools/rabbit_v0.1.0/adapters'
+import { createReadCache, useReadEntry, sourceId } from '../../lib/readCache'
 
 export function makeSlug(label) {
   return String(label || '')
@@ -89,136 +93,360 @@ export function computeEntryTotal(entry, deptDefaults = []) {
 }
 
 
-export function useRateCard() {
-  const rabbit = useRabbit()
-  const getAdapter = rabbit?.getAdapter
-  const workspaceId = rabbit?.DEFAULT_WORKSPACE_ID
-  const adapterMode = rabbit?.adapterMode
-  const adapterStatus = rabbit?.adapterStatus
+// ─── Shared auto-create guard (Session 21) ───────────────────────────────────
+//
+// There are EIGHT independent useRateCard() consumers — RateCardPage,
+// SettingsPage, TeamMembersPage, TaskDetailPopup, BudgetView, ScenesView,
+// LevelsView, ExperiencesView — and no provider or cache between them. Each
+// mount runs its own loadRateCards(), and the auto-create block below fires
+// whenever it observes zero cards. Two instances mounting together therefore
+// both observe zero and both create the pair.
+//
+// This is not hypothetical. The local Electron store, which has been
+// persisting `type` since April, holds FOUR 'Internal Rate Card' rows for one
+// workspace, created inside 53 ms of each other on 2026-04-11 — four mounts,
+// none of which saw the others. (The same workspace holds three 'general'
+// cards too, but those are older and from a different code path, so they are
+// not evidence of THIS race.)
+//
+// It has been invisible in cloud mode only because the create FAILED there:
+// `type` did not exist, so PostgREST rejected every insert with PGRST204.
+// Migration 0032 removes that accidental brake, so without this guard the fix
+// would trade "no rate cards" for "seven rate cards" — a fresh way for the
+// surface to lie.
+//
+// A shared in-flight promise per workspace collapses concurrent mounts onto
+// one load-and-create. It does not address two DEVICES racing; that needs a
+// uniqueness constraint the data cannot currently take (see 0032's header).
+const inFlightLoads = new Map()
 
-  const [rateCards, setRateCards] = useState([])
-  const [activeRateCardId, setActiveRateCardId] = useState(null)
-  const [entries, setEntries] = useState([])
-  const [deptDefaults, setDeptDefaults] = useState([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState(null)
+/** Test seam: concurrent-mount dedup is global, so tests must be able to clear it. */
+export function __resetRateCardLoadCache() {
+  inFlightLoads.clear()
+  // F5: and the one rate card every reader shares (below).
+  for (const r of retries.values()) clearTimeout(r.timer)
+  retries.clear()
+  cardsKeyNow = null
+  cardsCache.clear()
+  entriesCache.clear()
+}
 
-  const mountedRef = useRef(true)
-  useEffect(() => () => { mountedRef.current = false }, [])
+/**
+ * List a workspace's rate cards, creating the General/Internal pair when the
+ * workspace has none and the adapter can write.
+ *
+ * @returns {Promise<{cards: Array, softError: string|null}>} softError is a
+ *   failure that must be SHOWN but must not discard the cards we did get — a
+ *   silently-missing internal card makes member-rate writes land on General.
+ */
+async function loadOrCreateRateCards(adapter, workspaceId) {
+  let cards = await adapter.listRateCards(workspaceId)
+  if (!Array.isArray(cards)) cards = []
+  let softError = null
 
-  // ── Load rate cards on mount + on adapter mode change ──
-  const loadRateCards = useCallback(async () => {
-    if (!getAdapter || !workspaceId) return
-    const adapter = getAdapter()
-    if (!adapter) return
-    setLoading(true)
-    setError(null)
+  // Auto-create General + Internal when none exist. Session 17 (§6 #49): only
+  // where the adapter can actually write. Google Drive is read-only in v0.1, so
+  // this branch used to call the throwing upsertRateCard stub and leave a
+  // permanent red banner — making the empty read look like a failure instead of
+  // an empty page.
+  if (cards.length === 0 && adapterSupportsWrites(adapter.mode)) {
     try {
-      let cards = await adapter.listRateCards(workspaceId)
-      if (!Array.isArray(cards)) cards = []
-      // Auto-create General + Internal rate cards if none exist.
-      if (cards.length === 0) {
-        try {
-          const generalCard = await adapter.upsertRateCard({
-            id: uuidv4(),
-            workspace_id: workspaceId,
-            name: 'General Rate Card',
-            type: 'general',
-            is_default: true,
-          })
-          const internalCard = await adapter.upsertRateCard({
-            id: uuidv4(),
-            workspace_id: workspaceId,
-            name: 'Internal Rate Card',
-            type: 'internal',
-            is_default: false,
-          })
-          cards = [generalCard, internalCard].filter(Boolean)
-        } catch (err) {
-          if (mountedRef.current) setError(err.message || String(err))
-        }
-      } else {
-        // Ensure both types exist (migration from old single rate card)
-        const hasGeneral = cards.some(c => c.type === 'general')
-        const hasInternal = cards.some(c => c.type === 'internal')
-        // Tag untyped cards as general
-        if (!hasGeneral) {
-          for (const c of cards) {
-            if (!c.type) {
-              c.type = 'general'
-              try { await adapter.upsertRateCard(c) } catch {}
-            }
-          }
-        }
-        if (!hasInternal) {
-          try {
-            const internalCard = await adapter.upsertRateCard({
-              id: uuidv4(),
-              workspace_id: workspaceId,
-              name: 'Internal Rate Card',
-              type: 'internal',
-              is_default: false,
-            })
-            if (internalCard) cards.push(internalCard)
-          } catch {}
+      const generalCard = await adapter.upsertRateCard({
+        id: uuidv4(),
+        workspace_id: workspaceId,
+        name: 'General Rate Card',
+        type: 'general',
+        is_default: true,
+      })
+      const internalCard = await adapter.upsertRateCard({
+        id: uuidv4(),
+        workspace_id: workspaceId,
+        name: 'Internal Rate Card',
+        type: 'internal',
+        is_default: false,
+      })
+      cards = [generalCard, internalCard].filter(Boolean)
+    } catch (err) {
+      softError = err.message || String(err)
+    }
+  } else {
+    // Ensure both types exist (migration from old single rate card)
+    const hasGeneral = cards.some(c => c.type === 'general')
+    const hasInternal = cards.some(c => c.type === 'internal')
+    // Tag untyped cards as general
+    if (!hasGeneral) {
+      for (const c of cards) {
+        if (!c.type) {
+          c.type = 'general'
+          try { await adapter.upsertRateCard(c) } catch { /* cosmetic */ }
         }
       }
-      if (!mountedRef.current) return
-      setRateCards(cards)
-      // Pick the default (general) card, or the first one.
-      const next = cards.find(c => c.is_default) || cards.find(c => c.type === 'general') || cards[0] || null
-      setActiveRateCardId(next ? next.id : null)
-    } catch (err) {
-      if (mountedRef.current) setError(err.message || String(err))
-    } finally {
-      if (mountedRef.current) setLoading(false)
     }
-  }, [getAdapter, workspaceId])
+    if (!hasInternal && adapterSupportsWrites(adapter.mode)) {
+      try {
+        const internalCard = await adapter.upsertRateCard({
+          id: uuidv4(),
+          workspace_id: workspaceId,
+          name: 'Internal Rate Card',
+          type: 'internal',
+          is_default: false,
+        })
+        if (internalCard) cards.push(internalCard)
+      } catch (err) {
+        // Surface it — a silently-missing internal card makes member-rate
+        // writes land on the General card (see TeamMembersPage guard).
+        softError = err.message || String(err)
+      }
+    }
+  }
+  return { cards, softError }
+}
+
+/**
+ * loadOrCreateRateCards, deduplicated per workspace for the lifetime of one
+ * in-flight call. Every concurrent caller awaits the SAME promise, so the
+ * create runs once no matter how many hook instances mount together.
+ */
+export function sharedLoadRateCards(adapter, workspaceId, who = '') {
+  // F5: keyed on the adapter and the person as well as the workspace. On the
+  // workspace alone, a read still out for the person who signed out answered
+  // the person who signed in over them in the same company (and a switched
+  // adapter's read answered the next adapter).
+  const key = `${sourceId(adapter)}|${who}|${workspaceId}`
+  const existing = inFlightLoads.get(key)
+  if (existing) return existing
+  const p = loadOrCreateRateCards(adapter, workspaceId)
+    // Cleared on BOTH paths: a failed load that stayed cached would wedge every
+    // later mount onto the same rejection with no way to retry.
+    .finally(() => { inFlightLoads.delete(key) })
+  inFlightLoads.set(key, p)
+  return p
+}
+
+// ─── F5 (shared B2): ONE rate card for every reader ──────────────────────────
+//
+// Before F5 every useRateCard() held its own cards, entries and department
+// defaults: sharedLoadRateCards (above) shared only a card read already in
+// flight, each reader read its card's entries and defaults again, and an edit
+// on the Rate Card page reached the other readers only when they remounted.
+// Now two module-level caches (lib/readCache.js) hold them, and every reader
+// draws from the same entries:
+//   * the cards, one entry per adapter, mode, person and company, read through
+//     sharedLoadRateCards, so its create-once guard is inside the store;
+//   * each card's entries and department defaults, one entry per card.
+// The card a reader shows stays its own (the Team Members page flips to the
+// internal card while the Rate Card page shows the general one); it defaults
+// to the default card, and only when it has none or its card is gone. An edit
+// changes the card's one entry, so every reader of that card redraws with no
+// read again. A failed read is tried again after 1.5 s, then 4 s, once per
+// entry however many readers see it; a return online reads a failed entry
+// once more.
+const cardsCache = createReadCache()
+const entriesCache = createReadCache({ empty: { entries: [], deptDefaults: [] } })
+// F5 review round 1: before F5 every reader read the card at its own mount;
+// the Rate Card, Settings and Team Members pages now hold the one entry all
+// session, so a reader that mounts later than this after the last read reads
+// it again (one read for every reader): a Budget opened in the afternoon shows
+// the rates the server has now, and a grant revoked since shows none. No
+// channel event carries a rate card.
+const REVALIDATE_MS = 2000
+let cardsKeyNow = null
+const retries = new Map() // cache key → { timer, tries }
+const RETRY_MS = [1500, 4000]
+const NO_ROWS = Object.freeze([])
+
+function cardsReader(adapter, workspaceId, who) {
+  return () => sharedLoadRateCards(adapter, workspaceId, who)
+}
+
+function entriesReader(adapter, cardId) {
+  return async () => {
+    const [rows, defaults] = await Promise.all([
+      adapter.listRateCardEntries(cardId),
+      adapter.listDeptDefaults ? adapter.listDeptDefaults(cardId) : Promise.resolve([]),
+    ])
+    // Migrate legacy entries: day_rate → wage on read.
+    const entries = (Array.isArray(rows) ? rows : []).map(e => {
+      if (e.wage == null && e.day_rate != null) return { ...e, wage: e.day_rate }
+      return e
+    })
+    return { entries, deptDefaults: Array.isArray(defaults) ? defaults : [] }
+  }
+}
+
+// One timer per entry, however many readers see its error.
+function retryLater(cache, key, reader) {
+  const r = retries.get(key) || { timer: null, tries: 0 }
+  if (r.timer || r.tries >= RETRY_MS.length) return
+  r.timer = setTimeout(() => {
+    r.timer = null
+    cache.reload(key, reader)
+  }, RETRY_MS[r.tries])
+  r.tries += 1
+  retries.set(key, r)
+}
+function settled(key) {
+  const r = retries.get(key)
+  if (!r) return
+  clearTimeout(r.timer)
+  retries.delete(key)
+}
+
+export function useRateCard() {
+  const rabbit = useRabbit()
+  const perms = usePermissions()
+  const getAdapter = rabbit?.getAdapter
+  // 🚨 THIS LINE WAS `rabbit?.DEFAULT_WORKSPACE_ID` AND IT BROKE THE WHOLE
+  // SCREEN IN CLOUD MODE.
+  //
+  // DEFAULT_WORKSPACE_ID is '00000000-0000-0000-0000-000000000001' — the
+  // pre-multi-tenant seed constant. supabaseAdapter.js:799 already documents
+  // exactly this trap for projects: "harmless in local mode and fatal in
+  // cloud mode: projects_insert requires workspace_id = current_workspace_id(),
+  // so the insert was refused 42501 for EVERY workspace except the seed."
+  // The fix landed for projects and never reached the rate card.
+  //
+  // Measured on wilson-staging 2026-08-10: Audrey's workspace is Petal Studios
+  // (aaaaaaaa-…), so the card INSERT sent 00000000-… , rate_cards_insert's
+  // WITH CHECK compared it against her real claim, and refused — the exact
+  // "new row violates row-level security policy for table rate_cards" on her
+  // screen. The SELECT then filtered on the same wrong id, so the grid said
+  // "No rate card available", internalCard stayed null, and the INTERNAL tab
+  // click did nothing. One wrong constant, four symptoms.
+  //
+  // perms.workspaceId is the JWT's app_metadata.workspace_id and is null when
+  // there is no session, so LOCAL/desktop mode still falls through to the seed
+  // constant, where it is correct.
+  //
+  // 🚨 GATED ON `perms.ready`, AND THAT IS THE WHOLE FIX, NOT A REFINEMENT.
+  // usePermissions resolves the session ASYNCHRONOUSLY: on the first render
+  // `workspaceId` is null and `ready` is false. Without this gate the fallback
+  // fires immediately with the seed constant, so the create-on-first-visit
+  // runs against 00000000-… , is refused by RLS, and leaves the red banner —
+  // which is exactly what it did after the previous fix, because that fix
+  // corrected WHICH id is used and not WHEN it is read.
+  //
+  // `ready` flips true on BOTH branches of the session probe (resolved and
+  // failed), so a signed-out desktop session still reaches the seed constant.
+  // This is the "`ready` is the field everyone forgets" rule in
+  // docs — permission-gate rules; it has now cost two sessions.
+  const workspaceId = perms?.ready
+    ? (perms.workspaceId || rabbit?.DEFAULT_WORKSPACE_ID)
+    : null
+  const adapterMode = rabbit?.adapterMode
+  // F4: the adapter's `online`, one word from a context of its own, and not
+  // the status object off the value (rabbitLive.js). The load below runs
+  // again when it flips, as before; a new status that says the same thing
+  // does not draw this hook's host.
+  const adapterOnline = useRabbitOnline(rabbit)
+  // The adapter object is part of the key (readCache's sourceId): a switched
+  // adapter is a new entry, and so is a test's new adapter.
+  const adapter = getAdapter?.() || null
+  const cardsKey = adapter && workspaceId
+    ? `${sourceId(adapter)}|${adapterMode || ''}|${perms?.userId || '-'}|${workspaceId}`
+    : null
+  const cardsEntry = useReadEntry(cardsCache, cardsKey)
 
   useEffect(() => {
-    loadRateCards()
-  }, [loadRateCards, adapterMode, adapterStatus?.online])
-
-  // ── Load entries + dept defaults whenever active card changes ──
-  useEffect(() => {
-    if (!activeRateCardId || !getAdapter) {
-      setEntries([])
-      setDeptDefaults([])
+    if (!cardsKey) {
+      // Signed out (or not yet known): no retry of the last person's fires.
+      for (const r of retries.values()) clearTimeout(r.timer)
+      retries.clear()
       return
     }
-    const adapter = getAdapter()
-    if (!adapter) return
-    setLoading(true)
-    // Load entries and dept defaults in parallel
-    Promise.all([
-      adapter.listRateCardEntries(activeRateCardId),
-      adapter.listDeptDefaults ? adapter.listDeptDefaults(activeRateCardId) : Promise.resolve([]),
-    ])
-      .then(([rows, defaults]) => {
-        if (!mountedRef.current) return
-        // Migrate: entries with day_rate but no wage → set wage = day_rate
-        const migrated = (Array.isArray(rows) ? rows : []).map(e => {
-          if (e.wage == null && e.day_rate != null) return { ...e, wage: e.day_rate }
-          return e
-        })
-        setEntries(migrated)
-        setDeptDefaults(Array.isArray(defaults) ? defaults : [])
-      })
-      .catch(err => {
-        if (mountedRef.current) setError(err.message || String(err))
-      })
-      .finally(() => {
-        if (mountedRef.current) setLoading(false)
-      })
-  }, [activeRateCardId, getAdapter])
+    if (cardsKeyNow !== cardsKey) {
+      // Review round 2: a retry armed for another person, company or adapter
+      // never fires for this one.
+      for (const [k, r] of [...retries]) {
+        if (k === cardsKey || k.startsWith(`${cardsKey}|`)) continue
+        clearTimeout(r.timer)
+        retries.delete(k)
+      }
+      // Another person, company or adapter: nothing of the last one's is kept.
+      cardsKeyNow = cardsKey
+      cardsCache.retain(k => k === cardsKey)
+      entriesCache.retain(k => k.startsWith(`${cardsKey}|`))
+    }
+    cardsCache.revalidate(cardsKey, cardsReader(adapter, workspaceId, perms?.userId || '-'), REVALIDATE_MS)
+  }, [cardsKey, adapter, workspaceId])
 
-  // ── Compute day_rate (total) for each entry for backward compat ──
-  const entriesWithTotal = entries.map(e => {
+  useEffect(() => {
+    if (!cardsKey) return
+    cardsCache.noteOnline(cardsKey, adapterOnline, cardsReader(adapter, workspaceId, perms?.userId || '-'))
+  }, [cardsKey, adapterOnline, adapter, workspaceId])
+
+  useEffect(() => {
+    if (!cardsKey) return
+    if (cardsEntry.error && !cardsEntry.loading) retryLater(cardsCache, cardsKey, cardsReader(adapter, workspaceId, perms?.userId || '-'))
+    else if (cardsEntry.loaded) settled(cardsKey)
+  }, [cardsKey, cardsEntry.error, cardsEntry.loading, cardsEntry.loaded, adapter, workspaceId])
+
+  // Back online after being offline, the retries start again (review round 1:
+  // they were spent once a session; round 2: only on a real return, not at
+  // every reader's mount).
+  const wasOnlineRef = useRef(adapterOnline)
+  useEffect(() => {
+    const was = wasOnlineRef.current
+    wasOnlineRef.current = adapterOnline
+    if (adapterOnline === true && was === false && cardsKey) {
+      for (const k of [...retries.keys()]) if (k === cardsKey || k.startsWith(`${cardsKey}|`)) settled(k)
+    }
+  }, [adapterOnline, cardsKey])
+
+  const rateCards = cardsEntry.data?.cards || NO_ROWS
+  const [chosenId, setChosenId] = useState(null)
+  const defaultId = useMemo(() => {
+    const next = rateCards.find(c => c.is_default) || rateCards.find(c => c.type === 'general') || rateCards[0] || null
+    return next ? next.id : null
+  }, [rateCards])
+  const activeRateCardId = chosenId && rateCards.some(c => c.id === chosenId) ? chosenId : defaultId
+  const setActiveRateCardId = useCallback((id) => setChosenId(id ?? null), [])
+
+  const entriesKey = cardsKey && activeRateCardId ? `${cardsKey}|${activeRateCardId}` : null
+  const entriesEntry = useReadEntry(entriesCache, entriesKey)
+
+  useEffect(() => {
+    if (entriesKey) entriesCache.revalidate(entriesKey, entriesReader(adapter, activeRateCardId), REVALIDATE_MS)
+  }, [entriesKey, adapter, activeRateCardId])
+
+  // Back online: a card's failed entries read once more too, retries anew.
+  useEffect(() => {
+    if (!entriesKey) return
+    entriesCache.noteOnline(entriesKey, adapterOnline, entriesReader(adapter, activeRateCardId))
+  }, [entriesKey, adapterOnline, adapter, activeRateCardId])
+
+  useEffect(() => {
+    if (!entriesKey) return
+    if (entriesEntry.error && !entriesEntry.loading) retryLater(entriesCache, entriesKey, entriesReader(adapter, activeRateCardId))
+    else if (entriesEntry.loaded) settled(entriesKey)
+  }, [entriesKey, entriesEntry.error, entriesEntry.loading, entriesEntry.loaded, adapter, activeRateCardId])
+
+  const entries = entriesEntry.data?.entries || NO_ROWS
+  const deptDefaults = entriesEntry.data?.deptDefaults || NO_ROWS
+
+  // An edit's failure is this reader's to show; a read's is every reader's.
+  const [writeError, setWriteError] = useState(null)
+  const error = writeError
+    ?? cardsEntry.error
+    ?? cardsEntry.data?.softError
+    ?? entriesEntry.error
+    ?? null
+
+  const setEntries = useCallback((fn) => {
+    if (entriesKey) entriesCache.mutate(entriesKey, d => ({ ...d, entries: fn(d.entries) }))
+  }, [entriesKey])
+  const setDeptDefaults = useCallback((fn) => {
+    if (entriesKey) entriesCache.mutate(entriesKey, d => ({ ...d, deptDefaults: fn(d.deptDefaults) }))
+  }, [entriesKey])
+  const entriesNow = useCallback(() => (entriesKey ? entriesCache.peek(entriesKey).data?.entries : null) || NO_ROWS, [entriesKey])
+
+  // Computed totals: one array per change of the card's entries, not per render.
+  const entriesWithTotal = useMemo(() => entries.map(e => {
     const { total } = computeEntryTotal(e, deptDefaults)
     return { ...e, day_rate: total }
-  })
+  }), [entries, deptDefaults])
 
-  // ── Helpers ──
+  // ── Normalize a draft into a full entry ──
   const normalizeEntry = useCallback((draft) => {
     const role_label = draft.role_label || draft.role || ''
     const role_slug = draft.role_slug || makeSlug(role_label)
@@ -241,7 +469,7 @@ export function useRateCard() {
     }
   }, [activeRateCardId])
 
-  // ── Mutations (optimistic) ──
+  // ── Mutations (optimistic, into the card's one entry) ──
   const addEntry = useCallback(async (draft) => {
     if (!activeRateCardId || !getAdapter) return null
     const adapter = getAdapter()
@@ -254,46 +482,48 @@ export function useRateCard() {
       return saved
     } catch (err) {
       setEntries(prev => prev.filter(e => e.id !== entry.id))
-      setError(err.message || String(err))
+      setWriteError(err.message || String(err))
       throw err
     }
-  }, [activeRateCardId, getAdapter, normalizeEntry])
+  }, [activeRateCardId, getAdapter, normalizeEntry, setEntries])
 
   const updateEntry = useCallback(async (id, patch) => {
     if (!getAdapter) return
     const adapter = getAdapter()
     if (!adapter) return
-    const snapshot = entries
-    const next = entries.map(e => e.id === id ? { ...e, ...patch } : e)
-    setEntries(next)
-    const merged = next.find(e => e.id === id)
+    const was = entriesNow().find(e => e.id === id) || null
+    const merged = was ? { ...was, ...patch } : null
+    setEntries(prev => prev.map(e => e.id === id ? { ...e, ...patch } : e))
     try {
-      const saved = await adapter.upsertRateCardEntry(merged)
-      setEntries(prev => prev.map(e => e.id === id ? { ...merged, ...saved } : e))
+      const saved = await adapter.upsertRateCardEntry(merged || { id, ...patch })
+      setEntries(prev => prev.map(e => e.id === id ? { ...e, ...saved } : e))
       return saved
     } catch (err) {
-      setEntries(snapshot)
-      setError(err.message || String(err))
+      // Roll back this row only: another reader's edit to another row stays.
+      if (was) setEntries(prev => prev.map(e => e.id === id ? was : e))
+      setWriteError(err.message || String(err))
       throw err
     }
-  }, [entries, getAdapter])
+  }, [getAdapter, entriesNow, setEntries])
 
   const deleteEntry = useCallback(async (id) => {
     if (!getAdapter || !activeRateCardId) return
     const adapter = getAdapter()
     if (!adapter) return
-    const snapshot = entries
+    const list = entriesNow()
+    const at = list.findIndex(e => e.id === id)
+    const was = at >= 0 ? list[at] : null
     setEntries(prev => prev.filter(e => e.id !== id))
     try {
       await adapter.deleteRateCardEntry(id, activeRateCardId)
     } catch (err) {
-      setEntries(snapshot)
-      setError(err.message || String(err))
+      if (was) setEntries(prev => (prev.some(e => e.id === id) ? prev : [...prev.slice(0, at), was, ...prev.slice(at)]))
+      setWriteError(err.message || String(err))
       throw err
     }
-  }, [entries, getAdapter, activeRateCardId])
+  }, [getAdapter, activeRateCardId, entriesNow, setEntries])
 
-  // ── Department defaults ──
+  // ── Dept default mutations ──
   const updateDeptDefault = useCallback(async (department, patch) => {
     if (!activeRateCardId || !getAdapter) return
     const adapter = getAdapter()
@@ -307,13 +537,15 @@ export function useRateCard() {
     })
     try {
       const result = await adapter.upsertDeptDefault(activeRateCardId, updated)
-      if (Array.isArray(result)) setDeptDefaults(result)
+      if (Array.isArray(result)) setDeptDefaults(() => result)
     } catch (err) {
-      setError(err.message || String(err))
+      setWriteError(err.message || String(err))
     }
-  }, [activeRateCardId, getAdapter, deptDefaults])
+  }, [activeRateCardId, getAdapter, deptDefaults, setDeptDefaults])
 
-  // ── Bulk upsert (used by importers) ──
+  // ── Bulk upsert (for CSV/XLSX import) ──
+  // Inserts each row sequentially so failures are isolated per row.
+  // Returns { ok, error, entry } per input row in order.
   const bulkUpsertEntries = useCallback(async (drafts) => {
     if (!getAdapter || !activeRateCardId) return []
     const adapter = getAdapter()
@@ -336,7 +568,12 @@ export function useRateCard() {
       }
     }
     return results
-  }, [getAdapter, activeRateCardId, normalizeEntry])
+  }, [getAdapter, activeRateCardId, normalizeEntry, setEntries])
+
+  const reload = useCallback(() => {
+    setWriteError(null)
+    return cardsKey ? cardsCache.reload(cardsKey, cardsReader(adapter, workspaceId, perms?.userId || '-')) : Promise.resolve()
+  }, [cardsKey, adapter, workspaceId])
 
   return {
     workspaceId,
@@ -346,9 +583,12 @@ export function useRateCard() {
     entries: entriesWithTotal,       // entries with computed day_rate (total)
     rawEntries: entries,             // entries without computed total
     deptDefaults,
-    loading,
+    loading: cardsEntry.loading || entriesEntry.loading,
+    // S5c: the cards are read and the active card's entries with them (a
+    // workspace with no card has none to read).
+    settled: cardsEntry.loaded && (activeRateCardId == null || entriesEntry.loaded),
     error,
-    reload: loadRateCards,
+    reload,
     addEntry,
     updateEntry,
     deleteEntry,

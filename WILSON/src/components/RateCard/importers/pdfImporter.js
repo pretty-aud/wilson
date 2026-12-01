@@ -7,6 +7,9 @@
 //   2. POST to /api/extract-pdf (the same Express route the
 //      RABBIT intake pipeline already uses; pdf-parse runs in
 //      the Electron main process).
+//      In the browser there is no such route (F14): steps 1 and
+//      2 are one call to src/lib/pdfTextBrowser.js, which reads
+//      the file's bytes in the page and answers the same words.
 //   3. Run a regex-driven heuristic line scanner to pluck out
 //      role / rate rows. We look for lines that contain:
 //        - a text label (the role)
@@ -15,6 +18,12 @@
 //   4. Filter obvious non-rate rows (totals, headers, page nums).
 //
 // The result has the same shape as csvImporter / xlsxImporter.
+
+import { hasLocalServer } from '../../../lib/localData'
+// B3 (Track B): the desktop loopback API refuses /api without the per-launch
+// token; localFetch attaches it (same-origin URLs only).
+import { localFetch } from '../../../lib/localServerFetch.js'
+import { readPdfText } from '../../../lib/pdfTextBrowser.js'
 
 const CURRENCY_SYMBOLS = {
   '$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY',
@@ -147,18 +156,35 @@ export async function importPdf(file, defaultCurrency = 'USD') {
     throw new Error('importPdf: expected a .pdf file')
   }
 
-  const dataUrl = await fileToDataUrl(file)
+  // The file itself is read before the try, on both hosts, as the desktop always read it: a file that cannot be read
+  // at all (gone, or not allowed) is thrown to the page, which says so in its own strip, and is not a line of the
+  // preview (review round 1: with the read inside the try the desktop's branch had changed there).
+  const desktop = hasLocalServer()
+  const dataUrl = desktop ? await fileToDataUrl(file) : null
+  const bytes = desktop ? null : new Uint8Array(await file.arrayBuffer())
 
   let text = ''
   try {
-    const res = await fetch('/api/extract-pdf', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: file.name, dataUrl }),
-    })
-    if (!res.ok) throw new Error(`extract-pdf ${res.status}`)
-    const data = await res.json()
-    text = data?.text || ''
+    if (!desktop) {
+      // F14: the browser has no route to ask (Session 12 said "desktop app only" here), so the words are read in the
+      // page by src/lib/pdfTextBrowser.js, which loads the reader on its first call. What it throws is already plain
+      // words (not a PDF, locked, the reader did not load, the PDF could not be read), shown below as they are.
+      text = (await readPdfText(bytes)).text
+    } else {
+      const res = await localFetch('/api/extract-pdf', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: file.name, dataUrl }),
+      })
+      if (!res.ok) {
+        // F13: a file the route refuses for what it is (not a PDF, or one locked with a password) is answered 4xx in
+        // plain words, shown here as they are; anything else shows its status.
+        const words = res.status < 500 ? (await res.json().catch(() => null))?.error : null
+        throw new Error(typeof words === 'string' && words ? words : `extract-pdf ${res.status}`)
+      }
+      const data = await res.json()
+      text = data?.text || ''
+    }
   } catch (err) {
     return {
       rows: [],
