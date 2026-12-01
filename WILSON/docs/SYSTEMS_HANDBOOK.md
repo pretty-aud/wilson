@@ -544,7 +544,7 @@ anything that needs it is unavailable. The detection primitive is
 | R.A.B.B.I.T. storage mode | Boot **forces** `supabase`, overriding any carried-over saved preference (`RabbitProvider.jsx:303-311`) |
 | O.T.T.E.R. content | Cloud adapter when signed in; a synthetic `401`/`501` with a stated reason when not — never a silent 404 (`otter_v0.3.1/adapters/index.js:99-117`) |
 | Pet / O.T.T.E.R. settings / agent skills | `localStorage` keys `wilson.pet.<userId>`, `wilson.otter-settings`, `wilson.agent-skills` (`src/lib/localData.js`; on the desktop the pet is `otter-data/pet.<userId>.json`, reached through `GET/POST/DELETE /api/pet?user=<uuid>`) — but since **S31 (0046) these are a CACHE, not the authority**, for the pet and for the two things that follow the person (the seven edited prompts and the agent prompt overrides). `public.user_pets` / `public.user_settings` are keyed by user with no workspace, and `src/lib/userState.js` fills the cache from the account on sign-in. **A3 (2026-09-07): the pet's cache is keyed by ACCOUNT and deleted on sign-out**, because `resolveUserPet` reads it to decide adoption and an install-wide copy handed one person's pet to another underneath RLS; the old unattributed `wilson.pet` / `pet.json` is still read when nobody is signed in but is never adopted into an account again. **The pet is cloud-only** (Audrey's ruling 5): every save goes to `public.user_pets`, the local write is the cache mirror rather than a fallback, so with no connection a change is not stored anywhere — Settings' Companion section and the companion's failure banner both say so. **Migration 0068** refuses an UPDATE whose `last_updated_at` (the decay anchor, not the touch column) is older than the stored row's, raising SQLSTATE `WP001`; the client re-reads instead of retrying. Machine-specific keys in the same documents (`rabbit.adapterMode`, `rabbit.activeProjectId`, `storageLocation`) deliberately stay per-device — a saved disk path names a *different* folder on another computer |
-| PDF text | Read in the page since F14 (2026-11-30). `src/lib/pdfTextBrowser.js` loads `pdf-parse`'s browser build on the first read (a chunk of its own, 521,094 bytes; nothing of it in the main chunk) with its worker a file of the site, on the site's own origin (`assets/pdf.worker-<hash>.mjs`, 2,076,112 bytes, emitted once by each build), and answers what the desktop's route answers: the pages' own words, a blank line between pages, no marker line, and the same two sentences for a file that is not a PDF and for a locked one. Its two callers are the rate card's PDF import and R.A.B.B.I.T.'s intake. A reader that cannot be fetched says so and needs a reload; there is no limit on size or time (OUTSTANDING, F14's section) |
+| PDF text | Read in the page since F14 (2026-11-30). `src/lib/pdfTextBrowser.js` loads `pdf-parse`'s browser build on the first read (a chunk of its own, 521,094 bytes; nothing of it in the main chunk) with its worker a file of the site, on the site's own origin (`assets/pdf.worker-<hash>.mjs`, 2,076,112 bytes, emitted once by each build), and answers what the desktop's route answers: the pages' own words, a blank line between pages, no marker line, and the same two sentences for a file that is not a PDF and for a locked one. Its two callers are the rate card's PDF import and R.A.B.B.I.T.'s intake. Since 2026-12-01 every read has a worker of its own, made by the reader and ended by it whatever the read came to (pdf.js is handed its port and never reads on the page's own thread), and three limits, each said in words: a file over 100 MB is refused unread, the reader's own code is waited for no longer than 60 s (a worker that failed to start is not kept: the next read makes a new one; only the package's own chunk, once its fetch has failed, needs a reload), and a read is stopped 30 s after its worker showed life (OUTSTANDING F14-02, closed, and F14-21 to F14-31) |
 | Google-Sheet import, URL scraping | Unavailable; each caller gates on `hasLocalServer()` independently |
 | Storage providers | Only Supabase Storage works; the Settings card marks the others unavailable (`SettingsPage.jsx:578-581`) |
 | D.O.G. | Runs off the open project's cloud context; attachments are refused at the adapter (§13.1) |
@@ -6339,7 +6339,14 @@ the app, and reads PDFs built in the test through the browser's reader (the
 dev lane imports `src/lib/pdfTextBrowser.js` by its served path; the web lane
 reads the built entry for the lazy chunk's and the worker's names, checks that
 nothing of the PDF package is in the entry and that the worker is served as
-JavaScript, and reads the same PDF with them). Run alone it needs both
+JavaScript, and reads the same PDF with them, a worker of the page's own
+making handed to pdf.js as the reader hands it). Since 2026-12-01 its dev lane
+also holds the reader's limits, five cases in all: no worker left after a
+refused read; a worker that could not start not kept; the size limit, the
+package held back, a worker that never arrives, one that never answers and one
+that falls over, with stand-in workers served in the worker file's place; and
+a read stopped in the middle of a 64 MiB page, or ended by its worker's error,
+let go of by the browser's collector (`page.requestGC()`). Run alone it needs both
 projects named (`--project=chromium --project=chromium-web`): without them
 Playwright loads every spec of both lanes, and the sign-in specs stop the run
 as they load where their password is not set (OUTSTANDING F14-14).
@@ -8176,11 +8183,23 @@ Panel's handle)**
   its own, `pdf-parse.es-<hash>.js`, 521,094 bytes, and its worker as it is,
   `pdf.worker-<hash>.mjs`, 2,076,112 (over the wire 562 KB with gzip, 450 KB
   with brotli). The desktop app carries both and never runs them, since it
-  reads through its route (OUTSTANDING F14-09). What the reader does not do
-  (no limit on size or time; a refused read's worker stays until reload; a
-  reader that could not be fetched needs a reload) is OUTSTANDING F14-02 and
-  F14-06, and whether the beta's host serves the `.mjs` as a script is
-  F14-01.
+  reads through its route (OUTSTANDING F14-09). Whether the beta's host serves
+  the `.mjs` as a script is F14-01.
+- **The reader's limits, measured (F14, 2026-12-01; the same two builds).**
+  The main chunk 4,280,623 → 4,282,770 bytes in the desktop's build and
+  4,280,335 → 4,282,482 in the web build (+2,147 each): the reader's own
+  worker, its three limits and their two sentences. The lazy chunk and the
+  worker file are the same bytes under the same names (521,094 and
+  2,076,112), 30 files in each build as before. With the reader's own source
+  against the built site in Chromium 147: forty refused files leave the
+  page's private bytes at 40 MB (36 before; 655 MB and forty workers before
+  the limits); a worker that cannot start is said in 1 to 34 ms and the next
+  read works with no reload; a read stopped 1.5 s into a page of a million
+  text items leaves 3 MB on the page's heap; the worst file found under the
+  100 MB limit peaks at 2,582 MB and is given back within ten seconds; 2,000
+  honest pages read in 1.2 s and 15,000 in 27.6 s, and 16,000 are stopped by
+  the 30 s clock (on a quiet PC; 10,000 took 12 to 24 s as its load varied;
+  OUTSTANDING F14-02 closed, F14-21 to F14-31).
 - **A cache lives as long as its isolate, and no longer than its secret.**
   The master keys, and the opened ticket key, are kept per isolate and checked
   against the environment's value (and, for the ticket key, the row read on
