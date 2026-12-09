@@ -78,6 +78,9 @@ export function ProjectCommercialFields({ projectId, money, currency = 'USD', ra
 
       {money.ready && money.allowed && (
         <DealMoney
+          // One card per project: on a switch, the old project's late answers
+          // (an Undo, a save) land in a card that has gone, never in this one.
+          key={projectId}
           projectId={projectId}
           currency={sales?.budget_currency || currency}
           stage={stage}
@@ -89,7 +92,7 @@ export function ProjectCommercialFields({ projectId, money, currency = 'USD', ra
 
       <div className="pipe-section">
         <span className="pipe-section-title">Links</span>
-        <LinksEditor kind="project" parentId={projectId} ready={money.ready} allowed={money.allowed} reason={moneyReason(money, LINKS_REASON)}
+        <LinksEditor key={projectId} kind="project" parentId={projectId} ready={money.ready} allowed={money.allowed} reason={moneyReason(money, LINKS_REASON)}
           refreshKey={own('project_links')} />
       </div>
 

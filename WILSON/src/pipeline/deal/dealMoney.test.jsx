@@ -148,3 +148,37 @@ describe('what the deal says in other cases (review round 1)', () => {
     expect(screen.queryByText('No client')).toBeNull()
   })
 })
+
+describe('a project switch while an answer about the old one is on its way (build 4\'s review)', () => {
+  it('Undo of a payment removed on A, pressed once B is shown: A gets it back, B\'s list and totals stay B\'s', async () => {
+    perms.current = ADMIN
+    const { ProjectCommercialFields } = await import('./ProjectCommercialFields')
+    const fake = createFakePipelineData({
+      dealAccess: ['p-acme', 'p-zen'],
+      projects: [{ ...PROJECT }, { ...PROJECT, id: 'p-zen', title: 'Zenith refresh' }],
+      deals: [
+        { id: 'd1', project_id: 'p-acme', bid_budget: 80000, actual_budget: null, award_chance: null },
+        { id: 'd2', project_id: 'p-zen', bid_budget: 50000, actual_budget: null, award_chance: null },
+      ],
+      payments: [
+        { id: 'pay1', project_id: 'p-acme', label: 'Deposit', amount: 20000, due: null, invoiced_on: null, paid_on: null, sort_order: 0 },
+        { id: 'pay2', project_id: 'p-zen', label: 'Retainer', amount: 5000, due: null, invoiced_on: null, paid_on: null, sort_order: 0 },
+      ],
+    })
+    const { ToastProvider: Toasts } = await import('../../ui')
+    const money = { ready: true, allowed: true, failed: false }
+    const card = (projectId) => <Toasts><PipelineDataProvider value={fake}><ProjectCommercialFields projectId={projectId} money={money} /></PipelineDataProvider></Toasts>
+    const view = render(card('p-acme'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove the payment Deposit' }, SLOW))
+    const undo = await screen.findByRole('button', { name: 'Undo' }, SLOW)
+    view.rerender(card('p-zen'))
+    await screen.findByRole('textbox', { name: 'Label of Retainer' }, SLOW)
+    fireEvent.click(undo)
+    await waitFor(() => expect(fake.world.payments.map(p => `${p.project_id}:${p.label}`).sort()).toEqual(['p-acme:Deposit', 'p-zen:Retainer']), SLOW)
+    // B's card still draws (its totals were never handed A's payment) and
+    // holds B's payment only.
+    expect(screen.getByRole('textbox', { name: 'Label of Retainer' })).toBeTruthy()
+    expect(screen.queryByRole('textbox', { name: 'Label of Deposit' })).toBeNull()
+    expect(screen.getAllByRole('listitem').length).toBe(1)
+  })
+})
