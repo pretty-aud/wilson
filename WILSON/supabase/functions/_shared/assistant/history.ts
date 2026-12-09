@@ -13,12 +13,15 @@
 import { KINDS, type Kind, type KindName } from './fields.ts'
 import type { Row } from './door.ts'
 import { DbRefused } from './door.ts'
-import { hears, mayChange, mayRemove, maySet } from './rules.ts'
+import { hears, hearsProjectNotes, mayChange, mayRemove, maySet } from './rules.ts'
 import {
   inScope, kindByTable, marksArrive, noteRead, recordChange, refuse, refuseDb, rulesCtx, verdictFor,
   type ExecCtx, type ToolResult,
 } from './state.ts'
-import { isUuid } from './who.ts'
+import { isUuid, salesHidden } from './who.ts'
+
+/** Kinds that are all sales: nothing of them is shown in a leads channel that is not open. */
+const SALES_TABLES = new Set(['clients', 'client_links', 'project_payments', 'project_deals'])
 
 type HistoryRow = {
   id: number; entity_type: string; entity_id: string; action: string
@@ -34,9 +37,11 @@ async function visibleDiff(ctx: ExecCtx, kind: Kind, row: HistoryRow): Promise<R
   const rc = rulesCtx(ctx, verdict)
   const out: Record<string, unknown> = {}
   const d = row.diff ?? {}
+  if (SALES_TABLES.has(kind.table) && salesHidden(ctx.who.place)) return {}
   const pick = (col: string, value: unknown) => {
     const fd = Object.values(kind.fields).find((f) => f.column === col && !f.side)
     if (!fd || !hears(fd.class, rc, false)) return
+    if (fd.sales && salesHidden(ctx.who.place)) return
     out[col] = typeof value === 'string' && value.length > 300 ? `${value.slice(0, 300)} ...` : value
   }
   if (row.action === 'create' && d.new && typeof d.new === 'object') {
@@ -87,6 +92,8 @@ export async function history(ctx: ExecCtx, input: Record<string, unknown>): Pro
     kind = KINDS[input.kind as KindName] ?? null
     if (!kind || !kind.history) return refuse(ctx, 'bad_value', { detail: 'That kind keeps no history.' })
     if (!isUuid(input.id)) return refuse(ctx, 'not_found', { kind: kind.name })
+    if (SALES_TABLES.has(kind.table) && salesHidden(ctx.who.place)) return refuse(ctx, 'not_here', { kind: kind.name })
+    if (!(await reachable(ctx, kind, input.id))) return refuse(ctx, 'not_found', { kind: kind.name, id: input.id })
     where = [['entity_type', 'eq', kind.table], ['entity_id', 'eq', input.id]]
   } else {
     if (!isUuid(input.project)) return refuse(ctx, 'not_found', { kind: 'projects' })
@@ -113,10 +120,31 @@ export async function history(ctx: ExecCtx, input: Record<string, unknown>): Pro
     const k = kind ?? kindByTable(r.entity_type)
     if (!k) continue
     if (r.project_id && !(await inScope(ctx, r.project_id))) continue
+    if (r.project_id && !(await verdictFor(ctx, r.project_id))) continue
+    if (!r.project_id && ctx.who.place.kind !== 'app' && ctx.who.place.kind !== 'dm') {
+      // A change with no project (a client, its links): only inside a channel's own clients.
+      const clientId = k.name === 'clients' ? r.entity_id : null
+      if (!(ctx.who.place.kind === 'channel' && clientId && ctx.who.place.clients.includes(clientId))) continue
+    }
+    if (SALES_TABLES.has(k.table) && salesHidden(ctx.who.place)) continue
     out.push({ kind: k.name, id: r.entity_id, action: r.action, at: r.created_at, by: (r as Row).actor_label ?? null, changed: await visibleDiff(ctx, k, r) })
   }
   noteRead(ctx, ['facts'], out.map((o) => String(o.id)))
   return { changes: out }
+}
+
+/** May the person reach this thing in this place? (The project's verdict, privacy and the channel's scope.) */
+async function reachable(ctx: ExecCtx, kind: Kind, id: string): Promise<boolean> {
+  if (kind.projectColumn === null && !kind.parent) {
+    // A company-level thing: in a channel only the linked clients.
+    return ctx.who.place.kind !== 'channel' || ctx.who.place.clients.includes(id)
+  }
+  const col = kind.name === 'projects' ? 'id' : kind.projectColumn
+  if (!col) return true
+  const rows = await ctx.db.select(kind.table, { columns: ['id', ...(col === 'id' ? [] : [col])], where: [['id', 'eq', id]], limit: 1 })
+  const project = rows[0] ? String(col === 'id' ? rows[0].id : rows[0][col]) : null
+  if (!project) return false
+  return !!(await verdictFor(ctx, project)) && (await inScope(ctx, project))
 }
 
 // ── undo ───────────────────────────────────────────────────────────────────
@@ -181,7 +209,7 @@ export async function undoTurn(ctx: ExecCtx, turnId: string): Promise<UndoResult
     // An update: each column goes back only while it still holds what the assistant wrote.
     const diff = r.diff ?? {}
     if (diff.deleted_at && typeof diff.deleted_at === 'object' && (diff.deleted_at as Row).new && !(diff.deleted_at as Row).old) {
-      const outcome = await restoreTrashed(ctx, kind, r.entity_id)
+      const outcome = await restoreTrashed(ctx, kind, r.entity_id, r.project_id)
       if (outcome === 'done') undone.push({ ...base, action: 'restored' })
       else if (outcome === 'already') alreadyCount++
       else kept.push({ ...base, reason: outcome })
@@ -221,8 +249,12 @@ async function undoCreate(ctx: ExecCtx, kind: Kind, r: HistoryRow, rc: ReturnTyp
   const own = kind.parent?.kind === 'tasks' ? await ownTaskLink(ctx, r) : false
   const may = mayRemove(kind, rc, own)
   if (!may.ok) return may.code === 'not_allowed' ? 'ask_manager' : may.code
-  const exists = await ctx.db.select(kind.table, { columns: ['id'], where: [['id', 'eq', r.entity_id]], limit: 1 })
+  const made = (r.diff?.new ?? {}) as Row
+  const cols = Object.values(kind.fields).filter((f) => !f.side && made[f.column] !== undefined).map((f) => f.column)
+  const exists = await ctx.db.select(kind.table, { columns: ['id', ...cols], where: [['id', 'eq', r.entity_id]], limit: 1 })
   if (!exists[0]) return 'already'
+  // Changed by anyone since it was made: kept, and named, never removed with their work in it.
+  if (cols.some((c) => !same(exists[0][c], made[c]))) return 'changed_since'
   try {
     if (kind.remove === 'trash') await ctx.db.rpc('soft_delete_row', { p_table: kind.table, p_id: r.entity_id })
     else if (kind.remove === 'client_trash') await ctx.db.rpc('client_trash', { p_client: r.entity_id })
@@ -248,6 +280,12 @@ async function ownTaskLink(ctx: ExecCtx, r: HistoryRow): Promise<boolean> {
 /** An undone removal of a payment or a link: the row comes back under its old id. */
 async function undoRemoval(ctx: ExecCtx, kind: Kind, r: HistoryRow): Promise<'done' | 'already' | string> {
   if (kind.remove !== 'delete') return 'not_supported'
+  if (kind.name === 'payments' && !ctx.switches.allow_money) return 'switched_off'
+  const verdict = r.project_id ? await verdictFor(ctx, r.project_id) : null
+  if (r.project_id && !verdict) return 'not_found'
+  const own = kind.parent?.kind === 'tasks' ? await ownTaskLink(ctx, r) : false
+  const may = mayRemove(kind, rulesCtx(ctx, verdict), own)
+  if (!may.ok) return may.code === 'not_allowed' ? 'ask_manager' : may.code
   const old = (r.diff?.old ?? {}) as Row
   const exists = await ctx.db.select(kind.table, { columns: ['id'], where: [['id', 'eq', r.entity_id]], limit: 1 })
   if (exists[0]) return 'already'
@@ -264,7 +302,11 @@ async function undoRemoval(ctx: ExecCtx, kind: Kind, r: HistoryRow): Promise<'do
   return 'done'
 }
 
-async function restoreTrashed(ctx: ExecCtx, kind: Kind, id: string): Promise<'done' | 'already' | string> {
+async function restoreTrashed(ctx: ExecCtx, kind: Kind, id: string, project: string | null): Promise<'done' | 'already' | string> {
+  const verdict = project ? await verdictFor(ctx, project) : null
+  if (project && !verdict) return 'not_found'
+  const may = mayRemove(kind, rulesCtx(ctx, verdict), false)
+  if (!may.ok) return may.code === 'not_allowed' ? 'ask_manager' : may.code
   const visible = await ctx.db.select(kind.table, { columns: ['id'], where: [['id', 'eq', id]], limit: 1 })
   if (visible[0]) return 'already'
   try {
@@ -287,6 +329,11 @@ const NOTE_PAGES: Record<string, { page: 'project' | 'client' | 'company'; paren
 /** A notes page goes back through the same save-if-unchanged function, only while it still holds what the assistant wrote. */
 async function undoNote(ctx: ExecCtx, r: HistoryRow): Promise<'done' | 'already' | string> {
   const spec = NOTE_PAGES[r.entity_type]
+  if (!ctx.switches.allow_notes) return 'switched_off'
+  if (spec.page === 'project') {
+    const verdict = r.project_id ? await verdictFor(ctx, r.project_id) : null
+    if (!hearsProjectNotes(rulesCtx(ctx, verdict))) return 'not_allowed'
+  }
   const d = (r.diff?.body ?? null) as Row | null
   if (!d || typeof d !== 'object' || !('new' in d)) return 'not_supported'
   const cols = ['id', 'body', 'revision', ...(spec.page === 'company' ? [] : ['kind']), spec.parent]
@@ -348,6 +395,7 @@ async function undoDeal(ctx: ExecCtx, r: HistoryRow, undone: Row[], kept: Row[])
 
 /** The `undo` tool: one turn, by its id or "the last one" of this conversation. */
 export async function undoTool(ctx: ExecCtx, input: Record<string, unknown>): Promise<ToolResult> {
+  if (ctx.who.hasFiles) return refuse(ctx, 'needs_yes', { detail: 'Undo goes ahead on a message with no files attached.' })
   const turn = isUuid(input.turn) ? input.turn : ctx.state.historyTurns[ctx.state.historyTurns.length - 1]
   if (!turn) return refuse(ctx, 'not_found', { detail: 'There is no earlier reply of mine to take back in this conversation.' })
   const r = await undoTurn(ctx, turn)

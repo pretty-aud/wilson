@@ -486,3 +486,57 @@ describe('the AI memory page is kept newest first', () => {
     expect(page.body.indexOf(POISON.shared)).toBeLessThan(page.body.indexOf('Kick-off moved'))
   })
 })
+
+// ── Review round 1's findings, each pinned ─────────────────────────────────
+
+describe('review round 1', () => {
+  it('a channel\'s list of task links and clients stays inside the channel (A1)', async () => {
+    world.tables.task_links.push({ id: 'f2000000-0000-4000-8000-000000000009', task_id: IDS.tZenith, label: 'ZENITH-LINK', url: 'https://example.com/zenith' })
+    const t = turn(world, P.kim, PLACES.channel)
+    const links = JSON.stringify(await t.call('list_items', { kind: 'task_links' }))
+    expect(links).not.toContain('ZENITH-LINK')
+    expect(await t.call('list_items', { kind: 'task_links', task: IDS.tZenith })).toMatchObject({ refused: 'out_of_scope' })
+    const clients = await t.call('list_items', { kind: 'clients' })
+    expect(clients.items ?? []).toEqual([])
+  })
+  it('history in a leads channel that is not open names no client; out of scope is not found (M3)', async () => {
+    await turn(world, P.kim).call('update_item', { kind: 'projects', id: IDS.billboard, fields: { client_name: 'Acme Two' } })
+    const closed = JSON.stringify(await turn(world, P.kim, PLACES.leadsClosed).call('history', { project: IDS.billboard }))
+    expect(closed).not.toContain('Acme')
+    expect(await turn(world, P.kim, PLACES.channel).call('history', { kind: 'tasks', id: IDS.tZenith })).toMatchObject({ refused: 'not_found' })
+  })
+  it('undo keeps a created thing someone changed since (M4)', async () => {
+    const t = turn(world, P.kim)
+    const made = await t.call('create_item', { kind: 'tasks', project: IDS.billboard, fields: { title: 'Grade' } })
+    world.tables.tasks.find((x) => x.id === made.created.id).title = 'Grade, written up by Sam'
+    const r = await undoTurn(turn(world, P.kim).ctx, t.who.turn)
+    expect(r.kept).toEqual([expect.objectContaining({ id: made.created.id, reason: 'changed_since' })])
+    expect(world.tables.tasks.find((x) => x.id === made.created.id).deleted_at).toBeNull()
+  })
+  it('a turn that carries files cannot undo, and its reminders count (M2)', async () => {
+    const t = turn(world, P.kim, PLACES.app, { who: { hasFiles: true } })
+    expect(await t.call('undo', {})).toMatchObject({ refused: 'needs_yes' })
+    for (let i = 0; i < 10; i++) await t.call('reminders', { action: 'set', text: `r${i}`, when: '2026-12-10T09:00:00Z' })
+    expect(await t.call('reminders', { action: 'set', text: 'eleventh', when: '2026-12-10T09:00:00Z' })).toMatchObject({ refused: 'plan_first' })
+  })
+  it('reminders live only in the app and a direct message (L2)', async () => {
+    expect(await turn(world, P.kim, PLACES.channel).call('reminders', { action: 'list' })).toMatchObject({ refused: 'not_here' })
+    expect(await turn(world, P.kim, PLACES.dm).call('reminders', { action: 'list' })).toMatchObject({ reminders: [] })
+  })
+  it('the Pipeline figures in an open leads channel leave out private projects (L1)', async () => {
+    world.tables.project_deals.push({ id: 'f6000000-0000-4000-8000-000000000001', project_id: IDS.secret, bid_budget: 4444, actual_budget: null, award_chance: null })
+    world.tables.projects.find((p) => p.id === IDS.secret).sales_stage = 'bidding'
+    const r = JSON.stringify(await turn(world, P.kim, PLACES.leadsOpen, { pipeline: (i) => ({ headline: { deals: i.deals.map((d) => d.projects.title) } }) }).call('sales_overview', {}))
+    expect(r).not.toContain('Secret pitch')
+  })
+  it('a delete question names a payment by its kind where money may not be shown (L3)', async () => {
+    const t = turn(world, P.pat, PLACES.channel)
+    await t.call('delete_item', { kind: 'payments', id: IDS.payment })
+    expect(JSON.stringify(t.ctx.state)).not.toContain('Deposit')
+  })
+  it('the record holds tool names only: a made-up name is "unknown" (database review F2)', async () => {
+    const t = turn(world, P.kim)
+    await t.call('Acme owes 81234.56', {})
+    expect(t.ctx.state.tools).toEqual(['unknown'])
+  })
+})

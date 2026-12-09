@@ -5,7 +5,7 @@
 
 import type { Row } from './door.ts'
 import { inScope, noteRead, refuse, refuseDb, verdictFor, type ExecCtx, type ToolResult } from './state.ts'
-import { isUuid, privateEnough } from './who.ts'
+import { isUuid, privateEnough, privateProjectsHere } from './who.ts'
 
 /** list_items, kind people: names, titles and seats. Never an email, a phone or a rate. */
 export async function listPeople(ctx: ExecCtx, input: Record<string, unknown>): Promise<ToolResult> {
@@ -72,7 +72,9 @@ export async function salesOverview(ctx: ExecCtx): Promise<ToolResult> {
     const deals = await ctx.db.select('project_deals', { columns: ['id', 'project_id', 'bid_budget', 'actual_budget', 'award_chance'], limit: 2000 })
     if (!deals.length) return { figures: null, note: 'You see the deals of the projects you manage, and there are none yet.' }
     const ids = deals.map((d) => d.project_id)
-    const projects = await ctx.db.select('projects', { columns: ['id', 'title', 'sales_stage', 'client_id', 'client_name', 'budget_currency', 'start_date', 'end_date', 'status', 'project_type', 'created_at'], where: [['id', 'in', ids]], limit: 2000 })
+    const read = await ctx.db.select('projects', { columns: ['id', 'title', 'sales_stage', 'client_id', 'client_name', 'budget_currency', 'start_date', 'end_date', 'status', 'project_type', 'created_at', 'is_private', 'personal_owner_id'], where: [['id', 'in', ids]], limit: 2000 })
+    // Private projects and personal spaces exist only in the app and a direct message.
+    const projects = privateProjectsHere(ctx.who.place) ? read : read.filter((p) => p.is_private !== true && !p.personal_owner_id)
     const byId = new Map(projects.map((p) => [String(p.id), p]))
     const joined: Row[] = deals.filter((d) => byId.has(String(d.project_id))).map((d): Row => ({ ...d, projects: byId.get(String(d.project_id)) }))
     const payments = await ctx.db.select('project_payments', { columns: ['id', 'project_id', 'label', 'amount', 'due', 'invoiced_on', 'paid_on'], where: [['project_id', 'in', ids]], limit: 5000 })

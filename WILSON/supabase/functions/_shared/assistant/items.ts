@@ -65,7 +65,14 @@ function likeExact(text: string): string {
   return text.replace(/[\\%_]/g, (c) => `\\${c}`)
 }
 
-function labelOf(kind: Kind, row: Row | null | undefined): string {
+function labelOf(kind: Kind, row: Row | null | undefined, ctx?: ExecCtx, verdict?: Verdict | null): string {
+  const fd = kind.fields[kind.nameColumn]
+  if (ctx && fd) {
+    // A payment's label is money; a client's name is a sales fact: in a place that may not show
+    // them, the label is the kind's own word ("payment", "client").
+    if ((fd.sales && salesHidden(ctx.who.place)) || (SALES_KINDS.has(kind.name) && salesHidden(ctx.who.place))) return kind.label
+    if (!hears(fd.class, rulesCtx(ctx, verdict ?? null), true)) return kind.label
+  }
   const v = row?.[kind.nameColumn]
   return typeof v === 'string' && v ? v.slice(0, 80) : kind.label
 }
@@ -211,10 +218,25 @@ export async function listItems(ctx: ExecCtx, input: Record<string, unknown>): P
     if (limitTo) {
       if (kind.name === 'projects') where.push(['id', 'in', limitTo])
       else if (kind.projectColumn) where.push([kind.projectColumn, 'in', limitTo])
+      else if (kind.parent?.kind === 'tasks') {
+        const tasks = limitTo.length ? await ctx.db.select('tasks', { columns: ['id'], where: [['project_id', 'in', limitTo]], limit: 5000 }) : []
+        where.push([kind.parent.column, 'in', tasks.map((t) => t.id)])
+      }
     }
   }
-  if (kind.parent?.kind === 'clients' && isUuid(input.client)) where.push([kind.parent.column, 'eq', input.client])
-  if (kind.parent?.kind === 'tasks' && isUuid(input.task)) where.push([kind.parent.column, 'eq', input.task])
+  // A channel linked to clients sees only those clients and their links.
+  if (ctx.who.place.kind === 'channel') {
+    if (kind.name === 'clients') where.push(['id', 'in', ctx.who.place.clients])
+    if (kind.name === 'client_links') where.push(['client_id', 'in', ctx.who.place.clients])
+  }
+  // A parent named in the request must be one the person may reach here.
+  for (const [param, parentKind] of [['client', 'clients'], ['task', 'tasks']] as const) {
+    if (kind.parent?.kind === parentKind && input[param] !== undefined && input[param] !== null) {
+      const located = await locate(ctx, KINDS[parentKind], input[param])
+      if (isRefusal(located)) return located
+      where.push([kind.parent.column, 'eq', input[param]])
+    }
+  }
   if (input.mine === true) {
     if (!kind.ownColumn || !(await available(ctx.db, kind.table, kind.ownColumn))) return { items: [], note: `Nothing of this kind can be assigned to a person yet.` }
     where.push([kind.ownColumn, 'eq', ctx.who.userId])
@@ -422,17 +444,17 @@ export async function createItem(ctx: ExecCtx, input: Record<string, unknown>): 
   }
   ctx.state.changeCount++
   const madeProject = kind.name === 'projects' ? String(made.id) : project
-  recordChange(ctx, { kind: kind.name, id: String(made.id), project: madeProject, action: 'created', fields: Object.keys(row), label: labelOf(kind, made), undoable: kind.history })
+  recordChange(ctx, { kind: kind.name, id: String(made.id), project: madeProject, action: 'created', fields: Object.keys(row), label: labelOf(kind, made, ctx, verdict), undoable: kind.history })
   if (Object.keys(deal).length && madeProject) {
     // A new project's deal: the creator holds its manager seat (0020), so the database lets them.
     try {
       await ctx.db.upsert('project_deals', { project_id: madeProject, ...deal }, 'project_id', ['id'])
-      recordChange(ctx, { kind: 'projects', id: madeProject, project: madeProject, action: 'updated', fields: Object.keys(deal), label: labelOf(kind, made), undoable: true })
+      recordChange(ctx, { kind: 'projects', id: madeProject, project: madeProject, action: 'updated', fields: Object.keys(deal), label: labelOf(kind, made, ctx, verdict), undoable: true })
     } catch (err) {
       return { created: { kind: kind.name, id: made.id }, ...refuseDb(ctx, err, { kind: 'projects', id: madeProject }) }
     }
   }
-  return { created: { kind: kind.name, id: made.id, name: made[kind.nameColumn] ?? null } }
+  return { created: { kind: kind.name, id: made.id, name: labelOf(kind, made, ctx, verdict) } }
 }
 
 /**
@@ -505,26 +527,27 @@ export async function updateItem(ctx: ExecCtx, input: Record<string, unknown>): 
     }
     if (!after) return refuse(ctx, 'db_refused', { kind: kind.name, id: String(row.id) })
     changed.push(...Object.keys(patch))
+    ctx.state.changeCount++
   }
   if (Object.keys(deal).length && project) {
     try {
       await ctx.db.upsert('project_deals', { project_id: project, ...deal }, 'project_id', ['id'])
     } catch (err) {
-      if (changed.length) recordUpdate(ctx, kind, row, project, changed)
+      if (changed.length) recordUpdate(ctx, kind, row, project, changed, verdict)
       return refuseDb(ctx, err, { kind: kind.name, id: String(row.id) })
     }
+    if (!changed.length) ctx.state.changeCount++
     changed.push(...Object.keys(deal))
   }
-  ctx.state.changeCount++
-  recordUpdate(ctx, kind, row, project, changed)
+  recordUpdate(ctx, kind, row, project, changed, verdict)
   if (kind.name === 'tasks' && typeof patch.status === 'string' && ['approved', 'final'].includes(patch.status)) {
     await warnUnfinishedPredecessor(ctx, String(row.id))
   }
   return { updated: { kind: kind.name, id: row.id, fields: changed } }
 }
 
-function recordUpdate(ctx: ExecCtx, kind: Kind, row: Row, project: string | null, fields: string[]): void {
-  recordChange(ctx, { kind: kind.name, id: String(row.id), project, action: 'updated', fields, label: labelOf(kind, row), undoable: kind.history })
+function recordUpdate(ctx: ExecCtx, kind: Kind, row: Row, project: string | null, fields: string[], verdict: Verdict | null = null): void {
+  recordChange(ctx, { kind: kind.name, id: String(row.id), project, action: 'updated', fields, label: labelOf(kind, row, ctx, verdict), undoable: kind.history })
 }
 
 /** The app's own warning (dependencyStatus.statusWarning): approved while an earlier task is unfinished. */
@@ -551,7 +574,7 @@ export async function deleteItem(ctx: ExecCtx, input: Record<string, unknown>): 
   const own = kind.parent?.kind === 'tasks' ? await isOwn(ctx, kind, row) : false
   const decision = mayRemove(kind, rulesCtx(ctx, verdict), own)
   if (!decision.ok) return refuse(ctx, decision.code, { kind: kind.name, id: String(row.id), who: decision.who })
-  const label = labelOf(kind, row)
+  const label = labelOf(kind, row, ctx, verdict)
   // Ask first. Only a request made in the turn just before this one (loaded when this turn
   // started and removed when it ends) lets it go ahead, and never in a turn that carries files.
   const now = ctx.now().getTime()

@@ -254,7 +254,7 @@ function record(world, who, table, action, row, diff) {
   world.tables.edit_history.push({
     id: world.tables.edit_history.length + 1, workspace_id: who.workspaceId, entity_type: table, entity_id: row.id,
     action, diff: clone(diff), project_id: projectOfRow(world, table, row), created_at: new Date().toISOString(),
-    actor_user_id: who.userId, via: m.via, turn_id: m.turn, is_money: MONEY_TABLES.has(table),
+    actor_user_id: who.userId, actor_label: 'Test', via: m.via, turn_id: m.turn, is_money: MONEY_TABLES.has(table),
   })
 }
 
@@ -313,6 +313,7 @@ export function personDb(world, who, opts = {}) {
       const rows = rowsOf(world, table)
       const full = { id: row.id ?? newId(), deleted_at: null, ...row }
       if (OWNER_TABLES.has(table)) full.user_id = who.userId
+      if (table === 'reminders') Object.assign(full, { project_id: null, client_id: null, done_at: null, ...row })
       if (table === 'projects') {
         // projects_insert: company admins and managers; the creator is seated as manager (0020).
         const role = member(world, who.userId, who.workspaceId)?.app_role
