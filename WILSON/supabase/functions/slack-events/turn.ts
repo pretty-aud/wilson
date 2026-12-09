@@ -438,7 +438,8 @@ export async function runSlackTurn(deps: WorkDeps, conn: SlackConn, token: strin
       surface: 'slack',
       place,
       conversation: `slack:${conn.teamId}:${ev.channel}:${ev.threadTs}`,
-      turn: '',
+      // Made here, so the assistant's record, the history marks and the answer all carry the same id.
+      turn: crypto.randomUUID(),
       claims,
       timeZone: typeof person?.tz === 'string' ? person.tz : undefined,
       hasFiles: false,
@@ -482,7 +483,7 @@ export async function runSlackTurn(deps: WorkDeps, conn: SlackConn, token: strin
       // Answered again, privately: counted, under the same claims, and when the first run already changed
       // something, told so and with every write refused, so a change is never made twice.
       if (await burstSpent(ident.userId)) { await note(LINES.burst); await tellDone(); return }
-      const dmWho: Who = { ...who, place: { kind: 'dm' }, conversation: `slack:${conn.teamId}:${ev.user}:${ev.ts}` }
+      const dmWho: Who = { ...who, turn: crypto.randomUUID(), place: { kind: 'dm' }, conversation: `slack:${conn.teamId}:${ev.user}:${ev.ts}` }
       const db = assistant.db(dmWho)
       const message = changed
         ? `${ev.text}\n\n(Already done for this question, in the channel: ${changeLabels(done).join('; ')}. Do not do it again; answer the rest.)`
