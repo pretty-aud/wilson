@@ -289,8 +289,9 @@ describe('sync, people, link', () => {
     expect(state.identities).toEqual([])
   })
   it('set_leads: only a channel WILSON is in', async () => {
-    const { call, state } = await setUp({ world: { ...connected(), channelRows: [{ slack_channel_id: LEADS, name: 'leads' }] } })
+    const { call, state } = await setUp({ world: { ...connected(), channelRows: [{ slack_channel_id: LEADS, name: 'leads', is_private: true }, { slack_channel_id: 'C0OPEN', name: 'general', is_private: false }] } })
     expect((await call({ action: 'set_leads', channelId: 'C0NOTHERE' })).json.error).toBe('unknown_channel')
+    expect((await call({ action: 'set_leads', channelId: 'C0OPEN' })).json.error).toBe('leads_not_private')
     const a = await call({ action: 'set_leads', channelId: LEADS })
     expect(a.json.leads).toEqual({ channelId: LEADS, name: 'leads', open: null, notAdmins: null, checkedAt: null })
     expect(state.conn[0].leads_channel_id).toBe(LEADS)

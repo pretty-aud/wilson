@@ -57,6 +57,7 @@ const SAY = {
   notFullMember: 'That Slack person is a guest, a bot, deactivated or from another Slack workspace, so WILSON will not act for them.',
   alreadyLinked: 'That Slack person or that WILSON account is already linked. Unlink first.',
   unknownChannel: 'WILSON is not in that channel. Invite WILSON to it in Slack, then press Sync.',
+  leadsNotPrivate: 'The leads channel must be a private channel: anyone could join a public one later and read back what was said. Make it private in Slack, then press Sync.',
   readFailed: 'WILSON could not read its Slack settings just now. Nothing was changed.',
   anotherWorkspace: 'The saved token now belongs to another Slack workspace. Save it again to connect that one.',
   writeFailed: 'WILSON could not save that just now. Nothing was half saved; try again.',
@@ -521,10 +522,11 @@ async function setLeads(ctx: Ctx, body: Body): Promise<Response> {
   if (!got.conn?.team_id) return notConnected()
   let name: string | null = null
   if (channelId !== null) {
-    const { data, error } = await ctx.admin.from('slack_channels').select('name')
+    const { data, error } = await ctx.admin.from('slack_channels').select('name, is_private')
       .eq('workspace_id', ctx.workspaceId).eq('slack_channel_id', channelId).maybeSingle()
     if (error) return readFailed()
     if (!data) return reply({ error: 'unknown_channel', detail: SAY.unknownChannel }, 404)
+    if ((data as { is_private?: unknown }).is_private !== true) return reply({ error: 'leads_not_private', detail: SAY.leadsNotPrivate }, 409)
     name = (data as { name: string }).name
   }
   const { error } = await ctx.admin.from('workspace_slack').update({
