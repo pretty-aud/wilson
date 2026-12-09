@@ -5621,8 +5621,11 @@ scope restrictions, prompt editor), and Agent Skills.
 **Dashboard** has three tabs: My Tasks (cross-project assignments, cloud-only,
 RABBIT data only in v1 — writes route through the RABBIT provider when the task
 belongs to the open project so they get undo and LWW, else straight to the
-adapter), Notes, and Profile (the same `ProfileSection` Settings uses). A live
-workspace presence strip sits in the header.
+adapter), Notes, and Profile (the same `ProfileSection` Settings uses). A fourth,
+Pipeline (clients and deals, cloud only, `src/pipeline/`), follows My Tasks only
+for the people the database lets open it (`can_open_pipeline()`: admins, company
+managers, and anyone who manages a project); it appears once that answer is in.
+A live workspace presence strip sits in the header.
 
 **Notes** are the one Yjs surface. Owner-only with **no admin bypass**, not
 edit-history captured, never on any realtime topic, hard delete with a confirm

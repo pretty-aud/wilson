@@ -33,7 +33,7 @@ export function ProjectPanel({ projectId, onClose }) {
       onClose={onClose}
       title={title}
       label={`Project ${sales?.title || ''}`.trim()}
-      width="xl"
+      width="xxl"
       actions={<Button size="sm" variant="ghost" Icon={ExternalLink} onClick={openInRabbit}>Open in R.A.B.B.I.T.</Button>}
     >
       {status === 'failed' ? (

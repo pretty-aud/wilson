@@ -4,8 +4,12 @@
 //
 //   openPipeline({ view, clientId, projectId })
 //     view       'clients' (or a view another part adds); the pane's own when absent
-//     clientId   open this client's side panel
-//     projectId  open this project's side panel
+//     clientId   open this client's side panel (`client` is read too)
+//     projectId  open this project's side panel (`project` is read too)
+//
+// The event may also be dispatched directly (a link in the chat box): the
+// shell (App.jsx) hands its detail to notePipelineRequest, so the request
+// waits all the same.
 //
 // The shell goes to the Dashboard (App.jsx); the Dashboard may not be on
 // screen yet, so the request also waits here until the Pipeline takes it
@@ -16,13 +20,20 @@ export const OPEN_PIPELINE = 'wilson:open-pipeline'
 
 let pending = null
 
+const idOf = (...values) => values.find(v => typeof v === 'string' && v) || null
+
 function clean(detail) {
   const d = detail && typeof detail === 'object' ? detail : {}
   return {
     view: typeof d.view === 'string' ? d.view : null,
-    clientId: typeof d.clientId === 'string' && d.clientId ? d.clientId : null,
-    projectId: typeof d.projectId === 'string' && d.projectId ? d.projectId : null,
+    clientId: idOf(d.clientId, d.client),
+    projectId: idOf(d.projectId, d.project),
   }
+}
+
+/** A request the event carried, kept until the Pipeline takes it (the shell calls this for every one). */
+export function notePipelineRequest(detail) {
+  pending = clean(detail)
 }
 
 /** Ask for the Pipeline tab (and a panel in it). */
