@@ -8,6 +8,7 @@ import AgentSkillsSection from './settings/AgentSkillsSection'
 import ProfileSection from './settings/ProfileSection'
 import PasswordSection from './settings/PasswordSection'
 import SessionSection from './settings/SessionSection'
+import SlackIdentitySection from './settings/SlackIdentitySection'
 import { defaultAgentSkillsState } from './settings/agentSkillRegistry'
 import { useRabbit } from '../tools/rabbit_v0.1.0/state/RabbitProvider'
 import { useRabbitLive } from '../tools/rabbit_v0.1.0/state/rabbitLive'
@@ -422,6 +423,8 @@ export default function SettingsPage({
               {/* Session 9: TOTP management (locked #9 — required for
                   admins, offered to everyone). */}
               <MfaSecuritySection />
+              {/* A Slack account an email match proposed: confirmed once by the person (draws nothing otherwise). */}
+              <SlackIdentitySection />
               {/* Session 31: Sign out. Belongs on the identity tab, next to the
                   password and 2FA. Ships with the pet teardown in App.jsx —
                   see the header of SessionSection for why they are one change. */}

@@ -1,0 +1,70 @@
+// =============================================================================
+// SlackIdentitySection — a person's own Slack account, on the Profile tab.
+//
+// When Slack is connected, an email match only PROPOSES that a Slack account
+// is this person's. WILSON acts for someone in Slack only after that person
+// says yes here, once, signed in (or after an admin links them by hand). "No"
+// removes the proposal.
+//
+// For every signed-in person, not only admins. It draws nothing at all while
+// there is no proposal (no Slack, nothing matched, or a server without Slack
+// yet), so a person who never meets Slack never sees it.
+// =============================================================================
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { usePermissions } from '../../permissions/usePermissions'
+import { slackIdentityMine, slackIdentityAnswer } from '../../cloud/slackSettingsApi'
+import './settings.css'
+import { Section, Row, Note } from './SettingsChrome'
+import { Button } from '../../ui'
+
+export default function SlackIdentitySection() {
+  const perms = usePermissions()
+  const userId = perms.ready ? perms.userId : null
+  const [rows, setRows] = useState([])
+  const [words, setWords] = useState(null)
+  const [busy, setBusy] = useState(null)
+  const [said, setSaid] = useState(null)
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+
+  const load = useCallback(async () => {
+    const r = await slackIdentityMine()
+    if (!mounted.current) return
+    if (r.ok) setRows(r.rows.filter((x) => x.state === 'waiting'))
+  }, [])
+
+  useEffect(() => { if (userId) load() }, [userId, load])
+
+  async function answer(row, yes) {
+    setBusy(row.slack_user_id)
+    setWords(null)
+    const r = await slackIdentityAnswer(row.slack_user_id, yes)
+    if (!mounted.current) return
+    setBusy(null)
+    if (!r.ok) { setWords(r.words); return }
+    setSaid(r.answer === 'linked'
+      ? 'Linked. WILSON now acts for you in Slack, with your own rights.'
+      : 'Removed. WILSON will not act for that Slack account.')
+    load()
+  }
+
+  if (!userId || (!rows.length && !said && !words)) return null
+
+  return (
+    <Section title="Slack">
+      {rows.map((row) => (
+        <Row
+          key={row.slack_user_id}
+          label={row.team_name || 'Slack'}
+          description={`Your Slack account in ${row.team_name || 'your company’s Slack'} was matched to you by your email. Is it yours? WILSON will then act for you in Slack, with your own rights.`}
+        >
+          <Button onClick={() => answer(row, true)} disabled={!!busy} loading={busy === row.slack_user_id}>Yes, it is mine</Button>
+          <Button onClick={() => answer(row, false)} disabled={!!busy}>No</Button>
+        </Row>
+      ))}
+      {words && <Note>{words}</Note>}
+      {said && <Note>{said}</Note>}
+    </Section>
+  )
+}

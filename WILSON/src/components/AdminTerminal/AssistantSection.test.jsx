@@ -89,6 +89,8 @@ describe('who sees the section', () => {
   it('an admin finds it in the company group, and it reads only once opened', async () => {
     render(<AdminTerminalPage />)
     const item = await screen.findByRole('button', { name: 'Assistant' })
+    // The sections' chunk has loaded and the (hidden) Assistant section is drawn: still nothing read.
+    await screen.findByText('Switches')
     await new Promise((r) => setTimeout(r, 20))
     expect(api.load).not.toHaveBeenCalled()
     expect(slack.calls).toBe(0)

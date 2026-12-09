@@ -24,9 +24,6 @@ import { supabase } from './auth/supabaseClient'
 const FN = 'slack-settings'
 const CEILING_MS = 30000
 
-/** The four connection states the card says in words. */
-export const SLACK_STATES = Object.freeze(['not_connected', 'connected', 'refusing', 'unreachable'])
-
 /** Slack's own reasons (lastError.code), in words. */
 export const SLACK_REASONS = Object.freeze({
   not_live: 'This server is not allowed to talk to Slack yet.',

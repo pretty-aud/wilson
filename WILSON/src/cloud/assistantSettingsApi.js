@@ -17,7 +17,7 @@
 import { supabase } from './auth/supabaseClient'
 
 /** The columns this screen reads. `workspace_id` is filtered on, never sent. */
-export const SETTINGS_COLUMNS = [
+const SETTINGS_COLUMNS = [
   'assistant_on', 'assistant_on_by', 'assistant_on_at',
   'allow_money', 'allow_notes', 'allow_client_records', 'allow_files', 'allow_slack_text',
   'brief_daily', 'brief_weekly', 'brief_hour', 'brief_weekday', 'brief_timezone',
