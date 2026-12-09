@@ -357,8 +357,9 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
     if (!p || !mothProjectVisible(p)) return false
     if (p.personal_owner_id) return p.personal_owner_id === userId
     const seat = store.projectMembers.find(m => m.project_id === p.id && m.user_id === userId)
-    const staffed = store.projectMembers.some(m => m.project_id === p.id)
-    return appRole === 'admin' || appRole === 'manager' || !staffed || ['manager', 'member'].includes(seat?.project_role)
+    // 0151 (build 6): can_write_project lost its no-team line, so a project with
+    // no team is the admins' and company managers' alone.
+    return appRole === 'admin' || appRole === 'manager' || ['manager', 'member'].includes(seat?.project_role)
   }
   const mothViewVisible = (v) => v.workspace_id === workspaceId
     && (v.scope_kind === 'project' ? mothProjectVisible(projectOf(v.project_id)) : v.owner_id === userId)
@@ -924,7 +925,7 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
           is_staffed: staffed(p.id),
           can_write: p.personal_owner_id
             ? mine(p)
-            : appRole === 'admin' || appRole === 'manager' || !staffed(p.id) || ['manager', 'member'].includes(seatOf(p.id)?.project_role),
+            : appRole === 'admin' || appRole === 'manager' || ['manager', 'member'].includes(seatOf(p.id)?.project_role), // 0151: no no-team opening
           updated_at: p.updated_at,
         })))
     },
@@ -2048,6 +2049,19 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
     async listProjectMembersByProjects(projectIds) {
       const ids = new Set(projectIds || [])
       return clone(store.projectMembers.filter(m => ids.has(m.project_id)))
+    },
+    // 0150 (build 6): projects_without_team(), as the cloud answers it: a live
+    // admin gets the company's live projects that are not personal spaces and
+    // hold no seat; anyone else is refused (42501).
+    async listProjectsWithoutTeam() {
+      if (appRole !== 'admin') {
+        throw Object.assign(new Error('[supabase] Only an admin of this company can list its projects with no team.'), { code: '42501' })
+      }
+      const seated = new Set(store.projectMembers.map(m => m.project_id))
+      return clone(live(store.projects)
+        .filter(p => !p.personal_owner_id && !seated.has(p.id))
+        .map(p => ({ id: p.id, title: p.title, status: p.status ?? null, is_private: !!p.is_private, created_at: p.created_at ?? null }))
+        .sort((a, b) => String(a.title).localeCompare(String(b.title)) || a.id.localeCompare(b.id)))
     },
 
     // ── Notes ────────────────────────────────────────────────────────────────
