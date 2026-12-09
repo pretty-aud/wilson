@@ -157,7 +157,9 @@ describe('Slack, connected and not live', () => {
   it('a person sees and answers only their own proposal', async () => {
     seat('user')
     expect((await slackApi.slackIdentityMine()).rows).toEqual([expect.objectContaining({ slack_user_id: 'U0ACMESAM', team_name: 'Acme Studio', state: 'waiting' })])
+    // Another person's link: neither a yes nor a no reaches it.
     expect(await slackApi.slackIdentityAnswer('U0ACMELEE', true)).toMatchObject({ ok: false })
+    expect(await slackApi.slackIdentityAnswer('U0ACMELEE', false)).toMatchObject({ ok: false })
     expect(await slackApi.slackIdentityAnswer('U0ACMESAM', true)).toEqual({ ok: true, answer: 'linked' })
     expect((await slackApi.slackIdentityMine()).rows[0].state).toBe('linked')
     expect(await slackApi.slackIdentityAnswer('U0ACMESAM', false)).toEqual({ ok: true, answer: 'declined' })
