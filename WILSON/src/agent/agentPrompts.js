@@ -8,7 +8,6 @@
 // so existing imports keep working until everything migrates.
 //
 //   → src/tools/otter_v0.3.1/agent/otterAgentPrompt.js  (Otter)
-//   → src/tools/rabbit_v0.1.0/agent/rabbitAgentPrompt.js (RABBIT, Commit 11)
 
 export {
   OTTER_AGENT_SYSTEM_PROMPT as AGENT_SYSTEM_PROMPT,

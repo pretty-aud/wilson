@@ -26,6 +26,8 @@ import { Dialog } from '../../../ui/Dialog'
 import { useTeamMembers } from '../../../components/TeamMembers/useTeamMembers'
 import { AGENCY_DEFAULT_PCT } from '../../../components/Budget/budgetMath'
 import { usePipelineData } from '../../../pipeline/data/PipelineDataContext'
+import { wordsOf } from '../../../pipeline/data/errors'
+import { useToast } from '../../../ui/Toast'
 import { useHeldOffline } from '../../../cloud/auth/heldSession'
 import { offlineSentence } from '../../../cloud/ConnectionLostBanner'
 import { PERSONA_LIST } from '../intake/personas'
@@ -161,9 +163,13 @@ export default function IntakeWizardView() {
 // fee's one default, F2).
 // On the cloud the typed total is the deal's Bid budget (money, kept off the
 // project row): written to the new project's deal once it exists.
+export const BID_BUDGET_NOT_SAVED = (title) => `${title} was made, but its bid budget was not saved. Type it in the project's Pipeline card.`
 export function NewProjectForm({ createProject, onCreated, onCancel, cloud = false }) {
   const tm = useTeamMembers()
   const pipelineData = usePipelineData()
+  // A typed amount never vanishes silently: the project is made and the form
+  // closes, so a bid budget the deal did not take is said in the app's toast.
+  const toast = useToast()
   const [draft, setDraft] = useState({
     title: '',
     client_name: '',
@@ -241,7 +247,7 @@ export function NewProjectForm({ createProject, onCreated, onCancel, cloud = fal
         try {
           await pipelineData.saveDeal(created.id, { bid_budget: Math.round((Number(draft.budget_total) || 0) * 100) / 100 })
         } catch (err) {
-          console.error("The new project's bid budget was not saved:", err)
+          toast.push({ tone: 'warning', title: BID_BUDGET_NOT_SAVED(payload.title), body: wordsOf(err), duration: 15000 })
         }
       }
       if (created?.id) onCreated(created.id)

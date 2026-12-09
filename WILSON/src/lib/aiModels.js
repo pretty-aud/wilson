@@ -183,6 +183,11 @@ export const REGISTRY = [
     label: 'Agent chat',               hint: 'The assistant that can act on your projects.' },
   { key: 'pet.chat',            tool: 'Assistant', tier: 'FAST',      fn: 'sendChat',
     label: 'Pet companion chat',       hint: 'The small talk companion. Kept fast and cheap on purpose.' },
+  // Chosen ON THE SERVER by supabase/functions/_shared/assistant/model.ts
+  // (chooseModel), in this module's order; a test keeps the key and the
+  // reasoning floor equal on both sides.
+  { key: 'assistant.turn',      tool: 'Assistant', tier: 'REASONING', fn: 'runTurn',
+    label: 'Assistant (chat box and Slack)', hint: 'The assistant that reads and changes your projects, in the chat box and in Slack.' },
 ]
 
 /** REGISTRY indexed by key, for O(1) lookup. */

@@ -22,6 +22,10 @@ import {
 } from '../../cloud/assistantSettingsApi'
 import AssistantSlackCards from './AssistantSlackCards'
 import QuietDaysControl from './QuietDaysControl'
+import { LazyPart } from '../LazyPageBoundary'
+
+// The company notes page (build 5), loaded when the section is first drawn.
+const loadCompanyNotes = () => import('../../pipeline/notes/CompanyNotes')
 import Card from '../../ui/Card'
 import Button from '../../ui/Button'
 import Banner from '../../ui/Banner'
@@ -192,7 +196,7 @@ export default function AssistantSection({ isActive, workspaceId, wm }) {
         </CardState>
       </Card>
 
-      <AssistantSlackCards isActive={isActive} />
+      <AssistantSlackCards isActive={isActive} members={wm?.members} />
 
       <Card title="Briefs">
         <p className="at-card-desc">A daily or weekly summary of every deal, for admins only.</p>
@@ -243,10 +247,14 @@ export default function AssistantSection({ isActive, workspaceId, wm }) {
         </CardState>
       </Card>
 
-      {/* The company notes page is the Notes update's component; it is mounted here when that lands. */}
+      {/* The company notes page: the Notes update's component (src/pipeline/notes/CompanyNotes.jsx). */}
       <Card title="Company notes">
         <p className="at-card-desc">The assistant reads this in every conversation and keeps it current.</p>
-        <p className="at-none">The company notes page arrives with the Notes update.</p>
+        <LazyPart load={loadCompanyNotes} title="Company notes" waiting="Opening notes…">
+          {({ CompanyNotes }) => (
+            <CompanyNotes describe={false} nameOf={(id) => wm?.members?.find((m) => m.user_id === id)?.display_name || null} />
+          )}
+        </LazyPart>
       </Card>
 
       <UsageCard isActive={isActive} workspaceId={workspaceId} members={wm?.members} />

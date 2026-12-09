@@ -6,8 +6,8 @@
 // Money is drawn only for the project's money audience, asked of the database.
 // =============================================================================
 
-import { ExternalLink } from 'lucide-react'
-import { Button, Drawer, Field } from '../../ui'
+import { ExternalLink, X } from 'lucide-react'
+import { Button, Drawer, Field, IconButton } from '../../ui'
 import { OPEN_RABBIT_ITEM } from '../../tools/rabbit_v0.1.0/state/linkedThings'
 import { usePipelineLive } from '../PipelinePanels'
 import { ClientField } from '../deal/ClientField'
@@ -33,8 +33,13 @@ export function ProjectPanel({ projectId, onClose }) {
       onClose={onClose}
       title={title}
       label={`Project ${sales?.title || ''}`.trim()}
-      width="xl"
-      actions={<Button size="sm" variant="ghost" Icon={ExternalLink} onClick={openInRabbit}>Open in R.A.B.B.I.T.</Button>}
+      width="xxl"
+      actions={(
+        <>
+          <Button size="sm" variant="ghost" Icon={ExternalLink} onClick={openInRabbit}>Open in R.A.B.B.I.T.</Button>
+          <IconButton size="sm" Icon={X} title="Close" onClick={onClose} />
+        </>
+      )}
     >
       {status === 'failed' ? (
         <p className="pipe-field-error" role="alert">This project could not be read: {error}</p>
