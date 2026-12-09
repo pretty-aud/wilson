@@ -13,6 +13,7 @@
 import { describe, it, expect, afterEach, beforeAll, afterAll, vi } from 'vitest'
 import { render, screen, cleanup, fireEvent, within, waitFor, act } from '@testing-library/react'
 import { _resetOverlaysForTests } from '../../../ui/overlay'
+import { projectActionDeniedReason, taskWorkDeniedReason } from '../../../permissions/projectRoleMatrix'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -49,12 +50,15 @@ const ASSETS = () => [
   { id: 'a3', project_id: 'p1', name: 'Festival DCP', type: 'deliverable', status: 'not_started', phase_id: null, sort_order: 2 },
 ]
 
-// `reviewer`: a staffed project's reviewer, whom the write gate refuses.
-// `extra`: more of the project's context (the popups' tasks, team, writers).
-function page({ assets = ASSETS(), reviewer = false, ...extra } = {}) {
-  perms.current = reviewer
-    ? { role: 'user', ready: true, can: () => false }
-    : { role: 'admin', ready: true, can: () => true }
+// `reviewer`: a staffed project's reviewer (a company user): since 0151 they
+// create and change assets, and the delete gate refuses them.
+// `appRole`: the company role, where it is not the two above's (`null` is the
+// Local Server's: no roles at all).
+// `extra`: more of the project's context (the popups' tasks, team, writers,
+// the seat: myProjectRole, projectIsStaffed, adapterMode).
+function page({ assets = ASSETS(), reviewer = false, appRole, ...extra } = {}) {
+  const role = appRole !== undefined ? appRole : (reviewer ? 'user' : 'admin')
+  perms.current = { role, ready: true, can: () => role === 'admin' }
   const ctx = {
     project: { id: 'p1', name: 'Salt Hours' },
     assets,
@@ -116,8 +120,9 @@ describe('ProjectAssetsView — the page on the kit', () => {
     const table = container.querySelector('table.ui-table')
     expect(table).not.toBeNull()
     const heads = [...table.querySelectorAll('thead th')]
+    // 0150 (build 6): Assigned to after Status, where the backend keeps it.
     expect(heads.map((th) => th.textContent)).toEqual(
-      ['', 'Thumbnail', 'Name', 'Type', 'Phase', 'Status', 'Start', 'Due', 'Description', 'Tasks'])
+      ['', 'Thumbnail', 'Name', 'Type', 'Phase', 'Status', 'Assigned to', 'Start', 'Due', 'Description', 'Tasks'])
     expect(table.querySelectorAll('tbody tr')).toHaveLength(3)
     // R4-17: the count right-aligned and tabular, under a numeric header.
     expect(heads.find((th) => th.textContent === 'Tasks').getAttribute('data-numeric')).toBe('true')
@@ -291,18 +296,33 @@ describe('ProjectAssetsView — the page on the kit', () => {
     expect(screen.getByRole('button', { name: 'Status mismatch — click for details' })).toBeTruthy()
   })
 
-  it('a read-only viewer keeps the gate: New asset greyed in place, every cell plain or disabled, no delete', () => {
-    const { container, ctx } = page({ reviewer: true })
+  // 0151 (build 6): the read-only viewer is a company user with no seat on a
+  // staffed project (a reviewer changes assets now: the 0151 block below).
+  // Delete is no longer absent for them: it stays, greyed, saying why.
+  it('a read-only viewer keeps the gate: New asset greyed in place, every cell plain or disabled with the reason, Delete greyed', () => {
+    const { container, ctx } = page({ appRole: 'user', myProjectRole: null, projectIsStaffed: true })
+    const seatless = { appRole: 'user', projectRole: null, isStaffed: true }
+    const itemsReason = projectActionDeniedReason(seatless, 'project.items.write')
+    const writeReason = projectActionDeniedReason(seatless, 'project.entity.write')
+    expect(itemsReason).toMatch(/^You have no seat on this project\./)
     // GatedAction: the control stays where it was, greyed, and says why.
     const add = screen.getByRole('button', { name: 'New asset' })
-    expect(add.closest('[aria-disabled="true"]')).not.toBeNull()
-    for (const s of container.querySelectorAll('tbody select, tbody input')) expect(s.disabled).toBe(true)
+    expect(add.closest('[aria-disabled="true"]').getAttribute('title')).toBe(itemsReason)
+    const cells = [...container.querySelectorAll('tbody select, tbody input')]
+    expect(cells.length).toBeGreaterThan(0)
+    for (const s of cells) {
+      expect(s.disabled, s.getAttribute('aria-label')).toBe(true)
+      expect(s.title, s.getAttribute('aria-label')).toBe(itemsReason)
+    }
     expect(container.querySelector('tbody .rb-asset-cell-text[data-static="true"]')).not.toBeNull()
-    expect(screen.queryByRole('button', { name: 'Delete Mara' })).toBeNull()
-    // Selecting still works; the bulk actions are the gated group.
+    const del = screen.getByRole('button', { name: 'Delete Mara' })
+    expect(del.closest('[aria-disabled="true"]').getAttribute('title')).toBe(writeReason)
+    fireEvent.click(del) // jsdom does not honour inert: the funnel must refuse
+    expect(ctx.deleteAsset).not.toHaveBeenCalled()
+    // Selecting still works; the bulk actions are the two gated groups.
     fireEvent.click(screen.getByRole('button', { name: 'Select Mara' }))
     const bulk = container.querySelector('.rb-asset-bulk')
-    expect(bulk.querySelector('[aria-disabled="true"]')).not.toBeNull()
+    expect([...bulk.querySelectorAll('[aria-disabled="true"]')].map((g) => g.getAttribute('title'))).toEqual([itemsReason, writeReason])
     expect(ctx.updateAsset).not.toHaveBeenCalled()
   })
 
@@ -668,6 +688,251 @@ describe('ProjectAssetsView — the popups on the kit', () => {
     expect(adapter.listMothItemRelationships.mock.calls.length).toBe(before)
     await act(async () => { land({}) })
     await waitFor(() => expect(adapter.listMothItemRelationships.mock.calls.length).toBe(before + 1))
+  })
+})
+
+// ── 0151 (build 6): who may create, change and delete an asset ─────────────
+// The database is the truth (can_write_production_items, can_write_project;
+// the browser's mirror is projectRoleMatrix, read here for every sentence): a
+// reviewer creates and changes assets — and their own tasks — but neither
+// deletes an asset nor applies a template (it creates tasks); a company user
+// meets a project with no team closed; the Local Server has no roles, so
+// nothing there is greyed. And 0150's Assigned to. Each rule has a CONTROL.
+describe('0151: the reviewer and no-team rules on the Assets tab, and Assigned to (0150)', () => {
+  // The popups' needs, as the describe above gives them.
+  let positions, realFetch
+  beforeAll(() => {
+    positions = document.createElement('style')
+    positions.textContent = '.fixed { position: fixed; } .ui-dialog-backdrop { position: fixed; }'
+    document.head.appendChild(positions)
+    realFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(() => Promise.reject(new Error('no network in this test')))
+  })
+  afterAll(() => { positions.remove(); globalThis.fetch = realFetch })
+
+  const REVIEWER = { appRole: 'user', projectRole: 'reviewer', isStaffed: true }
+  const NO_TEAM = { appRole: 'user', projectRole: null, isStaffed: false }
+  const greyed = (el) => el.closest('[aria-disabled="true"]')
+  const openDetail = (name) => {
+    fireEvent.click(screen.getByRole('button', { name: `Open ${name}` }))
+    return screen.getByRole('dialog', { name })
+  }
+  const rowNames = (container) => [...container.querySelectorAll('tbody tr.rb-asset-row')]
+    .map((r) => r.querySelector('[aria-label^="Select "]').getAttribute('aria-label').slice('Select '.length))
+
+  it('a reviewer: New asset and every cell live; Delete greyed with the reason in the row, the bulk bar and the card, and none deletes', () => {
+    const { container, ctx } = page({ reviewer: true, addAsset: vi.fn() })
+    const reason = projectActionDeniedReason(REVIEWER, 'project.entity.write')
+    expect(reason).toMatch(/^Reviewers can create and change assets/)
+    // Creating and changing: live (project.items.write has the reviewer seat).
+    const add = screen.getByRole('button', { name: 'New asset' })
+    expect(greyed(add)).toBeNull()
+    for (const s of container.querySelectorAll('tbody select, tbody input')) {
+      expect(s.disabled, s.getAttribute('aria-label')).toBe(false)
+    }
+    fireEvent.change(screen.getByRole('combobox', { name: 'Status for Mara' }), { target: { value: 'final' } })
+    expect(ctx.updateAsset).toHaveBeenLastCalledWith('a1', { status: 'final' })
+    // Deleting (the Trash): greyed with the reason, and the funnel refuses.
+    const del = screen.getByRole('button', { name: 'Delete Mara' })
+    expect(greyed(del).getAttribute('title')).toBe(reason)
+    fireEvent.click(del)
+    expect(ctx.deleteAsset).not.toHaveBeenCalled()
+    // The bulk bar: Status, Type and Phase live, Delete greyed.
+    fireEvent.click(screen.getByRole('button', { name: 'Select Mara' }))
+    const bulk = container.querySelector('.rb-asset-bulk')
+    expect([...bulk.querySelectorAll('[aria-disabled="true"]')].map((g) => g.getAttribute('title'))).toEqual([reason])
+    expect(greyed(within(bulk).getByRole('combobox', { name: 'Status' }))).toBeNull()
+    fireEvent.click(within(bulk).getByRole('button', { name: 'Delete' }))
+    expect(screen.queryByRole('dialog', { name: 'Delete assets' })).toBeNull()
+    expect(ctx.deleteAssets).not.toHaveBeenCalled()
+    // The card's Delete too.
+    fireEvent.click(screen.getByRole('tab', { name: 'Gallery' }))
+    expect(greyed(screen.getByRole('button', { name: 'Delete Festival DCP' })).getAttribute('title')).toBe(reason)
+    // New asset opens; its template creates tasks, so it is greyed with the reason.
+    fireEvent.click(screen.getByRole('button', { name: 'New asset' }))
+    const dialog = screen.getByRole('dialog', { name: 'Create new asset' })
+    expect(greyed(within(dialog).getByRole('combobox', { name: /^Task template/ })).getAttribute('title')).toBe(reason)
+    expect(greyed(within(dialog).getByRole('textbox', { name: 'Name *' }))).toBeNull()
+  })
+
+  it('a reviewer in the asset window: the asset\'s fields live, the template (it creates tasks) disabled with the reason; CONTROL: a member applies it', async () => {
+    templates.state.list = [{ id: 'tp1', name: 'Character build', tasks: [{ id: 'k1', name: 'Model', role_slug: 'modeler', bid_days: 3, depends_on: [] }] }]
+    const reason = projectActionDeniedReason(REVIEWER, 'project.entity.write')
+    const addTask = vi.fn(async (t) => ({ id: `new-${t.title}` }))
+    const { ctx } = page({ reviewer: true, addTask })
+    let dialog = openDetail('Mara')
+    for (const name of ['Type', 'Status', 'Phase']) expect(within(dialog).getByRole('combobox', { name }).disabled, name).toBe(false)
+    expect(within(dialog).getByLabelText('Start date').disabled).toBe(false)
+    expect(greyed(within(dialog).getByRole('button', { name: 'Set thumbnail' }))).toBeNull()
+    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Type' }), { target: { value: 'prop' } })
+    expect(ctx.updateAsset).toHaveBeenLastCalledWith('a1', { type: 'prop' })
+    await within(dialog).findByRole('option', { name: 'Character build' })
+    const template = within(dialog).getByRole('combobox', { name: 'Task template' })
+    expect(template.disabled).toBe(true)
+    expect(template.title).toBe(reason)
+    fireEvent.change(template, { target: { value: 'tp1' } }) // the funnel refuses
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+    expect(addTask).not.toHaveBeenCalled()
+    // CONTROL: a member's seat writes the project, and the template applies.
+    cleanup(); _resetOverlaysForTests()
+    page({ appRole: 'user', myProjectRole: 'member', projectIsStaffed: true, addTask })
+    dialog = openDetail('Mara')
+    await within(dialog).findByRole('option', { name: 'Character build' })
+    const live = within(dialog).getByRole('combobox', { name: 'Task template' })
+    expect(live.disabled).toBe(false)
+    fireEvent.change(live, { target: { value: 'tp1' } })
+    await waitFor(() => expect(addTask).toHaveBeenCalledTimes(1))
+  })
+
+  it('a company user with no seat on a project with no team: New asset greyed with the no-team sentence, and nothing opens; CONTROL: a company manager there writes', () => {
+    const { container } = page({ appRole: 'user', myProjectRole: null, projectIsStaffed: false })
+    const reason = projectActionDeniedReason(NO_TEAM, 'project.items.write')
+    expect(reason).toBe('This project has no team yet. Until an admin or company manager sets its team, only they can change it.')
+    const add = screen.getByRole('button', { name: 'New asset' })
+    expect(greyed(add).getAttribute('title')).toBe(reason)
+    fireEvent.click(add)
+    expect(screen.queryByRole('dialog', { name: 'Create new asset' })).toBeNull()
+    expect(screen.getByRole('combobox', { name: 'Status for Mara' }).title).toBe(reason)
+    expect(greyed(screen.getByRole('button', { name: 'Delete Mara' })).getAttribute('title')).toBe(projectActionDeniedReason(NO_TEAM, 'project.entity.write'))
+    expect(container.querySelector('tbody .rb-asset-cell-text[data-static="true"]')).not.toBeNull()
+    cleanup()
+    page({ appRole: 'manager', myProjectRole: null, projectIsStaffed: false })
+    expect(document.querySelector('[aria-disabled="true"]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'New asset' }))
+    expect(screen.getByRole('dialog', { name: 'Create new asset' })).toBeTruthy()
+  })
+
+  it('the Local Server (no roles): nothing is greyed — New asset, the cells, Delete, the window\'s template; CONTROL: the same seat on the cloud is the no-team rule', async () => {
+    templates.state.list = [{ id: 'tp1', name: 'Character build', tasks: [{ id: 'k1', name: 'Model', bid_days: 1, depends_on: [] }] }]
+    const { container, ctx } = page({ appRole: null, myProjectRole: null, projectIsStaffed: false, adapterMode: 'local_server' })
+    expect(document.querySelector('[aria-disabled="true"]')).toBeNull()
+    for (const s of container.querySelectorAll('tbody select, tbody input')) expect(s.disabled, s.getAttribute('aria-label')).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Festival DCP' }))
+    expect(ctx.deleteAsset).toHaveBeenCalledWith('a3')
+    const dialog = openDetail('Mara')
+    await within(dialog).findByRole('option', { name: 'Character build' })
+    expect(within(dialog).getByRole('combobox', { name: 'Task template' }).disabled).toBe(false)
+    expect(dialog.querySelector('[aria-disabled="true"]')).toBeNull()
+    cleanup(); _resetOverlaysForTests()
+    page({ appRole: null, myProjectRole: null, projectIsStaffed: false, adapterMode: 'supabase' })
+    expect(greyed(screen.getByRole('button', { name: 'New asset' })).getAttribute('title')).toBe(projectActionDeniedReason(NO_TEAM, 'project.items.write'))
+  })
+
+  it('a reviewer works on their own task in the asset window; another\'s is greyed with the reason, and their own is never handed on', () => {
+    team.current = { members: [{ id: 'u-rev', name: 'Sam' }, { id: 'u-kim', name: 'Kim' }] }
+    const { ctx } = page({
+      reviewer: true,
+      authUserId: 'u-rev',
+      tasks: [
+        { id: 't1', asset_id: 'a1', title: 'Wardrobe pass', status: 'in_progress', assignee_id: 'u-rev' },
+        { id: 't2', asset_id: 'a1', title: 'Hair groom', status: 'in_progress', assignee_id: 'u-kim' },
+      ],
+      teamAssignments: [{ member_id: 'u-rev' }, { member_id: 'u-kim' }],
+      updateTask: vi.fn(),
+    })
+    const dialog = openDetail('Mara')
+    // Their own task: its status and reviewer theirs to change.
+    const mine = within(dialog).getByRole('combobox', { name: 'Status for Wardrobe pass' })
+    expect(mine.disabled).toBe(false)
+    expect(within(dialog).getByRole('combobox', { name: 'Reviewer for Wardrobe pass' }).disabled).toBe(false)
+    fireEvent.change(mine, { target: { value: 'pending_review' } })
+    expect(ctx.updateTask).toHaveBeenLastCalledWith('t1', { status: 'pending_review' })
+    // ...but it stays theirs: handing it on is project.entity.write's.
+    const handOff = within(dialog).getByRole('combobox', { name: 'Assignee for Wardrobe pass' })
+    expect(handOff.disabled).toBe(true)
+    expect(handOff.title).toBe(projectActionDeniedReason(REVIEWER, 'project.entity.write'))
+    // Someone else's task: every editor greyed with the reason.
+    const reason = taskWorkDeniedReason(REVIEWER, { assignee_id: 'u-kim' }, 'u-rev')
+    expect(reason).toMatch(/only the tasks assigned to them/)
+    for (const name of ['Status for Hair groom', 'Assignee for Hair groom', 'Reviewer for Hair groom']) {
+      const s = within(dialog).getByRole('combobox', { name })
+      expect(s.disabled, name).toBe(true)
+      expect(s.title, name).toBe(reason)
+    }
+    // The funnel refuses both before the provider's optimistic write.
+    const writes = ctx.updateTask.mock.calls.length
+    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Status for Hair groom' }), { target: { value: 'final' } })
+    fireEvent.change(handOff, { target: { value: 'u-kim' } })
+    expect(ctx.updateTask.mock.calls.length).toBe(writes)
+  })
+
+  it('CONTROL: a member works on every task in the window and hands it on', () => {
+    team.current = { members: [{ id: 'u-lee', name: 'Lee' }, { id: 'u-kim', name: 'Kim' }] }
+    const { ctx } = page({
+      appRole: 'user', myProjectRole: 'member', projectIsStaffed: true, authUserId: 'u-lee',
+      tasks: [{ id: 't2', asset_id: 'a1', title: 'Hair groom', status: 'in_progress', assignee_id: 'u-kim' }],
+      teamAssignments: [{ member_id: 'u-lee' }, { member_id: 'u-kim' }],
+      updateTask: vi.fn(),
+    })
+    const dialog = openDetail('Mara')
+    for (const name of ['Status for Hair groom', 'Assignee for Hair groom', 'Reviewer for Hair groom']) {
+      expect(within(dialog).getByRole('combobox', { name }).disabled, name).toBe(false)
+    }
+    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Assignee for Hair groom' }), { target: { value: 'u-lee' } })
+    expect(ctx.updateTask).toHaveBeenLastCalledWith('t2', { assignee_id: 'u-lee' })
+  })
+
+  it('Assigned to: the row\'s and the window\'s pickers offer the team and write assignee_id through updateAsset; nobody is null; someone off the team still reads by name', () => {
+    team.current = { members: [{ id: 'u-kim', name: 'Kim' }, { id: 'u-lee', name: 'Lee' }, { id: 'u-dana', name: 'Dana' }] }
+    const assets = ASSETS()
+    assets[1].assignee_id = 'u-dana' // Cliff Path: assigned to someone who left the team
+    const { ctx } = page({ assets, teamAssignments: [{ member_id: 'u-kim' }, { member_id: 'u-lee' }] })
+    const row = screen.getByRole('combobox', { name: 'Assigned to for Mara' })
+    expect(row.closest('.ui-cell-select')).not.toBeNull()
+    expect([...row.options].map((o) => o.textContent)).toEqual(['—', 'Kim', 'Lee'])
+    fireEvent.change(row, { target: { value: 'u-kim' } })
+    expect(ctx.updateAsset).toHaveBeenLastCalledWith('a1', { assignee_id: 'u-kim' })
+    expect(screen.getByRole('combobox', { name: 'Assigned to for Cliff Path' }).selectedOptions[0].textContent).toBe('Dana')
+    const dialog = openDetail('Mara')
+    const field = within(dialog).getByRole('combobox', { name: 'Assigned to' })
+    expect(field.closest('.rb-asset-prop').querySelector('.rb-asset-prop-label').textContent).toBe('Assigned to')
+    fireEvent.change(field, { target: { value: 'u-lee' } })
+    expect(ctx.updateAsset).toHaveBeenLastCalledWith('a1', { assignee_id: 'u-lee' })
+    fireEvent.change(field, { target: { value: '' } })
+    expect(ctx.updateAsset).toHaveBeenLastCalledWith('a1', { assignee_id: null })
+  })
+
+  it('Assigned to for a seat that may not change the asset: disabled with the reason, and the funnel refuses', () => {
+    team.current = { members: [{ id: 'u-kim', name: 'Kim' }] }
+    const { ctx } = page({ appRole: 'user', myProjectRole: null, projectIsStaffed: true, teamAssignments: [{ member_id: 'u-kim' }] })
+    const reason = projectActionDeniedReason({ appRole: 'user', projectRole: null, isStaffed: true }, 'project.items.write')
+    const row = screen.getByRole('combobox', { name: 'Assigned to for Mara' })
+    expect(row.disabled).toBe(true)
+    expect(row.title).toBe(reason)
+    fireEvent.change(row, { target: { value: 'u-kim' } }) // a script ignores `disabled`: the funnel must refuse
+    const dialog = openDetail('Mara')
+    const field = within(dialog).getByRole('combobox', { name: 'Assigned to' })
+    expect(field.disabled).toBe(true)
+    expect(field.title).toBe(reason)
+    fireEvent.change(field, { target: { value: 'u-kim' } })
+    expect(ctx.updateAsset).not.toHaveBeenCalled()
+  })
+
+  it('sorted and grouped by Assigned to: by the person\'s name, nobody last; a band per person offered, then anyone off the team, then Unassigned', () => {
+    team.current = { members: [{ id: 'u-kim', name: 'Kim' }, { id: 'u-lee', name: 'Lee' }, { id: 'u-dana', name: 'Dana' }] }
+    const assets = ASSETS()
+    assets[0].assignee_id = 'u-lee'
+    assets[1].assignee_id = 'u-dana'
+    const { container } = page({ assets, teamAssignments: [{ member_id: 'u-kim' }, { member_id: 'u-lee' }] })
+    expect([...screen.getByRole('combobox', { name: 'Sort' }).options].map((o) => o.textContent)).toContain('Assigned to')
+    fireEvent.change(screen.getByRole('combobox', { name: 'Sort' }), { target: { value: 'assignee_id' } })
+    expect(rowNames(container)).toEqual(['Cliff Path', 'Mara', 'Festival DCP'])
+    fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: 'assignee_id' } })
+    const bands = [...container.querySelectorAll('tbody tr.rb-asset-group-row')].map((r) => r.querySelector('.rb-asset-group-label').textContent)
+    // Hide empty groups is on (Kim has none): Lee, Dana (off the team), Unassigned.
+    expect(bands).toEqual(['Lee', 'Dana', 'Unassigned'])
+  })
+
+  it('CONTROL: a backend that keeps no Assigned to (a cloud without 0150) draws no column, no Sort or Group choice and no window field', () => {
+    const { container } = page({ assigneesAvailable: false })
+    expect([...container.querySelectorAll('thead th')].map((th) => th.textContent)).not.toContain('Assigned to')
+    expect(screen.queryByRole('combobox', { name: /^Assigned to/ })).toBeNull()
+    for (const menu of ['Sort', 'Group']) {
+      expect([...screen.getByRole('combobox', { name: menu }).options].map((o) => o.textContent), menu).not.toContain('Assigned to')
+    }
+    const dialog = openDetail('Mara')
+    expect(within(dialog).queryByRole('combobox', { name: 'Assigned to' })).toBeNull()
+    expect([...dialog.querySelectorAll('.rb-asset-prop-label')].map((l) => l.textContent)).not.toContain('Assigned to')
   })
 })
 

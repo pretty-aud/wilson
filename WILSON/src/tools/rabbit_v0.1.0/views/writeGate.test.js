@@ -531,4 +531,74 @@ describe('project write gate', () => {
     expect(taskGates(code.replace(handOff, 'onCreateTask={() => setShowCreateTask(true)}'))).not.toEqual({ sites: 2, gated: 2, funnels: 2, refused: 2 })
     expect(taskGates(code.replace(/(function handleCreateTask\(draft\) \{\s*)if \(!canWrite\) return/, '$1'))).not.toEqual({ sites: 2, gated: 2, funnels: 2, refused: 2 })
   })
+
+  // 0151 (build 6): the Assets tab moved onto useProjectAccess(). It built its
+  // gate context by hand (no `noRoles`, so the Local Server's every control
+  // would grey; no roster readiness, so a roster still loading would read as
+  // "no team"), and it has two gates now: project.entity.write (`canWrite`:
+  // delete, the Trash, a template's tasks, a task handed on) and
+  // project.items.write (`canItems`: create and change an asset). Both flags
+  // come from the hook's CALL, no context is built in the file, every table,
+  // gallery and window render is handed both as its own attributes, and the
+  // asset window — rendered by the Scenes popups too — falls back to the hook
+  // for a gate its caller does not hand, never to an open default (it was
+  // `canWrite = true`).
+  const ASSETS_VIEW = 'tools/rabbit_v0.1.0/views/ProjectAssetsView.jsx'
+  const ASSET_SUBVIEWS = ['AssetTable', 'AssetGallery', 'AssetDetailPopup', 'NewAssetPopup']
+  /** What `name` resolves to on an element: gateValue's rule, for any prop. */
+  const propValue = (attrs, name) => {
+    let at = -1
+    attrs.forEach(([n], k) => { if (n === name) at = k })
+    if (at < 0) return null
+    if (attrs.slice(at + 1).some(([n]) => n === '...')) return 'spread'
+    return attrs[at][1]
+  }
+  const assetGateProblems = (raw) => {
+    const code = blankComments(raw)
+    const out = []
+    const hook = code.match(/const\s*\{([^}]*)\}\s*=\s*useProjectAccess\s*\(/)
+    if (!hook) out.push('no destructure of useProjectAccess()')
+    for (const flag of ['canWrite', 'writeReason', 'canItems', 'itemsReason']) {
+      if (hook && !new RegExp(`(^|[\\s,{])${flag}\\s*(,|$)`).test(hook[1].trim())) out.push(`${flag} is not useProjectAccess()'s`)
+    }
+    if (/\bcanOnProject\s*\(/.test(code)) out.push('a canOnProject() call of its own')
+    if (/\bappRole\s*:/.test(code)) out.push('a gate context built by hand')
+    for (const view of ASSET_SUBVIEWS) {
+      const sites = renderSites(code, view)
+      if (sites.length === 0) out.push(`${view} is not rendered`)
+      for (const at of sites) {
+        const attrs = openingTagAttributes(raw, at)
+        if (!attrs) { out.push(`${view} (offset ${at}): unreadable`); continue }
+        for (const flag of ['canWrite', 'canItems']) {
+          if (propValue(attrs, flag) !== flag) out.push(`${view} (offset ${at}): ${flag}=${propValue(attrs, flag)}`)
+        }
+      }
+    }
+    const at = code.indexOf('export function AssetDetailPopup(')
+    const popup = at < 0 ? '' : code.slice(at, code.indexOf('\n}\n', at))
+    const signature = popup.slice(0, popup.indexOf('{\n'))
+    if (/\bcan(Write|Items)\s*(:\s*[\w$]+\s*)?=\s*true\b/.test(signature)) out.push('the asset window opens a gate by default')
+    if (!/useProjectAccess\s*\(/.test(popup)) out.push('the asset window does not fall back to useProjectAccess()')
+    for (const flag of ['canWrite', 'canItems']) {
+      if (!new RegExp(`const ${flag} = ${flag}Given \\?\\? access\\.${flag}\\b`).test(popup)) out.push(`the asset window's ${flag} is not its caller's or the hook's`)
+    }
+    return out
+  }
+  it('ProjectAssetsView takes both gates from useProjectAccess() and hands them to every table, gallery and window', () => {
+    expect(assetGateProblems(readSrc(ASSETS_VIEW))).toEqual([])
+  })
+  it('CONTROL: the Assets check fails on a hand-built context, a render without a gate or with a literal, and an open default in the window', () => {
+    const raw = readSrc(ASSETS_VIEW)
+    expect(assetGateProblems(raw)).toEqual([])
+    const first = raw.indexOf('canItems={canItems}')
+    expect(first).toBeGreaterThan(0)
+    expect(assetGateProblems(raw.slice(0, first) + raw.slice(first + 'canItems={canItems}'.length))).not.toEqual([])
+    expect(assetGateProblems(raw.replace('canItems={canItems}', 'canItems={true}'))).not.toEqual([])
+    expect(assetGateProblems(raw.replace('canWrite={canWrite}', 'canWrite={canWrite} {...rest}'))).not.toEqual([])
+    const hook = /const \{ canWrite, writeReason, canItems, itemsReason \} = useProjectAccess\(\)/
+    expect(raw).toMatch(hook)
+    expect(assetGateProblems(raw.replace(hook, "const gateCtx = { appRole: role, ready }\n  const canWrite = true, writeReason = null, canItems = true, itemsReason = null"))).not.toEqual([])
+    expect(assetGateProblems(raw.replace('canItems: canItemsGiven,', 'canItems: canItemsGiven = true,'))).not.toEqual([])
+    expect(assetGateProblems(raw.replace('const canItems = canItemsGiven ?? access.canItems', 'const canItems = canItemsGiven ?? true'))).not.toEqual([])
+  })
 })
