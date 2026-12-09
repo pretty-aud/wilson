@@ -37,9 +37,9 @@ export const CHAT_FILE_LIMITS = Object.freeze({
   fileBytes: 30 * MB,
   /** Bytes of one image (PNG, JPEG, GIF or WebP). */
   imageBytes: 7 * MB,
-  /** Only the newest this many files of a conversation are read. */
+  /** Files that go with one message, at most. */
   files: 5,
-  /** Bytes of the files one turn reads, together. */
+  /** Bytes of the files of one message, together. */
   totalBytes: 60 * MB,
   /** Characters of a text file that a turn reads; the rest is cut. */
   textChars: 400000,
@@ -161,7 +161,7 @@ export function chatFileWords(limits: ChatFileLimits = CHAT_FILE_LIMITS) {
     empty: (name: string) => `${name} is empty.`,
     tooLarge: (name: string) => `${name} is over ${chatFileSize(limits.fileBytes)}.`,
     imageTooLarge: (name: string) => `${name} is over ${chatFileSize(limits.imageBytes)}, the limit for an image.`,
-    tooMany: `Only the newest ${countWord(limits.files)} files of a conversation are read.`,
+    tooMany: `At most ${countWord(limits.files)} files can go with one message.`,
     tooMuch: `These files are over ${chatFileSize(limits.totalBytes)} together.`,
     textCut: `first ${figures(limits.textChars)} characters`,
     signedOut: 'Sign in to your workspace to attach files.',
@@ -186,7 +186,10 @@ export function chatFileRefusal(
   return null
 }
 
-/** Why these files may not go together in one message (too many, then too much), or null. */
+/**
+ * Why these files may not go with one message (too many, then too much), or
+ * null. A file goes with the message it is attached to and no later one.
+ */
 export function chatFilesRefusal(
   files: readonly { size: number }[],
   limits: ChatFileLimits = CHAT_FILE_LIMITS,
@@ -196,27 +199,6 @@ export function chatFilesRefusal(
   const total = files.reduce((sum, f) => sum + (Number(f.size) || 0), 0)
   if (total > limits.totalBytes) return { code: 'too_much', message: words.tooMuch }
   return null
-}
-
-/**
- * The files a turn reads, from a conversation's files given oldest first:
- * the newest ones, at most `files` of them and at most `totalBytes`
- * together, stopping at the first that would pass either bound. Returned
- * oldest first.
- */
-export function chatFilesToRead<T extends { size: number }>(
-  files: readonly T[],
-  limits: ChatFileLimits = CHAT_FILE_LIMITS,
-): T[] {
-  const read: T[] = []
-  let total = 0
-  for (let i = files.length - 1; i >= 0 && read.length < limits.files; i -= 1) {
-    const size = Number(files[i].size) || 0
-    if (total + size > limits.totalBytes) break
-    total += size
-    read.unshift(files[i])
-  }
-  return read
 }
 
 /** A text file's text as a turn reads it: the first `textChars` characters, never half a character. */
@@ -232,7 +214,42 @@ export function cutChatText(
   return { text: s.slice(0, end), cut: true }
 }
 
-/** Where a person's file rests in the bucket: `<user>/<conversation>/<file id><ext>`. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+function uuidOrNull(value: unknown): string | null {
+  const s = typeof value === 'string' ? value.toLowerCase() : ''
+  return UUID.test(s) ? s : null
+}
+
+/**
+ * Where a person's file rests in the bucket: `<user>/<conversation>/<file id><ext>`,
+ * each of the three a uuid. Anything else throws, so a made-up value can never
+ * shape a path.
+ */
 export function chatFilePath(userId: string, conversation: string, fileId: string, kind: ChatFileKind): string {
-  return `${userId}/${conversation}/${fileId}${kind.ext[0]}`
+  const user = uuidOrNull(userId)
+  const conv = uuidOrNull(conversation)
+  const file = uuidOrNull(fileId)
+  if (!user || !conv || !file || !kind || !CHAT_FILE_KINDS.includes(kind)) {
+    throw new Error('A chat file path needs three uuids and a known kind.')
+  }
+  return `${user}/${conv}/${file}${kind.ext[0]}`
+}
+
+/**
+ * The parts of a stored reference, or null when it is not exactly
+ * `<uuid>/<uuid>/<uuid><ext of a known kind>`, all lower case.
+ */
+export function parseChatFilePath(path: string): { userId: string; conversation: string; fileId: string; kind: ChatFileKind } | null {
+  const parts = typeof path === 'string' ? path.split('/') : []
+  if (parts.length !== 3) return null
+  const [userId, conversation, base] = parts
+  const dot = base.indexOf('.')
+  if (dot < 0) return null
+  const fileId = base.slice(0, dot)
+  const kind = CHAT_FILE_KINDS.find((k) => k.ext[0] === base.slice(dot)) ?? null
+  if (!kind || uuidOrNull(userId) !== userId || uuidOrNull(conversation) !== conversation || uuidOrNull(fileId) !== fileId) {
+    return null
+  }
+  return { userId, conversation, fileId, kind }
 }
