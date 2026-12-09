@@ -2832,13 +2832,16 @@ export default function App() {
 // The assistant's view of the screen (build 8): R.A.B.B.I.T.'s open project, its
 // store and its reload, and the Pipeline panel that says it is open. Drawn only on
 // the assistant's road, so on the old road nothing renders for a R.A.B.B.I.T. change.
-function AssistantScreenProbe({ into }) {
+function AssistantScreenProbe({ into, onMode }) {
   const rabbit = useRabbit();
   useLayoutEffect(() => {
     into.current.rabbitProjectId = rabbit?.activeProjectId ?? null;
     into.current.adapterMode = rabbit?.adapterMode ?? null;
     into.current.reloadActiveProject = rabbit?.reloadActiveProject;
   });
+  // The store's mode is state for the host only when it changes: the paperclip says why it is off.
+  const mode = rabbit?.adapterMode ?? null;
+  useEffect(() => { onMode(mode); }, [mode, onMode]);
   useEffect(() => {
     const onOpen = (e) => { into.current.pipelineItem = openItemFromEvent(e); };
     window.addEventListener(OPEN_ITEM, onOpen);
@@ -2888,11 +2891,13 @@ function PetHost({
   // ── The assistant's road (build 8; src/agent/assistantSwitch.js says when) ──
   const assistantCtxRef = useRef({});
   assistantCtxRef.current.page = currentPage;
+  const [rabbitMode, setRabbitMode] = useState(null);
   const assistant = useAssistantChat({
     enabled: ASSISTANT_CHAT && !!authed,
     userId: perms?.userId || null,
     personChangesRef,
     contextRef: assistantCtxRef,
+    cloud: rabbitMode == null || rabbitMode === 'supabase',
   });
   const assistantRef = useRef(assistant);
   assistantRef.current = assistant;
@@ -3459,7 +3464,7 @@ function PetHost({
   const handleCompanionNavLink = useCallback((navStr) => {
     // navStr format: "nav:type:slug" or "nav:type:slug:subslug"
     const parts = navStr.replace(/^nav:/, '').split(':');
-    if (followAssistantLink(parts, { navigateTo })) { setCompanionOpen(false); return; }
+    if (followAssistantLink(parts)) { setCompanionOpen(false); return; }
     const type = parts[0];
     if (type === 'quiz' || type === 'library' || type === 'hotkeys' || type === 'functions') {
       navigateTo('otter');
@@ -3642,7 +3647,7 @@ function PetHost({
       onAccepted: () => { chatInputRef.current = ''; setChatInput(''); },
     });
   }, []);
-  const openDog = useCallback(async (action) => {
+  const handOverToDog = async (action) => {
     const asked = personChangesRef.current;
     const { files, missing } = await filesForDog(action?.files, { userId: perms?.userId || null });
     // The files are the asker's: a sign-out or a change of person while they
@@ -3654,13 +3659,23 @@ function PetHost({
     }
     navigateTo('dog');
     setCompanionOpen(false);
-  }, [perms?.userId, navigateTo, setCompanionOpen]);
+  };
+  const handOverRef = useRef(handOverToDog);
+  handOverRef.current = handOverToDog;
+  const openDogBusyRef = useRef(false);
+  const openDog = useCallback(async (action) => {
+    // One hand-off at a time: a second press while the files come down does nothing.
+    if (openDogBusyRef.current) return;
+    openDogBusyRef.current = true;
+    try { await handOverRef.current(action); } finally { openDogBusyRef.current = false; }
+  }, []);
   const assistantView = ASSISTANT_CHAT ? {
     files: assistant.files,
     attachBlocked: assistant.attachBlocked,
     onUndo: assistant.undo,
-    onReply: (text) => assistantRef.current.send(text),
-    onContinue: () => assistantRef.current.send('continue'),
+    // A button's answer never takes the files waiting in the box.
+    onReply: (text) => assistantRef.current.send(text, { withFiles: false }),
+    onContinue: () => assistantRef.current.send('continue', { withFiles: false }),
     onOpenDog: openDog,
   } : null;
 
@@ -3714,7 +3729,7 @@ function PetHost({
   return (
     <PetSettingsContext.Provider value={petSettings}>
       <PetCompanionContext.Provider value={petCompanion}>
-        {ASSISTANT_CHAT && <AssistantScreenProbe into={assistantCtxRef} />}
+        {ASSISTANT_CHAT && <AssistantScreenProbe into={assistantCtxRef} onMode={setRabbitMode} />}
         {children}
       </PetCompanionContext.Provider>
     </PetSettingsContext.Provider>

@@ -89,6 +89,15 @@ describe('due reminders in the pet', () => {
     expect(result.current.due).toEqual([])
   })
 
+  it('another person signing in takes the last one\'s reminders off at once', async () => {
+    const f = fakeClient({ rows: [{ id: 'r1', body: 'A\'s own', due_at: 'x' }] })
+    const { result, rerender } = renderHook((p) => useDueReminders({ client: f.client, now: () => NOW, enabled: true, ...p }), { initialProps: { userId: 'person-a' } })
+    await waitFor(() => expect(result.current.due).toHaveLength(1))
+    f.client.rpc.mockImplementation(() => new Promise(() => {})) // B's read never lands
+    rerender({ userId: 'person-b' })
+    expect(result.current.due).toEqual([])
+  })
+
   it('signed out or off the cloud: nothing is read', async () => {
     const f = fakeClient({ rows: [{ id: 'r1', body: 'x', due_at: 'y' }] })
     const { result } = renderHook(() => useDueReminders({ enabled: false, userId: 'u', client: f.client, now: () => NOW }))
