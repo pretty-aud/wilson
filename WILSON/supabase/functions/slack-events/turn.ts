@@ -6,7 +6,7 @@
 // In order:
 //   1. Slack's own record of the person (users.info). A guest, a bot, a
 //      deactivated person or someone of another Slack workspace gets no answer
-//      at all and causes nothing else (PLAN_PART_3 3.1, PLAN_PART_5 3.5).
+//      at all and causes nothing else.
 //   2. The link. A confirmed link wins. With none, the email match only
 //      PROPOSES (the person confirms once in WILSON, signed in). An unlinked or
 //      unconfirmed person gets one polite line, at most once an hour, and
@@ -36,7 +36,7 @@ import { leadsOpen } from '../_shared/slackLeads.ts'
 import { carriesMoney, isFullMember, splitForSlack, SLACK_MESSAGE_MAX_CHARS, type SlackEvent } from '../_shared/slackWire.ts'
 import type { AssistantForSlack, Done, ExtraTool, Place, PersonDb, Who } from './assistantPort.ts'
 
-/** Every line WILSON says in Slack on its own (CONTRACT_SLACK section 8). */
+/** Every line WILSON says in Slack on its own. */
 export const LINES = {
   noAccount: 'I am WILSON. I could not match your Slack account to a WILSON account, so I did nothing. A WILSON admin can link you.',
   confirm: 'I am WILSON. Before I act for you, confirm your Slack account once in WILSON, signed in.',
@@ -51,9 +51,9 @@ export const LINES = {
 } as const
 
 /** The burst guard (amendments F): a safety bound, not a usage limit. */
-export const TURNS_PER_PERSON_PER_HOUR = 30
-/** No new step after this much of the instance's life (PLAN_PART_3 section 2). */
-export const TURN_BUDGET_MS = 300_000
+const TURNS_PER_PERSON_PER_HOUR = 30
+/** No new step after this much of the instance's life (it lives about 400 s after answering). */
+const TURN_BUDGET_MS = 300_000
 
 type TurnEvent = Extract<SlackEvent, { kind: 'turn' }>
 
@@ -128,7 +128,7 @@ async function placeOf(admin: ServiceClient, api: SlackApi, conn: SlackConn, ev:
   }
 }
 
-/** The asker's own earlier messages and WILSON's replies; nobody else's words (PLAN_PART_5 part 4, item 13). */
+/** The asker's own earlier messages and WILSON's replies; nobody else's words are ever taken in. */
 async function historyOf(api: SlackApi, conn: SlackConn, ev: TurnEvent): Promise<{ role: 'user' | 'assistant'; text: string }[]> {
   try {
     let messages: unknown[] = []

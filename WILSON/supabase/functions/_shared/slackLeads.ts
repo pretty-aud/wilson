@@ -1,7 +1,6 @@
 // =============================================================================
 // _shared/slackLeads.ts: the leads channel's one rule, and the brief's way
-// there (CONTRACT_SLACK section 4; the controller's ruling CONTRACT_CHECK_2 on
-// her answers Q1 and Q22g).
+// there (the owner's answers on who sees the deals and who reads the brief).
 //
 // The leads channel is OPEN only while every person in it, WILSON itself
 // aside, is a linked, live admin of the company: a confirmed link in the
@@ -33,7 +32,7 @@ export type LeadsConnection = { workspaceId: string; teamId: string; botUserId: 
 export type LeadsVerdict = { open: boolean; people: number; notAdmins: number }
 
 /** The Slack ids of the company's linked, live admins in its connected Slack workspace. */
-export async function linkedAdmins(admin: ServiceClient, conn: LeadsConnection, among?: string[]): Promise<Map<string, string>> {
+async function linkedAdmins(admin: ServiceClient, conn: LeadsConnection, among?: string[]): Promise<Map<string, string>> {
   const links: Array<{ slack_user_id: string; user_id: string }> = []
   const chunks = among ? Array.from({ length: Math.ceil(among.length / IN_CHUNK) }, (_, i) => among.slice(i * IN_CHUNK, (i + 1) * IN_CHUNK)) : [null]
   for (const chunk of chunks) {
@@ -87,7 +86,7 @@ export async function leadsOpen(api: SlackApi, admin: ServiceClient, conn: Leads
 }
 
 /** The channel's name as the last sync saw it, else as Slack says, else "leads". */
-export async function channelName(api: SlackApi, admin: ServiceClient, workspaceId: string, channel: string): Promise<string> {
+async function channelName(api: SlackApi, admin: ServiceClient, workspaceId: string, channel: string): Promise<string> {
   const { data } = await admin.from('slack_channels').select('name')
     .eq('workspace_id', workspaceId).eq('slack_channel_id', channel).maybeSingle()
   const stored = (data as { name?: unknown } | null)?.name

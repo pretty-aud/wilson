@@ -1,6 +1,6 @@
 // =============================================================================
-// slack-settings: the Admin terminal's Slack card, on the server
-// (CONTRACT_SLACK section 2). storage-secret's shape: a live admin with the
+// slack-settings: the Admin terminal's Slack card, on the server.
+// storage-secret's shape: a live admin with the
 // two-factor step-up (adminGuard), a per-admin limiter, a capped JSON body,
 // and one action a call.
 //
@@ -40,12 +40,12 @@ import { slackManifest, slackManifestUrl } from '../_shared/slackManifest.ts'
 import {
   connectionOf, noteSlackOutcome, secretsOf, slackState, type SlackConnectionRow, type SlackSecretsRow,
 } from '../_shared/slackConnection.ts'
-import { checkLeads, channelName } from '../_shared/slackLeads.ts'
+import { checkLeads } from '../_shared/slackLeads.ts'
 import { CHANNEL_ID_RE, isFullMember, TEAM_ID_RE, USER_ID_RE } from '../_shared/slackWire.ts'
 
 /** People read from Slack at most; channels at most. Past either, `cut` says so. */
-export const PEOPLE_MAX = 2000
-export const CHANNELS_MAX = 1000
+const PEOPLE_MAX = 2000
+const CHANNELS_MAX = 1000
 
 const SAY = {
   notLive: 'This server is not allowed to talk to Slack yet, so nothing was sent to Slack.',
@@ -61,8 +61,8 @@ const SAY = {
   writeFailed: 'WILSON could not save that just now. Nothing was half saved; try again.',
 } as const
 
-/** Slack's reasons, in words (CONTRACT_SLACK 3.3). */
-export const SLACK_WORDS: Record<SlackErrorCode, string> = {
+/** Slack's reasons, in words (the card shows the same sentences). */
+const SLACK_WORDS: Record<SlackErrorCode, string> = {
   not_live: 'This server is not allowed to talk to Slack yet.',
   invalid_auth: 'Slack did not accept the bot token. Copy the Bot User OAuth Token again (it starts with xoxb-).',
   token_revoked: 'The bot token was revoked in Slack. Reinstall the app in Slack and paste the new bot token.',

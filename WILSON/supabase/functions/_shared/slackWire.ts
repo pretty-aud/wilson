@@ -30,10 +30,10 @@ export const SLACK_EVENT_MAX_BYTES = 1024 * 1024
  * DRAIN_MAX_BYTES). This reader runs before anything is checked, so it is
  * gateway-enrol's pre-authentication bound, not the 64 MiB default.
  */
-export const SLACK_DRAIN_MAX_BYTES = 2 * 1024 * 1024
+const SLACK_DRAIN_MAX_BYTES = 2 * 1024 * 1024
 /** Where a long reply is cut (chat.postMessage takes more; 12,000 reads well). */
-export const SLACK_REPLY_MAX_CHARS = 12000
-/** A message to the assistant is 1 to 20,000 characters (CONTRACT_ASSISTANT 2.1). */
+const SLACK_REPLY_MAX_CHARS = 12000
+/** A message to the assistant is 1 to 20,000 characters (the assistant's own limit). */
 export const SLACK_MESSAGE_MAX_CHARS = 20000
 
 export const TEAM_ID_RE = /^T[A-Z0-9]{2,30}$/
@@ -151,7 +151,7 @@ export async function verifySlackSignature(input: {
  * Slack's record of a person (users.info, users.list) is a FULL member of this
  * Slack workspace: not a guest (single- or multi-channel), a bot or an app, a
  * person of another organisation (a stranger), deactivated, or Slackbot.
- * Everyone else gets no answer at all (PLAN_PART_3 3.1, PLAN_PART_5 3.5).
+ * Everyone else gets no answer at all.
  */
 export function isFullMember(u: Record<string, unknown> | null | undefined, teamId: string): boolean {
   if (!u || typeof u !== 'object') return false

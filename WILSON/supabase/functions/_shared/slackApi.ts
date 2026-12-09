@@ -15,8 +15,8 @@
 //      whatever it is asked, and answers `not_live`.
 //   2. ONE ADDRESS. Only https://slack.com/api/ is ever asked, the bot token
 //      rides in the Authorization header of those requests only, and a
-//      redirect is refused, never followed (PLAN_PART_5 3.5: "a fixed list of
-//      hosts, redirects refused").
+//      redirect is refused, never followed: a fixed list of hosts, redirects
+//      refused.
 //
 // Tests hand makeSlackApi a fake transport, or stub fetch behind the switch
 // with a trap that fails the run if a test ever reaches a real host.
@@ -25,7 +25,7 @@
 import { readEnv } from './keyVersions.ts'
 
 export const SLACK_API_BASE = 'https://slack.com/api/'
-export const SLACK_LIVE_ENV = 'WILSON_SLACK_LIVE'
+const SLACK_LIVE_ENV = 'WILSON_SLACK_LIVE'
 
 export type SlackHttpRequest = {
   url: string

@@ -5,7 +5,7 @@
 // admin's card) and slack-events (the endpoint).
 //
 // The status line's four states are decided here, once, so the card and the
-// contract (CONTRACT_SLACK 3.2) can never disagree:
+// server can never disagree:
 //   1. no token, no signing secret, or no Slack workspace: not_connected;
 //   2. the last refused delivery is later than the last accepted one: refusing;
 //   3. the last call to Slack failed: unreachable;
@@ -40,13 +40,13 @@ export type SlackSecretsRow = {
   signing_secret_hint: string | null
 }
 
-export const CONNECTION_COLUMNS =
+const CONNECTION_COLUMNS =
   'workspace_id, team_id, team_name, bot_user_id, enabled, leads_channel_id, leads_open, leads_not_admins, ' +
   'leads_checked_at, last_delivery_at, last_refused_at, last_error_code, last_error_at, last_ok_at, synced_at'
 const SECRET_COLUMNS = 'bot_token_ciphertext, bot_token_hint, signing_secret_ciphertext, signing_secret_hint'
 
 /** Thrown when a read of these tables fails: the caller answers 500 or 503, never "not connected". */
-export class SlackReadFailed extends Error {
+class SlackReadFailed extends Error {
   constructor(what: string) {
     super(`${what} could not be read`)
     this.name = 'SlackReadFailed'
@@ -78,7 +78,7 @@ export type SlackState = 'not_connected' | 'connected' | 'refusing' | 'unreachab
 
 const at = (iso: string | null | undefined): number => (iso ? Date.parse(iso) : NaN)
 
-/** The status line (CONTRACT_SLACK 3.2). */
+/** The status line: the four states, decided once. */
 export function slackState(conn: SlackConnectionRow | null, secrets: SlackSecretsRow | null): SlackState {
   if (!conn?.team_id || !conn.team_name || !secrets?.bot_token_ciphertext || !secrets.signing_secret_ciphertext) return 'not_connected'
   const refused = at(conn.last_refused_at)

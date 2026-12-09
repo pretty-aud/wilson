@@ -15,7 +15,7 @@
 // C. Where: a direct message; money asked in a project's channel answered in
 //    the asker's direct messages with one line in the channel; the last check
 //    holds back an amount the turn put in a channel reply.
-// D. The leads channel (CONTRACT_CHECK_2): a member who is not an admin, a
+// D. The leads channel: a member who is not an admin, a
 //    member who is not linked, an admin demoted between the turn and the post.
 // E. link_channel: a private project and a manager of another project refused.
 // F. No log line carries a secret, a token or the message.
@@ -330,6 +330,19 @@ describe('C. money asked in a project\'s channel', () => {
     ])
   })
 
+  it('the same in a client\'s channel: the place names the client, and the answer goes to the asker', async () => {
+    const CLIENT = 'c7000000-0000-4000-8000-000000000001'
+    const assistant = fakeAssistant(moneyScript)
+    const { slack } = await deliver(slackRequest(mention({}, { text: `<@${BOT}> what has Acme paid so far?` })), {
+      world: linked({ links: [{ slack_channel_id: 'C0ZENITH', project_id: null, client_id: CLIENT }] }), assistant,
+    })
+    expect(assistant.turns[0].who.place).toEqual({ kind: 'channel', projects: [], clients: [CLIENT] })
+    expect(slack.posts()).toEqual([
+      { channel: 'C0ZENITH', text: LINES.channelDm, thread: '1765270000.000100' },
+      { channel: 'U0SAM', text: 'The bid budget of Zenith is $80,000.', thread: undefined },
+    ])
+  })
+
   it('the last check: a channel reply that carries an amount goes to the asker instead', async () => {
     const assistant = fakeAssistant(() => 'Zenith is in Bidding at $80,000.')
     const { slack } = await deliver(slackRequest(mention()), { world: linked(zenithChannel), assistant })
@@ -372,7 +385,7 @@ const dealScript = async (who, input, deps, call) => {
   return 'I will answer you privately.'
 }
 
-describe('D. the leads channel (CONTRACT_CHECK_2)', () => {
+describe('D. the leads channel', () => {
   it('every person a linked admin: open, and a deal question is answered there', async () => {
     const { world, slack } = leadsWorld({ channelMembers: ['U0SAM', 'U0LEE'], identities: adminLinks, members: adminRows })
     const assistant = fakeAssistant(dealScript)

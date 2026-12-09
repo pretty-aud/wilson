@@ -8,7 +8,7 @@
 // versioned as keyVersions.ts says: version n is WILSON_SLACK_KEY_SECRET_V<n>,
 // a new row is sealed under the highest present). Its own so that rotating it
 // costs nothing but Slack, and rotating the AI or the storage key costs Slack
-// nothing (PLAN_PART_5 3.5). A nightly dump carries the ciphertext and never
+// nothing. A nightly dump carries the ciphertext and never
 // the key. No client ever reads a value back: only the last four characters.
 // =============================================================================
 

@@ -52,7 +52,7 @@ export type EventsDeps = {
 }
 
 /** Requests a minute from one address before the endpoint refuses (all companies' Slack traffic shares Slack's addresses). */
-export const SLACK_EVENTS_PER_MINUTE = 600
+const SLACK_EVENTS_PER_MINUTE = 600
 
 function perMinute(): number {
   const n = Number(readEnv('SLACK_EVENTS_PER_MINUTE'))

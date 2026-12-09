@@ -1,6 +1,6 @@
 // =============================================================================
 // slackLeads.test.js: the leads channel's rule and the brief's way to Slack
-// (supabase/functions/_shared/slackLeads.ts; CONTRACT_CHECK_2).
+// (supabase/functions/_shared/slackLeads.ts).
 //
 // Open only while every person in the channel (WILSON aside) is a linked,
 // live admin of the company. Not open: the brief never reaches the channel in

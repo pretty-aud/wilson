@@ -3,19 +3,19 @@
 //
 // An admin creates the company's own Slack app from it (Slack, Create an app,
 // From an app manifest), one app per company, so no token or signing secret
-// is ever shared between companies (PLAN_PART_5 3.5). slack-settings hands it
+// is ever shared between companies. slack-settings hands it
 // to the Admin terminal's card with this environment's events address filled
 // in, and with Slack's "create from manifest" link, which carries the manifest
 // only: no secret, no personal data.
 //
 // The name is "WILSON" (the owner's ruling). The permissions are the fewest
-// that work (PLAN_PART_3 section 4, PLAN_PART_5 3.5): no files:read (files
+// that work: no files:read (files
 // from Slack are not read in this version), no files:write, no
 // chat:write.public (WILSON speaks only where it was invited). Adding one later
 // needs the app reinstalled in Slack; the token stays the same.
 // =============================================================================
 
-export const SLACK_APP_NAME = 'WILSON'
+const SLACK_APP_NAME = 'WILSON'
 
 export const SLACK_BOT_SCOPES = [
   'app_mentions:read',

@@ -1,7 +1,7 @@
 // =============================================================================
 // slackSettings.test.js: the Admin terminal's Slack card on the server
 // (supabase/functions/slack-settings/index.ts), run whole through edgeHarness
-// with a fake Slack behind the environment switch. CONTRACT_SLACK section 2.
+// with a fake Slack behind the environment switch.
 //
 // The secrets are never returned, logged or echoed in an error: every answer
 // of every test below is checked for the token, the signing secret and their
