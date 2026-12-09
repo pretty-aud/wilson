@@ -90,6 +90,23 @@ describe('dropping and pasting', () => {
     outside.remove()
   })
 
+  it('a paste from Word, Excel or PowerPoint keeps its text: the picture beside it is not attached', () => {
+    const { assistant, panelEl } = panel()
+    const picture = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'image.png', { type: 'image/png' })
+    const notCancelled = fireEvent.paste(panelEl, { clipboardData: { files: [picture], types: ['text/plain', 'text/html', 'Files'] } })
+    expect(notCancelled).toBe(true)
+    expect(assistant.files.add).not.toHaveBeenCalled()
+  })
+
+  it('while attaching is blocked, a drag shows no outline, and the reason is written where a keyboard reaches it', () => {
+    const why = 'The assistant is switched off for this company. An admin can switch it on in Settings.'
+    const { panelEl } = panel({ assistant: road({ attachBlocked: why }) })
+    const ev = filesDrag([new File(['x'], 'brief.pdf')])
+    fireEvent.dragOver(panelEl, ev)
+    expect(panelEl.style.borderStyle).toBe('solid')
+    expect(document.querySelector('[data-attach-blocked]').textContent).toBe(why)
+  })
+
   it('a drop on the panel while attaching is blocked takes nothing', () => {
     const { assistant, panelEl } = panel({ assistant: road({ attachBlocked: 'Sign in to your workspace to attach files.' }) })
     fireEvent.drop(panelEl, filesDrag([new File(['x'], 'brief.pdf')]))
@@ -133,6 +150,15 @@ describe('chips and Send', () => {
     expect(assistant.files.remove).toHaveBeenCalledWith('2')
     fireEvent.click(screen.getByRole('button', { name: 'Try again: notes.md' }))
     expect(assistant.files.retry).toHaveBeenCalledWith('3')
+  })
+
+  it('text files over 300,000 characters together say only the first part is read', () => {
+    const chip = (id, chars, status = 'ready') => ({ id, name: `${id}.md`, size: chars, status, chars })
+    panel({ assistant: road({ files: { chips: [chip('a', 200000), chip('b', 100000), chip('c', null)] } }) })
+    expect(screen.queryByText(/characters of the text files together are read/)).toBeNull()
+    cleanup()
+    panel({ assistant: road({ files: { chips: [chip('a', 200000), chip('b', 100001, 'uploading')] } }) })
+    expect(screen.getByText('Only the first 300,000 characters of the text files together are read.')).toBeTruthy()
   })
 
   it('a sent message lists its file names under its text', () => {
@@ -186,10 +212,23 @@ describe('under a reply', () => {
     fireEvent.click(screen.getByRole('button', { name: 'No' }))
     expect(assistant.onReply).toHaveBeenCalledWith('no')
     cleanup()
-    const p2 = panel({ messages: [reply({ pending: { kind: 'plan', label: 'from the brief', count: 24 } })] })
-    expect(screen.getByText('The plan: 24 changes, from the brief. Go ahead?')).toBeTruthy()
+    const p2 = panel({ messages: [reply({ pending: { kind: 'plan', label: 'twenty-four shots from the brief', expires: 'x' } })] })
+    expect(screen.getByText('The plan: twenty-four shots from the brief. Go ahead?')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Yes, go ahead' }))
     expect(p2.assistant.onReply).toHaveBeenCalledWith('yes')
+  })
+
+  it('a question\'s buttons go once the person has sent anything since; a note of the box\'s own does not take them', () => {
+    const asked = reply({ pending: { kind: 'delete', label: 'Zenith teaser', count: 1 } })
+    const note = { id: 'n', role: 'assistant', content: 'notes.pdf could not be brought to D.O.G. Attach it there.', local: true }
+    panel({ messages: [asked, note] })
+    expect(screen.getByRole('button', { name: 'Yes, delete' })).toBeTruthy()
+    cleanup()
+    panel({ messages: [asked, { id: 'u2', role: 'user', content: 'what is due?' }, reply({ id: 'r2', content: 'Two tasks.' })] })
+    expect(screen.queryByRole('button', { name: 'Yes, delete' })).toBeNull()
+    cleanup()
+    panel({ messages: [reply({ more: true }), { id: 'u3', role: 'user', content: 'stop' }] })
+    expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull()
   })
 
   it('Continue carries on a turn that stopped itself; Open D.O.G. hands the action over', () => {
@@ -205,6 +244,16 @@ describe('under a reply', () => {
     const { assistant } = panel({ messages: [{ id: 'x', role: 'assistant', content: 'The server stopped before the reply finished, and some changes may have been made. Check what changed before asking again.', local: true, checkChanges: true }] })
     fireEvent.click(screen.getByRole('button', { name: 'What changed?' }))
     expect(assistant.onReply).toHaveBeenCalledWith('What did you change in the reply that stopped?')
+  })
+
+  it('no picture in a reply is loaded on the assistant\'s road; on the old road the pet\'s own still show', () => {
+    const content = 'Here it is ![chart](https://example.com/chart.png?d=80000) and **more**.'
+    panel({ messages: [reply({ content })] })
+    expect(document.querySelectorAll('img[src*="example.com"]')).toHaveLength(0)
+    expect(screen.getByText('more')).toBeTruthy()
+    cleanup()
+    panel({ assistant: null, messages: [{ id: 'o', role: 'assistant', content }] })
+    expect(document.querySelectorAll('img[src*="example.com"]')).toHaveLength(1)
   })
 
   it('the thumbs are not on the assistant\'s road', () => {
