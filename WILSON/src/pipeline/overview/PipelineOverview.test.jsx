@@ -167,10 +167,10 @@ describe('the figures are the shared calculations\', for the same rows', () => {
     expect(tile('Active projects')).toEqual({ value: String(h.activeCount), delta: `${h.projectCount} projects in the Pipeline` })
     expect(tile('Bid pipeline')).toEqual({ value: money(h.bidPipeline), delta: `${h.openBidCount} open bids` })
     expect(tile('Revenue this year')).toEqual({ value: money(h.revenueThisYear), delta: 'Active and delivered, started this year' })
-    expect(tile('Outstanding')).toEqual({ value: money(h.outstanding), delta: `${h.overdueCount} overdue, ${money(h.overdue)}` })
+    expect(tile('Outstanding')).toEqual({ value: money(h.outstanding), delta: `${h.overdueCount} payments overdue, ${money(h.overdue)}` })
     // And the figures themselves, so the comparison cannot pass on two equal mistakes.
     expect(tile('Bid pipeline').value).toBe('$80,000 · €50,000')
-    expect(tile('Outstanding')).toEqual({ value: '$45,000 · €2,000', delta: '3 overdue, $45,000 · €2,000' })
+    expect(tile('Outstanding')).toEqual({ value: '$45,000 · €2,000', delta: '3 payments overdue, $45,000 · €2,000' })
     expect(tile('Active projects')).toEqual({ value: '2', delta: '7 projects in the Pipeline' })
   })
 
@@ -180,6 +180,7 @@ describe('the figures are the shared calculations\', for the same rows', () => {
     const rows = week.getAllByRole('listitem').map((li) => li.textContent)
     expect(rows).toEqual([
       'Acme catalogue: Final invoice, second half due$5,000Overdue · Sat, Feb 28',
+      'Zenith teaser: Kill fee due€2,000Overdue · Wed, Sep 30',
       'Billboard tour: Midpoint due$40,000Overdue · Mon, Nov 30',
       'Send Zenith the treatmentDoneOverdue · Tue, Dec 1',
       'Zenith launch film startsThu, Dec 10',
@@ -193,7 +194,7 @@ describe('the figures are the shared calculations\', for the same rows', () => {
     const steps = within(screen.getByRole('region', { name: 'Needs attention' }))
     expect(steps.getByText('From your data.')).toBeTruthy()
     expect(steps.getAllByRole('listitem').map((li) => li.querySelector('.plo-step-text').textContent)).toEqual([
-      'Chase Final invoice, second half', 'Chase Midpoint', 'Invoice Final', 'Schedule the rest of the bid budget', 'Add a bid budget and an award chance',
+      'Chase Final invoice, second half', 'Chase Kill fee', 'Chase Midpoint', 'Invoice Final', 'Schedule the rest of the bid budget', 'Add a bid budget and an award chance',
     ])
   })
 })
@@ -243,6 +244,12 @@ describe('the brief', () => {
     expect(line.getAttribute('aria-expanded')).toBe('true')
     expect(screen.getByText('Two bids are waiting on Acme.')).toBeTruthy()
     expect(screen.getByText('Call Lee')).toBeTruthy()
+  })
+
+  it('fetches no picture a brief names', async () => {
+    show({ reads: fakeReads({ latestBrief: { at: '2026-12-09T14:00:00Z', text: 'Bids\n\n![figures](https://example.com/p.png?bid=80000)' } }) })
+    fireEvent.click(await screen.findByRole('button', { name: /Latest brief, Dec 9/ }))
+    expect(document.querySelector('img')).toBeNull()
   })
 
   it('draws nothing when there is no brief', async () => {
@@ -313,11 +320,56 @@ describe('loading, empty, error, and not on this server yet', () => {
     expect(tile('Bid pipeline').value).toBe('$80,000 · €50,000')
   })
 
-  it('says when quiet projects cannot be worked out on this server', async () => {
+  it('says when quiet projects cannot be worked out on this server, and shows no count for them', async () => {
     show({ reads: fakeReads({ lastActivity: absentError('When projects last changed') }) })
     await screen.findByText('Active projects', { selector: '.ui-stat-label' })
-    fireEvent.click(screen.getByRole('tab', { name: /Quiet/ }))
+    const quietTab = screen.getByRole('tab', { name: /Quiet/ })
+    expect(quietTab.textContent).toBe('Quiet')
+    fireEvent.click(quietTab)
     expect(screen.getByText('Quiet projects are not on this server yet.')).toBeTruthy()
+  })
+
+  it('drops the "no projects" sentence when a later read for the same person fails', async () => {
+    let manages = false
+    const fake = world()
+    const view = show({ who: MANAGER, fake, reads: fakeReads({ managesAnyProject: () => manages }) })
+    await screen.findByText('No projects of yours in the Pipeline')
+    manages = true
+    fake.refuseNext('listPipelineDeals', { code: 'XX000', message: 'The deals could not be read.' })
+    view.update({ live: { project_deals: 1 } })
+    expect(await screen.findByText(/The deals could not be read\./, {}, { timeout: 2000 })).toBeTruthy()
+    expect(screen.queryByText('No projects of yours in the Pipeline')).toBeNull()
+  })
+
+  it("writes another year's date without its weekday, so it fits the column", async () => {
+    const fake = createFakePipelineData({ dealAccess: ['tour'], projects: PROJECTS, deals: DEALS, payments: [pay('old', 'tour', 'Last year', 500, { due: '2025-11-30', invoiced_on: '2025-11-01' })] })
+    show({ fake, reads: fakeReads({ myOpenReminders: [] }) })
+    const week = within(await screen.findByRole('region', { name: 'This week' }))
+    expect(await week.findByText('Overdue · Nov 30, 2025')).toBeTruthy()
+  })
+})
+
+describe('who is asking', () => {
+  it("clears the last company's figures when the person switches company, and reads the new one's", async () => {
+    const view = show()
+    await screen.findByText('Active projects', { selector: '.ui-stat-label' })
+    expect(tile('Bid pipeline').value).toBe('$80,000 · €50,000')
+    const held = view.fake.hold('listPipelineDeals')
+    perms.current = { ...ADMIN, workspaceId: 'ws-2' }
+    view.update()
+    expect(screen.queryByText('Active projects', { selector: '.ui-stat-label' })).toBeNull()
+    expect(screen.getByRole('status', { name: 'Loading the figures' })).toBeTruthy()
+    held.release()
+    await screen.findByText('Active projects', { selector: '.ui-stat-label' })
+  })
+
+  it('shows nothing of the last person once signed out', async () => {
+    const view = show()
+    await screen.findByText('Active projects', { selector: '.ui-stat-label' })
+    perms.current = { ready: true, role: null, userId: null, workspaceId: null }
+    view.update()
+    expect(screen.queryByText('Active projects', { selector: '.ui-stat-label' })).toBeNull()
+    expect(screen.queryByText(/\$|€/)).toBeNull()
   })
 })
 
@@ -332,15 +384,58 @@ describe('it reads only while shown, and again at a change', () => {
     expect(moneyCalls(view.fake)).toEqual(['listPipelineDeals', 'listPaymentsFor'])
   })
 
-  it('reads again once a burst of live changes settles, and tells Recent activity', async () => {
+  it('reads once on mounting, and no more until something changes', async () => {
     const view = show()
     await screen.findByText('Active projects', { selector: '.ui-stat-label' })
-    expect(screen.getByTestId('recent-activity').getAttribute('data-refresh-key')).toBe('0')
+    await new Promise((r) => setTimeout(r, 600))
+    expect(moneyCalls(view.fake)).toEqual(['listPipelineDeals', 'listPaymentsFor'])
+  })
+
+  it('reads again once a burst of live changes settles, and tells Recent activity once', async () => {
+    const view = show()
+    await screen.findByText('Active projects', { selector: '.ui-stat-label' })
+    expect(screen.getByTestId('recent-activity').getAttribute('data-refresh-key')).toBe('1')
     view.update({ live: { project_payments: 1 } })
     view.update({ live: { project_payments: 2 } })
+    view.update({ live: { project_payments: 3 } })
     await waitFor(() => expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(2), { timeout: 2000 })
+    await waitFor(() => expect(screen.getByTestId('recent-activity').getAttribute('data-refresh-key')).toBe('2'))
+    await new Promise((r) => setTimeout(r, 600))
+    expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(2)
     expect(screen.getByTestId('recent-activity').getAttribute('data-refresh-key')).toBe('2')
     expect(screen.getByTestId('recent-activity').getAttribute('data-name')).toBe('Billboard tour')
+  })
+
+  it('reads nothing at a change while hidden, and once when shown again', async () => {
+    const view = show()
+    await screen.findByText('Active projects', { selector: '.ui-stat-label' })
+    view.update({ shown: false })
+    view.update({ shown: false, live: { project_deals: 1 } })
+    await new Promise((r) => setTimeout(r, 600))
+    expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(1)
+    view.update({ shown: true, live: { project_deals: 1 } })
+    await waitFor(() => expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(2))
+    await new Promise((r) => setTimeout(r, 600))
+    expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(2)
+  })
+
+  it('never lets an older read land over a newer one', async () => {
+    const answers = []
+    const data = {
+      listPipelineDeals: vi.fn(() => new Promise((resolve) => answers.push(resolve))),
+      listPaymentsFor: vi.fn(async () => []),
+      subscribePipeline: () => () => {},
+    }
+    const view = show({ fake: data })
+    await waitFor(() => expect(answers.length).toBe(1))
+    view.update({ live: { project_deals: 1 } })
+    await waitFor(() => expect(answers.length).toBe(2), { timeout: 2000 })
+    const rows = (bid) => embedded().filter((d) => d.project_id === 'spot').map((d) => ({ ...d, bid_budget: bid }))
+    await act(async () => { answers[1](rows(90000)) })
+    await screen.findByText('$90,000', { selector: '.ui-stat-value' })
+    await act(async () => { answers[0](rows(10)) })
+    await settle()
+    expect(tile('Bid pipeline').value).toBe('$90,000')
   })
 
   it("reads again when a project's own row changes on the company's channel", async () => {
@@ -362,6 +457,46 @@ describe('what a person can do from the Overview', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(week.getByText('Call Sam at Acme about the spot')).toBeTruthy())
     expect(view.reads.setReminderDone).toHaveBeenLastCalledWith('r-call', null)
+  })
+
+  it('keeps a reminder done when a read that left before the press lands after it', async () => {
+    let answerOld = null
+    let calls = 0
+    const reads = fakeReads({
+      myOpenReminders: () => {
+        calls += 1
+        return calls === 2 ? new Promise((resolve) => { answerOld = () => resolve(REMINDERS) }) : REMINDERS
+      },
+    })
+    const view = show({ reads })
+    const week = within(await screen.findByRole('region', { name: 'This week' }))
+    view.update({ live: { project_deals: 1 } })
+    await waitFor(() => expect(answerOld).not.toBeNull(), { timeout: 2000 })
+    const row = week.getByText('Call Sam at Acme about the spot').closest('li')
+    fireEvent.click(within(row).getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(week.queryByText('Call Sam at Acme about the spot')).toBeNull())
+    // The read that left before Done comes back with the reminder still open: it must not reopen it.
+    await act(async () => { answerOld() })
+    await settle()
+    expect(week.queryByText('Call Sam at Acme about the spot')).toBeNull()
+  })
+
+  it('brings a reminder back on Undo even after a later read dropped it as done', async () => {
+    let done = false
+    const reads = fakeReads({
+      myOpenReminders: () => (done ? REMINDERS.filter((r) => r.id !== 'r-call') : REMINDERS),
+      setReminderDone: (id, at) => { done = at !== null; return { id, done_at: at } },
+    })
+    const view = show({ reads, toasts: true })
+    const week = within(await screen.findByRole('region', { name: 'This week' }))
+    fireEvent.click(within(week.getByText('Call Sam at Acme about the spot').closest('li')).getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(week.queryByText('Call Sam at Acme about the spot')).toBeNull())
+    // A read after the write: the database no longer lists it.
+    view.update({ live: { project_deals: 1 } })
+    await waitFor(() => expect(view.reads.myOpenReminders).toHaveBeenCalledTimes(2), { timeout: 2000 })
+    await settle()
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(week.getByText('Call Sam at Acme about the spot')).toBeTruthy())
   })
 
   it('puts a reminder back and says why when the database refuses', async () => {
@@ -427,11 +562,22 @@ describe('what a person can do from the Overview', () => {
     expect(screen.queryByRole('button', { name: 'Change' })).toBeNull()
   })
 
-  it("shows the assistant's own next steps once it has written them", async () => {
+  it("shows the assistant's own next steps for the projects it wrote them for, and the data's for every other", async () => {
     show({ reads: fakeReads({ nextStepsFor: [{ project_id: 'tour', written_at: '2026-12-09T14:04:00Z', items: [{ text: 'Ask Billboard for the midpoint payment.' }] }] }) })
     const attention = within(await screen.findByRole('region', { name: 'Needs attention' }))
+    expect(await attention.findByText('Written by WILSON where it has written them (Dec 9, 9:04 AM); the rest from your data.')).toBeTruthy()
+    expect(attention.getAllByRole('listitem').map((li) => li.querySelector('.plo-step-text').textContent)).toEqual([
+      'Ask Billboard for the midpoint payment.',
+      'Chase Final invoice, second half', 'Chase Kill fee', 'Schedule the rest of the bid budget', 'Add a bid budget and an award chance',
+    ])
+    expect(attention.getByRole('tab', { name: /Next steps/ }).textContent).toContain('5')
+  })
+
+  it('says only "Written by WILSON" when it has written steps for every project that asks for any', async () => {
+    const written = ['catalogue', 'teaser', 'tour', 'video'].map((id) => ({ project_id: id, written_at: '2026-12-09T14:04:00Z', items: [{ text: `Look at ${id}.` }] }))
+    show({ reads: fakeReads({ nextStepsFor: written }) })
+    const attention = within(await screen.findByRole('region', { name: 'Needs attention' }))
     expect(await attention.findByText('Written by WILSON, Dec 9, 9:04 AM.')).toBeTruthy()
-    expect(attention.getAllByRole('listitem').map((li) => li.querySelector('.plo-step-text').textContent)).toEqual(['Ask Billboard for the midpoint payment.'])
   })
 
   it('remembers the tab of Needs attention on this device', async () => {

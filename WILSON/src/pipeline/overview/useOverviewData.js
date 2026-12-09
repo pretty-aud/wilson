@@ -5,7 +5,8 @@
 // back or something it shows changes: a deal, a payment or a next step (the
 // pane follows the company's pipeline topic and moves a number per table,
 // usePipelineLive), or a project's own row (its stage, dates, title: they
-// come on the company's channel that carries projects today). Events carry
+// come on the company's channel that carries projects today, which the
+// Overview's ProjectRowChanges follows and tells noteProjectRowChange). Events carry
 // ids only; each read is as the person, and the database decides which deals,
 // payments and next steps come back, so a project's manager gets the projects
 // they manage.
@@ -24,7 +25,6 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { usePermissions } from '../../permissions/usePermissions'
-import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
 import { usePipelineData } from '../data/PipelineDataContext'
 import { usePipelineLive } from '../PipelinePanels'
 import { isMissingCode } from '../data/errors'
@@ -41,7 +41,23 @@ const NOTHING = Object.freeze({
   deals: [], payments: [], reminders: [], lastChanges: [], nextSteps: [], quietDays: null, brief: null,
 })
 
-const START = Object.freeze({ phase: 'idle', error: null, absent: false, noMoney: false, missing: [], ...NOTHING })
+// `version` moves once at each read that lands, for whatever reads with the Overview (Recent activity).
+const START = Object.freeze({ phase: 'idle', error: null, absent: false, noMoney: false, missing: [], version: 0, ...NOTHING })
+
+/**
+ * A reminder marked Done or open again here holds on screen until a read that
+ * started after the database confirmed it has landed: a read already on its
+ * way when the person pressed Done carries the old state, and must not undo
+ * the press. `mine` maps a reminder's id to { done_at, settledAfter }.
+ */
+function withMine(list, mine, known) {
+  const out = list.map((r) => (mine.has(r.id) ? { ...r, done_at: mine.get(r.id).done_at } : r))
+  for (const [id, o] of mine) {
+    // Opened again, and the last read no longer has it (it was done there): put it back.
+    if (o.done_at === null && known.has(id) && !out.some((r) => r.id === id)) out.push({ ...known.get(id), done_at: null })
+  }
+  return out
+}
 
 /**
  * Runs an optional read: its answer; or, when the piece is not on this server
@@ -65,7 +81,6 @@ export function useOverviewData({ shown, reads = overviewReads }) {
   const perms = usePermissions()
   const data = usePipelineData()
   const live = usePipelineLive()
-  const subscribeWorkspaceEvents = useRabbit()?.subscribeWorkspaceEvents
   const ready = !!perms?.ready
   const userId = perms?.userId ?? null
   const workspaceId = perms?.workspaceId ?? null
@@ -74,24 +89,44 @@ export function useOverviewData({ shown, reads = overviewReads }) {
   const [state, setState] = useState(START)
   const seqRef = useRef(0)
   const mountedRef = useRef(false)
+  // The reminders pressed here and not yet confirmed by a later read, and
+  // every reminder row seen, so that Undo can bring one back.
+  const mineRef = useRef(new Map())
+  const knownRef = useRef(new Map())
 
   useEffect(() => {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
 
+  // Another person, another company, or signed out: nothing of the last one's
+  // stays on screen (cleared while drawing, React's pattern for state that
+  // follows a prop), and an answer still on its way for them is dropped.
+  const owner = `${userId ?? ''}:${workspaceId ?? ''}`
+  const [stateOwner, setStateOwner] = useState(owner)
+  if (stateOwner !== owner) {
+    setStateOwner(owner)
+    setState(START)
+  }
+  useEffect(() => {
+    seqRef.current += 1
+    mineRef.current = new Map()
+    knownRef.current = new Map()
+  }, [owner])
+
   const load = useCallback(async () => {
     if (!ready || !userId || !workspaceId || offline) return
     const seq = ++seqRef.current
     const stale = () => seq !== seqRef.current || !mountedRef.current
-    setState((s) => (s.phase === 'ready' ? s : { ...s, phase: 'loading' }))
+    // Try again: the words of the last failure go while the new read runs.
+    setState((s) => ({ ...s, phase: s.phase === 'ready' ? 'ready' : 'loading', error: null, absent: false }))
     try {
       if (!isAdmin && !(await reads.managesAnyProject(userId))) {
-        if (!stale()) setState({ ...START, phase: 'ready', noMoney: true })
+        if (!stale()) setState((s) => ({ ...START, phase: 'ready', noMoney: true, version: s.version + 1 }))
         return
       }
       const missing = []
-      const [deals, reminders, quietDays, brief] = await Promise.all([
+      const [deals, readReminders, quietDays, brief] = await Promise.all([
         data.listPipelineDeals(),
         optional(() => reads.myOpenReminders(), [], 'your reminders', missing),
         optional(() => reads.quietDays(workspaceId), null, 'the quiet-days setting', missing),
@@ -107,16 +142,22 @@ export function useOverviewData({ shown, reads = overviewReads }) {
         ids.length ? optional(() => reads.nextStepsFor(ids), [], "the assistant's next steps", missing) : [],
       ])
       if (stale()) return
-      setState({
-        phase: 'ready', error: null, absent: false, noMoney: false, missing,
-        deals, payments, reminders, quietDays, brief, lastChanges, nextSteps,
-      })
+      const reminders = Array.isArray(readReminders) ? readReminders : []
+      for (const r of reminders) if (r?.id) knownRef.current.set(r.id, r)
+      // A press confirmed before this read started is in its answer now.
+      for (const [id, o] of mineRef.current) if (o.settledAfter !== null && seq > o.settledAfter) mineRef.current.delete(id)
+      setState((s) => ({
+        phase: 'ready', error: null, absent: false, noMoney: false, missing, version: s.version + 1,
+        deals, payments, quietDays, brief, lastChanges, nextSteps,
+        reminders: withMine(reminders, mineRef.current, knownRef.current),
+      }))
     } catch (err) {
       if (stale()) return
       const absent = isAbsent(err)
       setState((s) => ({
         ...s,
         phase: s.phase === 'ready' ? 'ready' : 'error',
+        noMoney: false,
         absent,
         error: absent ? 'The Pipeline is not on this server yet.' : (err?.message || 'The Pipeline could not be read.'),
       }))
@@ -130,13 +171,10 @@ export function useOverviewData({ shown, reads = overviewReads }) {
 
   // A change while on screen: read again once the burst settles. A change
   // while hidden is caught by the read above when the Overview comes back.
+  // A project's own row changing is told by noteProjectRowChange (the
+  // Overview's ProjectRowChanges follows the company's channel for it).
   const [projectsMoved, setProjectsMoved] = useState(0)
-  useEffect(() => {
-    if (!shown || typeof subscribeWorkspaceEvents !== 'function') return undefined
-    return subscribeWorkspaceEvents((event) => {
-      if (event?.table === 'projects' || event?.op === 'RESYNC') setProjectsMoved((n) => n + 1)
-    })
-  }, [shown, subscribeWorkspaceEvents])
+  const noteProjectRowChange = useCallback(() => setProjectsMoved((n) => n + 1), [])
   const liveKey = LIVE_TABLES.reduce((n, table) => n + (live[table] || 0), projectsMoved)
   const liveRef = useRef(liveKey)
   useEffect(() => {
@@ -150,14 +188,17 @@ export function useOverviewData({ shown, reads = overviewReads }) {
   /** Mark a reminder done, or open again (done = false): at once on screen; put back if the database refuses. */
   const setReminderDone = useCallback(async (id, done) => {
     const at = done ? new Date().toISOString() : null
-    // Refused: open again (done) or done again (Undo), whichever it was.
-    const back = done ? null : new Date().toISOString()
-    const put = (doneAt) => setState((s) => ({ ...s, reminders: s.reminders.map((r) => (r.id === id ? { ...r, done_at: doneAt } : r)) }))
-    put(at)
+    const mine = { done_at: at, settledAfter: null }
+    mineRef.current.set(id, mine)
+    setState((s) => ({ ...s, reminders: withMine(s.reminders, mineRef.current, knownRef.current) }))
     try {
       await reads.setReminderDone(id, at)
+      // Confirmed: held until a read that starts from now on has landed.
+      if (mineRef.current.get(id) === mine) mine.settledAfter = seqRef.current
     } catch (err) {
-      put(back)
+      // Refused: back as it was, open (a Done refused) or done (an Undo refused).
+      if (mineRef.current.get(id) === mine) mineRef.current.set(id, { done_at: done ? null : new Date().toISOString(), settledAfter: seqRef.current })
+      setState((s) => ({ ...s, reminders: withMine(s.reminders, mineRef.current, knownRef.current) }))
       throw err
     }
   }, [reads])
@@ -169,5 +210,5 @@ export function useOverviewData({ shown, reads = overviewReads }) {
     return saved
   }, [reads, workspaceId])
 
-  return { ...state, isAdmin, offline, liveKey, reload: load, setReminderDone, saveQuietDays }
+  return { ...state, isAdmin, offline, liveKey, reload: load, setReminderDone, saveQuietDays, noteProjectRowChange }
 }

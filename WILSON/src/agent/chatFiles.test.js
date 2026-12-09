@@ -44,10 +44,18 @@ describe('reading a file', () => {
     expect(got.refused).toBeTruthy()
   })
 
-  it('a long text file is taken, and marked as cut', async () => {
+  it('a "text" file holding a NUL byte is not text, whatever its name says', async () => {
+    const f = new File([new Uint8Array([0x48, 0x00, 0x49])], 'shot.txt', { type: 'text/plain' })
+    const got = await readChatFile(f)
+    expect(got.refused.message).toBe('shot.txt is not a PDF, an image (PNG, JPEG, GIF or WebP) or a text file.')
+  })
+
+  it('a text file is taken with its length in characters, counted as the server counts them', async () => {
     const f = new File(['x'.repeat(400010)], 'notes.md', { type: 'text/markdown' })
-    expect(await readChatFile(f)).toEqual({ kind: chatFileKind('notes.md'), cut: true })
-    expect(await readChatFile(new File(['short'], 'a.txt'))).toMatchObject({ cut: false })
+    expect(await readChatFile(f)).toEqual({ kind: chatFileKind('notes.md'), chars: 400010 })
+    // UTF-8 "é" is two bytes and one character.
+    expect(await readChatFile(new File(['café'], 'a.txt'))).toMatchObject({ chars: 4 })
+    expect(await readChatFile(new File([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d])], 'a.pdf'))).toMatchObject({ chars: null })
   })
 })
 
@@ -72,6 +80,21 @@ describe('uploading', () => {
     const other = fakeBucket({ data: null, error: { statusCode: '403', message: 'new row violates row-level security policy' } })
     await expect(uploadChatFile({ userId: U, conversation: C, file: new File(['x'], 'reel.pdf'), kind: chatFileKind('reel.pdf'), client: other.client }))
       .rejects.toThrow(uploadFailedWords('reel.pdf'))
+  })
+
+  it('the bucket\'s cap is said in the limits file\'s words, not as a failed upload', async () => {
+    const calls = []
+    const client = { rpc: async (fn) => { calls.push(fn); return { data: 50, error: null } }, storage: { from: () => ({ upload: async () => ({ data: null, error: { statusCode: '403', message: 'new row violates row-level security policy' } }) }) } }
+    await expect(uploadChatFile({ userId: U, conversation: C, file: new File(['x'], 'a.pdf'), kind: chatFileKind('a.pdf'), client }))
+      .rejects.toThrow('You have 50 files in the chat from the last day, the most it holds. Each leaves a day after it was attached.')
+    expect(calls).toEqual(['assistant_files_today'])
+  })
+
+  it('no person yet: the sentence asks for a sign-in, and nothing is uploaded', async () => {
+    const { client, calls } = fakeBucket()
+    await expect(uploadChatFile({ userId: null, conversation: C, file: new File(['x'], 'a.pdf'), kind: chatFileKind('a.pdf'), client }))
+      .rejects.toThrow('Sign in to your workspace to attach files.')
+    expect(calls).toHaveLength(0)
   })
 
   it('a made-up conversation never shapes a path', async () => {

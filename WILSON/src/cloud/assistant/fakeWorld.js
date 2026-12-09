@@ -254,7 +254,7 @@ function record(world, who, table, action, row, diff) {
   world.tables.edit_history.push({
     id: world.tables.edit_history.length + 1, workspace_id: who.workspaceId, entity_type: table, entity_id: row.id,
     action, diff: clone(diff), project_id: projectOfRow(world, table, row), created_at: new Date().toISOString(),
-    actor_user_id: who.userId, via: m.via, turn_id: m.turn, is_money: MONEY_TABLES.has(table),
+    actor_user_id: who.userId, actor_label: 'Test', via: m.via, turn_id: m.turn, is_money: MONEY_TABLES.has(table),
   })
 }
 
@@ -296,6 +296,17 @@ function project_(row, columns) {
 }
 
 /** A PersonDb that answers as the database would answer `who`. `log` keeps every call. */
+/** Tables whose INSERT and UPDATE are granted by column (0143). */
+const COLUMN_GRANTS = {
+  project_deals: { insert: ['id', 'project_id', 'bid_budget', 'actual_budget', 'award_chance'], update: ['bid_budget', 'actual_budget', 'award_chance'] },
+  project_payments: { insert: ['id', 'project_id', 'label', 'amount', 'due', 'invoiced_on', 'paid_on', 'sort_order'], update: ['label', 'amount', 'due', 'invoiced_on', 'paid_on', 'sort_order'] },
+  project_links: { insert: ['id', 'project_id', 'label', 'url', 'sort_order'], update: ['label', 'url', 'sort_order'] },
+}
+function grantRefusal(table, verb, keys) {
+  const g = COLUMN_GRANTS[table]?.[verb]
+  if (g && keys.some((k) => !g.includes(k))) throw new DbRefused('rls', `permission denied for table ${table}`, '42501')
+}
+
 export function personDb(world, who, opts = {}) {
   const log = []
   const missingFns = new Set(opts.missingFns ?? [])
@@ -309,10 +320,12 @@ export function personDb(world, who, opts = {}) {
       return sorted.slice(0, q.limit ?? 1000).map((r) => project_(r, q.columns))
     },
     async insert(table, row, returning) {
+      grantRefusal(table, 'insert', Object.keys(row))
       log.push(['insert', table, row])
       const rows = rowsOf(world, table)
       const full = { id: row.id ?? newId(), deleted_at: null, ...row }
       if (OWNER_TABLES.has(table)) full.user_id = who.userId
+      if (table === 'reminders') Object.assign(full, { project_id: null, client_id: null, done_at: null, ...row })
       if (table === 'projects') {
         // projects_insert: company admins and managers; the creator is seated as manager (0020).
         const role = member(world, who.userId, who.workspaceId)?.app_role
@@ -330,6 +343,8 @@ export function personDb(world, who, opts = {}) {
     },
     async upsert(table, row, conflict, returning) {
       log.push(['upsert', table, row])
+      // PostgREST's DO UPDATE sets every column sent, the conflict column too: a grant by column refuses it.
+      if (COLUMN_GRANTS[table]) throw new DbRefused('rls', `permission denied for table ${table}`, '42501')
       const rows = rowsOf(world, table)
       const existing = rows.find((r) => r[conflict] === row[conflict])
       if (existing) {
@@ -344,6 +359,7 @@ export function personDb(world, who, opts = {}) {
     },
     async update(table, id, patch, returning) {
       log.push(['update', table, id, patch])
+      grantRefusal(table, 'update', Object.keys(patch))
       const row = rowsOf(world, table).find((r) => r.id === id)
       if (!row || !canSee(world, who, table, row) || !canWrite(world, who, table, row)) return null
       for (const k of Object.keys(patch)) if (!(k in row)) throw new DbRefused('missing', `column "${k}" does not exist`, '42703')

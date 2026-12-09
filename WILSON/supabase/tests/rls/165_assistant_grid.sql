@@ -6,18 +6,22 @@
 -- of people. Do not edit by hand: change the generator and run
 --   ASSISTANT_GRID_WRITE=1 npx vitest run src/cloud/assistant/gridSuite.test.js
 --
--- A. Every column the field description names exists on its table.
+-- A. Every column the field description names exists on its table (an
+--    optional one only where this branch's migrations add it: 0141, 0150).
 -- B. project_access_verdict answers each of the role table's people as the
 --    executor reads them: admin; company manager without and with the manager
 --    seat; a project's manager who is a basic user company-wide; reviewer;
 --    basic user (member seat); a member of another company.
--- C. Each person reads and changes each kind with the data layer's own
+-- C. Each person reads each kind, and changes each kind but projects (whose
+--    write and money columns are B's verdict), with the data layer's own
 --    statement shapes. A reviewer's change of the production kinds follows
---    build 6's rule once its migration 0151 is recorded (the suite reads it).
+--    build 6's rule once 0151 has restated can_write_production_items (the
+--    suite compares its body with the one 0150 pins). Clients and client
+--    links are 0141's own suite.
 -- =============================================================================
 
 BEGIN;
-SELECT plan(214);
+SELECT plan(221);
 
 SELECT * FROM tests.rls_setup();
 
@@ -82,9 +86,11 @@ EXCEPTION WHEN insufficient_privilege THEN
   RETURN 'refused';
 END;
 $f$;
--- Whether build 6's reviewer rule (migration 0151) is recorded; read with the suite owner's rights.
-CREATE FUNCTION public.t165_after6() RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $f$
-  SELECT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '0151')
+-- Whether build 6's reviewer rule (migration 0151) is in force: 0151 restates
+-- can_write_production_items, so its body is no longer the one 0150 pins.
+CREATE FUNCTION public.t165_after6() RETURNS boolean LANGUAGE sql STABLE AS $f$
+  SELECT coalesce((SELECT md5(replace(prosrc, chr(13), '')) IS DISTINCT FROM '91499eba644de6058447af1f16a366d2'
+                     FROM pg_proc WHERE oid = to_regprocedure('public.can_write_production_items(uuid)')), false)
 $f$;
 GRANT EXECUTE ON FUNCTION public.t165_as(uuid, text, uuid), public.t165_n(text), public.t165_w(text), public.t165_after6() TO authenticated;
 
@@ -92,6 +98,8 @@ GRANT EXECUTE ON FUNCTION public.t165_as(uuid, text, uuid), public.t165_n(text),
 
 SELECT has_column('public', 'projects', 'title', 'A: projects.title is a column the assistant names');
 SELECT has_column('public', 'projects', 'status', 'A: projects.status is a column the assistant names');
+SELECT has_column('public', 'projects', 'sales_stage', 'A: projects.sales_stage is a column the assistant names');
+SELECT has_column('public', 'projects', 'client_id', 'A: projects.client_id is a column the assistant names');
 SELECT has_column('public', 'projects', 'client_name', 'A: projects.client_name is a column the assistant names');
 SELECT has_column('public', 'projects', 'project_type', 'A: projects.project_type is a column the assistant names');
 SELECT has_column('public', 'projects', 'start_date', 'A: projects.start_date is a column the assistant names');
@@ -134,12 +142,14 @@ SELECT has_column('public', 'assets', 'description', 'A: assets.description is a
 SELECT has_column('public', 'assets', 'start_date', 'A: assets.start_date is a column the assistant names');
 SELECT has_column('public', 'assets', 'due_date', 'A: assets.due_date is a column the assistant names');
 SELECT has_column('public', 'assets', 'phase_id', 'A: assets.phase_id is a column the assistant names');
+SELECT has_column('public', 'assets', 'assignee_id', 'A: assets.assignee_id is a column the assistant names');
 SELECT has_column('public', 'scenes', 'name', 'A: scenes.name is a column the assistant names');
 SELECT has_column('public', 'scenes', 'status', 'A: scenes.status is a column the assistant names');
 SELECT has_column('public', 'scenes', 'description', 'A: scenes.description is a column the assistant names');
 SELECT has_column('public', 'scenes', 'notes', 'A: scenes.notes is a column the assistant names');
 SELECT has_column('public', 'scenes', 'start_date', 'A: scenes.start_date is a column the assistant names');
 SELECT has_column('public', 'scenes', 'end_date', 'A: scenes.end_date is a column the assistant names');
+SELECT has_column('public', 'scenes', 'assignee_id', 'A: scenes.assignee_id is a column the assistant names');
 SELECT has_column('public', 'scenes', 'scene_number', 'A: scenes.scene_number is a column the assistant names');
 SELECT has_column('public', 'scenes', 'type', 'A: scenes.type is a column the assistant names');
 SELECT has_column('public', 'shots', 'name', 'A: shots.name is a column the assistant names');
@@ -148,6 +158,7 @@ SELECT has_column('public', 'shots', 'description', 'A: shots.description is a c
 SELECT has_column('public', 'shots', 'notes', 'A: shots.notes is a column the assistant names');
 SELECT has_column('public', 'shots', 'start_date', 'A: shots.start_date is a column the assistant names');
 SELECT has_column('public', 'shots', 'end_date', 'A: shots.end_date is a column the assistant names');
+SELECT has_column('public', 'shots', 'assignee_id', 'A: shots.assignee_id is a column the assistant names');
 SELECT has_column('public', 'shots', 'scene_id', 'A: shots.scene_id is a column the assistant names');
 SELECT has_column('public', 'shots', 'shot_number', 'A: shots.shot_number is a column the assistant names');
 SELECT has_column('public', 'shots', 'framing', 'A: shots.framing is a column the assistant names');
@@ -158,12 +169,14 @@ SELECT has_column('public', 'levels', 'description', 'A: levels.description is a
 SELECT has_column('public', 'levels', 'notes', 'A: levels.notes is a column the assistant names');
 SELECT has_column('public', 'levels', 'start_date', 'A: levels.start_date is a column the assistant names');
 SELECT has_column('public', 'levels', 'end_date', 'A: levels.end_date is a column the assistant names');
+SELECT has_column('public', 'levels', 'assignee_id', 'A: levels.assignee_id is a column the assistant names');
 SELECT has_column('public', 'experiences', 'name', 'A: experiences.name is a column the assistant names');
 SELECT has_column('public', 'experiences', 'status', 'A: experiences.status is a column the assistant names');
 SELECT has_column('public', 'experiences', 'description', 'A: experiences.description is a column the assistant names');
 SELECT has_column('public', 'experiences', 'notes', 'A: experiences.notes is a column the assistant names');
 SELECT has_column('public', 'experiences', 'start_date', 'A: experiences.start_date is a column the assistant names');
 SELECT has_column('public', 'experiences', 'end_date', 'A: experiences.end_date is a column the assistant names');
+SELECT has_column('public', 'experiences', 'assignee_id', 'A: experiences.assignee_id is a column the assistant names');
 
 -- ── B. The verdict, as each person ───────────────────────────────────────────
 
@@ -186,7 +199,7 @@ SELECT is((SELECT jsonb_build_object('company_role', v.company_role, 'seat', v.s
 -- ── C. Reading and changing each kind, as each person ───────────────────────
 
 SELECT public.t165_as('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'admin', '11111111-1111-1111-1111-111111111111');
-SELECT is(public.t165_n('SELECT id, title, status, client_name, project_type, start_date, end_date, description, producer_id, director_id, budget_currency, is_private FROM public.projects WHERE id = ''aaaa1111-0000-0000-0000-000000000001'''), '1', 'C: admin reads projects');
+SELECT is(public.t165_n('SELECT id, title, status, sales_stage, client_id, client_name, project_type, start_date, end_date, description, producer_id, director_id, budget_currency, is_private FROM public.projects WHERE id = ''aaaa1111-0000-0000-0000-000000000001'''), '1', 'C: admin reads projects');
 SELECT is(public.t165_n('SELECT id, name, status, description, start_date, end_date, parent_phase_id FROM public.phases WHERE id = ''16500000-0000-4000-8000-0000000000e1'''), '1', 'C: admin reads phases');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.phases SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e1'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: admin changes phases');
 SELECT is(public.t165_n('SELECT id, title, date, description, phase_id FROM public.milestones WHERE id = ''16500000-0000-4000-8000-0000000000e2'''), '1', 'C: admin reads milestones');
@@ -195,18 +208,18 @@ SELECT is(public.t165_n('SELECT id, title, status, priority, assignee_id, review
 SELECT is(public.t165_w('WITH u AS (UPDATE public.tasks SET title = title WHERE id = ''16500000-0000-4000-8000-0000000000e3'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: admin changes tasks');
 SELECT is(public.t165_n('SELECT id, task_id, label, url FROM public.task_links WHERE id = ''16500000-0000-4000-8000-0000000000e4'''), '1', 'C: admin reads task_links');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.task_links SET label = label WHERE id = ''16500000-0000-4000-8000-0000000000e4'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: admin changes task_links');
-SELECT is(public.t165_n('SELECT id, name, type, status, description, start_date, due_date, phase_id FROM public.assets WHERE id = ''16500000-0000-4000-8000-0000000000e5'''), '1', 'C: admin reads assets');
+SELECT is(public.t165_n('SELECT id, name, type, status, description, start_date, due_date, phase_id, assignee_id FROM public.assets WHERE id = ''16500000-0000-4000-8000-0000000000e5'''), '1', 'C: admin reads assets');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.assets SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e5'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: admin changes assets');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, scene_number, type FROM public.scenes WHERE id = ''16500000-0000-4000-8000-0000000000e6'''), '1', 'C: admin reads scenes');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id, scene_number, type FROM public.scenes WHERE id = ''16500000-0000-4000-8000-0000000000e6'''), '1', 'C: admin reads scenes');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.scenes SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e6'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: admin changes scenes');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, scene_id, shot_number, framing, camera_movement FROM public.shots WHERE id = ''16500000-0000-4000-8000-0000000000e7'''), '1', 'C: admin reads shots');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id, scene_id, shot_number, framing, camera_movement FROM public.shots WHERE id = ''16500000-0000-4000-8000-0000000000e7'''), '1', 'C: admin reads shots');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.shots SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e7'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: admin changes shots');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date FROM public.levels WHERE id = ''16500000-0000-4000-8000-0000000000e8'''), '1', 'C: admin reads levels');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id FROM public.levels WHERE id = ''16500000-0000-4000-8000-0000000000e8'''), '1', 'C: admin reads levels');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.levels SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e8'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: admin changes levels');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date FROM public.experiences WHERE id = ''16500000-0000-4000-8000-0000000000e9'''), '1', 'C: admin reads experiences');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id FROM public.experiences WHERE id = ''16500000-0000-4000-8000-0000000000e9'''), '1', 'C: admin reads experiences');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.experiences SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e9'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: admin changes experiences');
 SELECT public.t165_as('16500000-0000-4000-8000-0000000000c1', 'manager', '11111111-1111-1111-1111-111111111111');
-SELECT is(public.t165_n('SELECT id, title, status, client_name, project_type, start_date, end_date, description, producer_id, director_id, budget_currency, is_private FROM public.projects WHERE id = ''aaaa1111-0000-0000-0000-000000000001'''), '1', 'C: cmgr reads projects');
+SELECT is(public.t165_n('SELECT id, title, status, sales_stage, client_id, client_name, project_type, start_date, end_date, description, producer_id, director_id, budget_currency, is_private FROM public.projects WHERE id = ''aaaa1111-0000-0000-0000-000000000001'''), '1', 'C: cmgr reads projects');
 SELECT is(public.t165_n('SELECT id, name, status, description, start_date, end_date, parent_phase_id FROM public.phases WHERE id = ''16500000-0000-4000-8000-0000000000e1'''), '1', 'C: cmgr reads phases');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.phases SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e1'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: cmgr changes phases');
 SELECT is(public.t165_n('SELECT id, title, date, description, phase_id FROM public.milestones WHERE id = ''16500000-0000-4000-8000-0000000000e2'''), '1', 'C: cmgr reads milestones');
@@ -215,18 +228,18 @@ SELECT is(public.t165_n('SELECT id, title, status, priority, assignee_id, review
 SELECT is(public.t165_w('WITH u AS (UPDATE public.tasks SET title = title WHERE id = ''16500000-0000-4000-8000-0000000000e3'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: cmgr changes tasks');
 SELECT is(public.t165_n('SELECT id, task_id, label, url FROM public.task_links WHERE id = ''16500000-0000-4000-8000-0000000000e4'''), '1', 'C: cmgr reads task_links');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.task_links SET label = label WHERE id = ''16500000-0000-4000-8000-0000000000e4'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: cmgr changes task_links');
-SELECT is(public.t165_n('SELECT id, name, type, status, description, start_date, due_date, phase_id FROM public.assets WHERE id = ''16500000-0000-4000-8000-0000000000e5'''), '1', 'C: cmgr reads assets');
+SELECT is(public.t165_n('SELECT id, name, type, status, description, start_date, due_date, phase_id, assignee_id FROM public.assets WHERE id = ''16500000-0000-4000-8000-0000000000e5'''), '1', 'C: cmgr reads assets');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.assets SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e5'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: cmgr changes assets');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, scene_number, type FROM public.scenes WHERE id = ''16500000-0000-4000-8000-0000000000e6'''), '1', 'C: cmgr reads scenes');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id, scene_number, type FROM public.scenes WHERE id = ''16500000-0000-4000-8000-0000000000e6'''), '1', 'C: cmgr reads scenes');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.scenes SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e6'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: cmgr changes scenes');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, scene_id, shot_number, framing, camera_movement FROM public.shots WHERE id = ''16500000-0000-4000-8000-0000000000e7'''), '1', 'C: cmgr reads shots');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id, scene_id, shot_number, framing, camera_movement FROM public.shots WHERE id = ''16500000-0000-4000-8000-0000000000e7'''), '1', 'C: cmgr reads shots');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.shots SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e7'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: cmgr changes shots');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date FROM public.levels WHERE id = ''16500000-0000-4000-8000-0000000000e8'''), '1', 'C: cmgr reads levels');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id FROM public.levels WHERE id = ''16500000-0000-4000-8000-0000000000e8'''), '1', 'C: cmgr reads levels');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.levels SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e8'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: cmgr changes levels');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date FROM public.experiences WHERE id = ''16500000-0000-4000-8000-0000000000e9'''), '1', 'C: cmgr reads experiences');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id FROM public.experiences WHERE id = ''16500000-0000-4000-8000-0000000000e9'''), '1', 'C: cmgr reads experiences');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.experiences SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e9'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: cmgr changes experiences');
 SELECT public.t165_as('16500000-0000-4000-8000-0000000000c2', 'manager', '11111111-1111-1111-1111-111111111111');
-SELECT is(public.t165_n('SELECT id, title, status, client_name, project_type, start_date, end_date, description, producer_id, director_id, budget_currency, is_private FROM public.projects WHERE id = ''aaaa1111-0000-0000-0000-000000000001'''), '1', 'C: cmgr_seat reads projects');
+SELECT is(public.t165_n('SELECT id, title, status, sales_stage, client_id, client_name, project_type, start_date, end_date, description, producer_id, director_id, budget_currency, is_private FROM public.projects WHERE id = ''aaaa1111-0000-0000-0000-000000000001'''), '1', 'C: cmgr_seat reads projects');
 SELECT is(public.t165_n('SELECT id, name, status, description, start_date, end_date, parent_phase_id FROM public.phases WHERE id = ''16500000-0000-4000-8000-0000000000e1'''), '1', 'C: cmgr_seat reads phases');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.phases SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e1'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: cmgr_seat changes phases');
 SELECT is(public.t165_n('SELECT id, title, date, description, phase_id FROM public.milestones WHERE id = ''16500000-0000-4000-8000-0000000000e2'''), '1', 'C: cmgr_seat reads milestones');
@@ -235,18 +248,18 @@ SELECT is(public.t165_n('SELECT id, title, status, priority, assignee_id, review
 SELECT is(public.t165_w('WITH u AS (UPDATE public.tasks SET title = title WHERE id = ''16500000-0000-4000-8000-0000000000e3'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: cmgr_seat changes tasks');
 SELECT is(public.t165_n('SELECT id, task_id, label, url FROM public.task_links WHERE id = ''16500000-0000-4000-8000-0000000000e4'''), '1', 'C: cmgr_seat reads task_links');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.task_links SET label = label WHERE id = ''16500000-0000-4000-8000-0000000000e4'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: cmgr_seat changes task_links');
-SELECT is(public.t165_n('SELECT id, name, type, status, description, start_date, due_date, phase_id FROM public.assets WHERE id = ''16500000-0000-4000-8000-0000000000e5'''), '1', 'C: cmgr_seat reads assets');
+SELECT is(public.t165_n('SELECT id, name, type, status, description, start_date, due_date, phase_id, assignee_id FROM public.assets WHERE id = ''16500000-0000-4000-8000-0000000000e5'''), '1', 'C: cmgr_seat reads assets');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.assets SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e5'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: cmgr_seat changes assets');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, scene_number, type FROM public.scenes WHERE id = ''16500000-0000-4000-8000-0000000000e6'''), '1', 'C: cmgr_seat reads scenes');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id, scene_number, type FROM public.scenes WHERE id = ''16500000-0000-4000-8000-0000000000e6'''), '1', 'C: cmgr_seat reads scenes');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.scenes SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e6'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: cmgr_seat changes scenes');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, scene_id, shot_number, framing, camera_movement FROM public.shots WHERE id = ''16500000-0000-4000-8000-0000000000e7'''), '1', 'C: cmgr_seat reads shots');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id, scene_id, shot_number, framing, camera_movement FROM public.shots WHERE id = ''16500000-0000-4000-8000-0000000000e7'''), '1', 'C: cmgr_seat reads shots');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.shots SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e7'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: cmgr_seat changes shots');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date FROM public.levels WHERE id = ''16500000-0000-4000-8000-0000000000e8'''), '1', 'C: cmgr_seat reads levels');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id FROM public.levels WHERE id = ''16500000-0000-4000-8000-0000000000e8'''), '1', 'C: cmgr_seat reads levels');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.levels SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e8'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: cmgr_seat changes levels');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date FROM public.experiences WHERE id = ''16500000-0000-4000-8000-0000000000e9'''), '1', 'C: cmgr_seat reads experiences');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id FROM public.experiences WHERE id = ''16500000-0000-4000-8000-0000000000e9'''), '1', 'C: cmgr_seat reads experiences');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.experiences SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e9'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: cmgr_seat changes experiences');
 SELECT public.t165_as('16500000-0000-4000-8000-0000000000c3', 'user', '11111111-1111-1111-1111-111111111111');
-SELECT is(public.t165_n('SELECT id, title, status, client_name, project_type, start_date, end_date, description, producer_id, director_id, budget_currency, is_private FROM public.projects WHERE id = ''aaaa1111-0000-0000-0000-000000000001'''), '1', 'C: pm_basic reads projects');
+SELECT is(public.t165_n('SELECT id, title, status, sales_stage, client_id, client_name, project_type, start_date, end_date, description, producer_id, director_id, budget_currency, is_private FROM public.projects WHERE id = ''aaaa1111-0000-0000-0000-000000000001'''), '1', 'C: pm_basic reads projects');
 SELECT is(public.t165_n('SELECT id, name, status, description, start_date, end_date, parent_phase_id FROM public.phases WHERE id = ''16500000-0000-4000-8000-0000000000e1'''), '1', 'C: pm_basic reads phases');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.phases SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e1'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: pm_basic changes phases');
 SELECT is(public.t165_n('SELECT id, title, date, description, phase_id FROM public.milestones WHERE id = ''16500000-0000-4000-8000-0000000000e2'''), '1', 'C: pm_basic reads milestones');
@@ -255,18 +268,18 @@ SELECT is(public.t165_n('SELECT id, title, status, priority, assignee_id, review
 SELECT is(public.t165_w('WITH u AS (UPDATE public.tasks SET title = title WHERE id = ''16500000-0000-4000-8000-0000000000e3'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: pm_basic changes tasks');
 SELECT is(public.t165_n('SELECT id, task_id, label, url FROM public.task_links WHERE id = ''16500000-0000-4000-8000-0000000000e4'''), '1', 'C: pm_basic reads task_links');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.task_links SET label = label WHERE id = ''16500000-0000-4000-8000-0000000000e4'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: pm_basic changes task_links');
-SELECT is(public.t165_n('SELECT id, name, type, status, description, start_date, due_date, phase_id FROM public.assets WHERE id = ''16500000-0000-4000-8000-0000000000e5'''), '1', 'C: pm_basic reads assets');
+SELECT is(public.t165_n('SELECT id, name, type, status, description, start_date, due_date, phase_id, assignee_id FROM public.assets WHERE id = ''16500000-0000-4000-8000-0000000000e5'''), '1', 'C: pm_basic reads assets');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.assets SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e5'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: pm_basic changes assets');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, scene_number, type FROM public.scenes WHERE id = ''16500000-0000-4000-8000-0000000000e6'''), '1', 'C: pm_basic reads scenes');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id, scene_number, type FROM public.scenes WHERE id = ''16500000-0000-4000-8000-0000000000e6'''), '1', 'C: pm_basic reads scenes');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.scenes SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e6'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: pm_basic changes scenes');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, scene_id, shot_number, framing, camera_movement FROM public.shots WHERE id = ''16500000-0000-4000-8000-0000000000e7'''), '1', 'C: pm_basic reads shots');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id, scene_id, shot_number, framing, camera_movement FROM public.shots WHERE id = ''16500000-0000-4000-8000-0000000000e7'''), '1', 'C: pm_basic reads shots');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.shots SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e7'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: pm_basic changes shots');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date FROM public.levels WHERE id = ''16500000-0000-4000-8000-0000000000e8'''), '1', 'C: pm_basic reads levels');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id FROM public.levels WHERE id = ''16500000-0000-4000-8000-0000000000e8'''), '1', 'C: pm_basic reads levels');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.levels SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e8'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: pm_basic changes levels');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date FROM public.experiences WHERE id = ''16500000-0000-4000-8000-0000000000e9'''), '1', 'C: pm_basic reads experiences');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id FROM public.experiences WHERE id = ''16500000-0000-4000-8000-0000000000e9'''), '1', 'C: pm_basic reads experiences');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.experiences SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e9'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: pm_basic changes experiences');
 SELECT public.t165_as('16500000-0000-4000-8000-0000000000c4', 'user', '11111111-1111-1111-1111-111111111111');
-SELECT is(public.t165_n('SELECT id, title, status, client_name, project_type, start_date, end_date, description, producer_id, director_id, budget_currency, is_private FROM public.projects WHERE id = ''aaaa1111-0000-0000-0000-000000000001'''), '1', 'C: reviewer reads projects');
+SELECT is(public.t165_n('SELECT id, title, status, sales_stage, client_id, client_name, project_type, start_date, end_date, description, producer_id, director_id, budget_currency, is_private FROM public.projects WHERE id = ''aaaa1111-0000-0000-0000-000000000001'''), '1', 'C: reviewer reads projects');
 SELECT is(public.t165_n('SELECT id, name, status, description, start_date, end_date, parent_phase_id FROM public.phases WHERE id = ''16500000-0000-4000-8000-0000000000e1'''), '1', 'C: reviewer reads phases');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.phases SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e1'' RETURNING 1) SELECT count(*) FROM u'), 'refused', 'C: reviewer cannot change phases');
 SELECT is(public.t165_n('SELECT id, title, date, description, phase_id FROM public.milestones WHERE id = ''16500000-0000-4000-8000-0000000000e2'''), '1', 'C: reviewer reads milestones');
@@ -275,18 +288,18 @@ SELECT is(public.t165_n('SELECT id, title, status, priority, assignee_id, review
 SELECT is(public.t165_w('WITH u AS (UPDATE public.tasks SET title = title WHERE id = ''16500000-0000-4000-8000-0000000000e3'' RETURNING 1) SELECT count(*) FROM u'), 'refused', 'C: reviewer cannot change tasks');
 SELECT is(public.t165_n('SELECT id, task_id, label, url FROM public.task_links WHERE id = ''16500000-0000-4000-8000-0000000000e4'''), '1', 'C: reviewer reads task_links');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.task_links SET label = label WHERE id = ''16500000-0000-4000-8000-0000000000e4'' RETURNING 1) SELECT count(*) FROM u'), 'refused', 'C: reviewer cannot change task_links');
-SELECT is(public.t165_n('SELECT id, name, type, status, description, start_date, due_date, phase_id FROM public.assets WHERE id = ''16500000-0000-4000-8000-0000000000e5'''), '1', 'C: reviewer reads assets');
+SELECT is(public.t165_n('SELECT id, name, type, status, description, start_date, due_date, phase_id, assignee_id FROM public.assets WHERE id = ''16500000-0000-4000-8000-0000000000e5'''), '1', 'C: reviewer reads assets');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.assets SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e5'' RETURNING 1) SELECT count(*) FROM u'), CASE WHEN public.t165_after6() THEN '1' ELSE 'refused' END, 'C: reviewer cannot change assets (after 0151: changes)');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, scene_number, type FROM public.scenes WHERE id = ''16500000-0000-4000-8000-0000000000e6'''), '1', 'C: reviewer reads scenes');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id, scene_number, type FROM public.scenes WHERE id = ''16500000-0000-4000-8000-0000000000e6'''), '1', 'C: reviewer reads scenes');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.scenes SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e6'' RETURNING 1) SELECT count(*) FROM u'), CASE WHEN public.t165_after6() THEN '1' ELSE 'refused' END, 'C: reviewer cannot change scenes (after 0151: changes)');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, scene_id, shot_number, framing, camera_movement FROM public.shots WHERE id = ''16500000-0000-4000-8000-0000000000e7'''), '1', 'C: reviewer reads shots');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id, scene_id, shot_number, framing, camera_movement FROM public.shots WHERE id = ''16500000-0000-4000-8000-0000000000e7'''), '1', 'C: reviewer reads shots');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.shots SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e7'' RETURNING 1) SELECT count(*) FROM u'), CASE WHEN public.t165_after6() THEN '1' ELSE 'refused' END, 'C: reviewer cannot change shots (after 0151: changes)');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date FROM public.levels WHERE id = ''16500000-0000-4000-8000-0000000000e8'''), '1', 'C: reviewer reads levels');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id FROM public.levels WHERE id = ''16500000-0000-4000-8000-0000000000e8'''), '1', 'C: reviewer reads levels');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.levels SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e8'' RETURNING 1) SELECT count(*) FROM u'), CASE WHEN public.t165_after6() THEN '1' ELSE 'refused' END, 'C: reviewer cannot change levels (after 0151: changes)');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date FROM public.experiences WHERE id = ''16500000-0000-4000-8000-0000000000e9'''), '1', 'C: reviewer reads experiences');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id FROM public.experiences WHERE id = ''16500000-0000-4000-8000-0000000000e9'''), '1', 'C: reviewer reads experiences');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.experiences SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e9'' RETURNING 1) SELECT count(*) FROM u'), CASE WHEN public.t165_after6() THEN '1' ELSE 'refused' END, 'C: reviewer cannot change experiences (after 0151: changes)');
 SELECT public.t165_as('16500000-0000-4000-8000-0000000000c5', 'user', '11111111-1111-1111-1111-111111111111');
-SELECT is(public.t165_n('SELECT id, title, status, client_name, project_type, start_date, end_date, description, producer_id, director_id, budget_currency, is_private FROM public.projects WHERE id = ''aaaa1111-0000-0000-0000-000000000001'''), '1', 'C: basic reads projects');
+SELECT is(public.t165_n('SELECT id, title, status, sales_stage, client_id, client_name, project_type, start_date, end_date, description, producer_id, director_id, budget_currency, is_private FROM public.projects WHERE id = ''aaaa1111-0000-0000-0000-000000000001'''), '1', 'C: basic reads projects');
 SELECT is(public.t165_n('SELECT id, name, status, description, start_date, end_date, parent_phase_id FROM public.phases WHERE id = ''16500000-0000-4000-8000-0000000000e1'''), '1', 'C: basic reads phases');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.phases SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e1'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: basic changes phases');
 SELECT is(public.t165_n('SELECT id, title, date, description, phase_id FROM public.milestones WHERE id = ''16500000-0000-4000-8000-0000000000e2'''), '1', 'C: basic reads milestones');
@@ -295,18 +308,18 @@ SELECT is(public.t165_n('SELECT id, title, status, priority, assignee_id, review
 SELECT is(public.t165_w('WITH u AS (UPDATE public.tasks SET title = title WHERE id = ''16500000-0000-4000-8000-0000000000e3'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: basic changes tasks');
 SELECT is(public.t165_n('SELECT id, task_id, label, url FROM public.task_links WHERE id = ''16500000-0000-4000-8000-0000000000e4'''), '1', 'C: basic reads task_links');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.task_links SET label = label WHERE id = ''16500000-0000-4000-8000-0000000000e4'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: basic changes task_links');
-SELECT is(public.t165_n('SELECT id, name, type, status, description, start_date, due_date, phase_id FROM public.assets WHERE id = ''16500000-0000-4000-8000-0000000000e5'''), '1', 'C: basic reads assets');
+SELECT is(public.t165_n('SELECT id, name, type, status, description, start_date, due_date, phase_id, assignee_id FROM public.assets WHERE id = ''16500000-0000-4000-8000-0000000000e5'''), '1', 'C: basic reads assets');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.assets SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e5'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: basic changes assets');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, scene_number, type FROM public.scenes WHERE id = ''16500000-0000-4000-8000-0000000000e6'''), '1', 'C: basic reads scenes');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id, scene_number, type FROM public.scenes WHERE id = ''16500000-0000-4000-8000-0000000000e6'''), '1', 'C: basic reads scenes');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.scenes SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e6'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: basic changes scenes');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, scene_id, shot_number, framing, camera_movement FROM public.shots WHERE id = ''16500000-0000-4000-8000-0000000000e7'''), '1', 'C: basic reads shots');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id, scene_id, shot_number, framing, camera_movement FROM public.shots WHERE id = ''16500000-0000-4000-8000-0000000000e7'''), '1', 'C: basic reads shots');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.shots SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e7'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: basic changes shots');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date FROM public.levels WHERE id = ''16500000-0000-4000-8000-0000000000e8'''), '1', 'C: basic reads levels');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id FROM public.levels WHERE id = ''16500000-0000-4000-8000-0000000000e8'''), '1', 'C: basic reads levels');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.levels SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e8'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: basic changes levels');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date FROM public.experiences WHERE id = ''16500000-0000-4000-8000-0000000000e9'''), '1', 'C: basic reads experiences');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id FROM public.experiences WHERE id = ''16500000-0000-4000-8000-0000000000e9'''), '1', 'C: basic reads experiences');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.experiences SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e9'' RETURNING 1) SELECT count(*) FROM u'), '1', 'C: basic changes experiences');
 SELECT public.t165_as('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'admin', '22222222-2222-2222-2222-222222222222');
-SELECT is(public.t165_n('SELECT id, title, status, client_name, project_type, start_date, end_date, description, producer_id, director_id, budget_currency, is_private FROM public.projects WHERE id = ''aaaa1111-0000-0000-0000-000000000001'''), '0', 'C: other cannot read projects');
+SELECT is(public.t165_n('SELECT id, title, status, sales_stage, client_id, client_name, project_type, start_date, end_date, description, producer_id, director_id, budget_currency, is_private FROM public.projects WHERE id = ''aaaa1111-0000-0000-0000-000000000001'''), '0', 'C: other cannot read projects');
 SELECT is(public.t165_n('SELECT id, name, status, description, start_date, end_date, parent_phase_id FROM public.phases WHERE id = ''16500000-0000-4000-8000-0000000000e1'''), '0', 'C: other cannot read phases');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.phases SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e1'' RETURNING 1) SELECT count(*) FROM u'), 'refused', 'C: other cannot change phases');
 SELECT is(public.t165_n('SELECT id, title, date, description, phase_id FROM public.milestones WHERE id = ''16500000-0000-4000-8000-0000000000e2'''), '0', 'C: other cannot read milestones');
@@ -315,15 +328,15 @@ SELECT is(public.t165_n('SELECT id, title, status, priority, assignee_id, review
 SELECT is(public.t165_w('WITH u AS (UPDATE public.tasks SET title = title WHERE id = ''16500000-0000-4000-8000-0000000000e3'' RETURNING 1) SELECT count(*) FROM u'), 'refused', 'C: other cannot change tasks');
 SELECT is(public.t165_n('SELECT id, task_id, label, url FROM public.task_links WHERE id = ''16500000-0000-4000-8000-0000000000e4'''), '0', 'C: other cannot read task_links');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.task_links SET label = label WHERE id = ''16500000-0000-4000-8000-0000000000e4'' RETURNING 1) SELECT count(*) FROM u'), 'refused', 'C: other cannot change task_links');
-SELECT is(public.t165_n('SELECT id, name, type, status, description, start_date, due_date, phase_id FROM public.assets WHERE id = ''16500000-0000-4000-8000-0000000000e5'''), '0', 'C: other cannot read assets');
+SELECT is(public.t165_n('SELECT id, name, type, status, description, start_date, due_date, phase_id, assignee_id FROM public.assets WHERE id = ''16500000-0000-4000-8000-0000000000e5'''), '0', 'C: other cannot read assets');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.assets SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e5'' RETURNING 1) SELECT count(*) FROM u'), 'refused', 'C: other cannot change assets');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, scene_number, type FROM public.scenes WHERE id = ''16500000-0000-4000-8000-0000000000e6'''), '0', 'C: other cannot read scenes');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id, scene_number, type FROM public.scenes WHERE id = ''16500000-0000-4000-8000-0000000000e6'''), '0', 'C: other cannot read scenes');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.scenes SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e6'' RETURNING 1) SELECT count(*) FROM u'), 'refused', 'C: other cannot change scenes');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, scene_id, shot_number, framing, camera_movement FROM public.shots WHERE id = ''16500000-0000-4000-8000-0000000000e7'''), '0', 'C: other cannot read shots');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id, scene_id, shot_number, framing, camera_movement FROM public.shots WHERE id = ''16500000-0000-4000-8000-0000000000e7'''), '0', 'C: other cannot read shots');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.shots SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e7'' RETURNING 1) SELECT count(*) FROM u'), 'refused', 'C: other cannot change shots');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date FROM public.levels WHERE id = ''16500000-0000-4000-8000-0000000000e8'''), '0', 'C: other cannot read levels');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id FROM public.levels WHERE id = ''16500000-0000-4000-8000-0000000000e8'''), '0', 'C: other cannot read levels');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.levels SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e8'' RETURNING 1) SELECT count(*) FROM u'), 'refused', 'C: other cannot change levels');
-SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date FROM public.experiences WHERE id = ''16500000-0000-4000-8000-0000000000e9'''), '0', 'C: other cannot read experiences');
+SELECT is(public.t165_n('SELECT id, name, status, description, notes, start_date, end_date, assignee_id FROM public.experiences WHERE id = ''16500000-0000-4000-8000-0000000000e9'''), '0', 'C: other cannot read experiences');
 SELECT is(public.t165_w('WITH u AS (UPDATE public.experiences SET name = name WHERE id = ''16500000-0000-4000-8000-0000000000e9'' RETURNING 1) SELECT count(*) FROM u'), 'refused', 'C: other cannot change experiences');
 RESET ROLE;
 

@@ -108,6 +108,7 @@ export function createMemoryNotesApi({
       return out
     },
     async runRevert(plan) { rec('runRevert', plan); return { changed: true } },
+    async checkProjectUnchanged(check) { rec('checkProjectUnchanged', check) },
   }
 
   return {

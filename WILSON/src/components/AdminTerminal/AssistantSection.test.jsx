@@ -16,6 +16,12 @@ import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-li
 
 vi.mock('../../cloud/auth/supabaseClient', () => ({ supabase: {}, hydrateSupabase: async () => {} }))
 vi.mock('../../tools/rabbit_v0.1.0/state/RabbitProvider', () => ({ useRabbit: () => ({}) }))
+// The company notes page itself is the notes folder's (its own tests): here,
+// only when the section draws it.
+const companyNotesDrawn = vi.hoisted(() => ({ count: 0 }))
+vi.mock('../../pipeline/notes/CompanyNotes', () => ({
+  CompanyNotes: () => { companyNotesDrawn.count++; return <p>The company page</p> },
+}))
 
 const perms = vi.hoisted(() => ({ current: { ready: true, role: 'admin', workspaceId: 'w-1' } }))
 vi.mock('../../permissions', () => ({ usePermissions: () => perms.current }))
@@ -102,6 +108,38 @@ describe('who sees the section', () => {
   })
 })
 
+describe('a change made elsewhere', () => {
+  it('🚨 coming back into view reads again, without the grey rows, and shows the new number', async () => {
+    const { rerender } = render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    await screen.findByLabelText('Quiet after')
+    expect(api.load).toHaveBeenCalledTimes(1)
+    rerender(<AssistantSection isActive={false} workspaceId="w-1" wm={wm} />)
+    // Changed from the Pipeline meanwhile.
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, quiet_days: 30 } }))
+    rerender(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    await waitFor(() => expect(screen.getByLabelText('Quiet after').value).toBe('30'))
+    expect(api.load).toHaveBeenCalledTimes(1)
+  })
+
+  it('🚨 the window coming back into focus reads again', async () => {
+    render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    await screen.findByLabelText('Quiet after')
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, quiet_days: 7 } }))
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(screen.getByLabelText('Quiet after').value).toBe('7'))
+  })
+
+  it('🚨 after such a read, the old number can be chosen and is saved', async () => {
+    render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    await screen.findByLabelText('Quiet after')
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, quiet_days: 30 } }))
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(screen.getByLabelText('Quiet after').value).toBe('30'))
+    fireEvent.change(screen.getByLabelText('Quiet after'), { target: { value: '14' } })
+    await waitFor(() => expect(api.save).toHaveBeenCalledWith('w-1', { quiet_days: 14 }))
+  })
+})
+
 describe('the switches', () => {
   it('every switch starts off and says, in one sentence, what turning it on means', async () => {
     render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
@@ -163,6 +201,22 @@ describe('each card says what it is doing', () => {
     expect(await screen.findByRole('switch', { name: 'The assistant' })).toBeTruthy()
   })
 
+  it('a brief switched on with no time zone says to choose one (and only then)', async () => {
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, brief_daily: true, brief_timezone: null } }))
+    const { unmount } = render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    expect(await screen.findByText('Choose a time zone: no brief is made without one.')).toBeTruthy()
+    unmount()
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, brief_daily: true, brief_timezone: 'Europe/London' } }))
+    const second = render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    expect(await screen.findByLabelText('Hour')).toBeTruthy()
+    expect(screen.queryByText(/Choose a time zone/)).toBeNull()
+    second.unmount()
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS } }))
+    render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    expect(await screen.findByLabelText('Hour')).toBeTruthy()
+    expect(screen.queryByText(/Choose a time zone/)).toBeNull()
+  })
+
   it('briefs and memory keep their defaults and say the timer comes later', async () => {
     render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
     expect((await screen.findByLabelText('Hour')).value).toBe('8')
@@ -203,6 +257,17 @@ describe('each card says what it is doing', () => {
     api.usage = vi.fn(async () => ({ ok: false, words: 'The assistant’s usage could not be read.' }))
     render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
     expect(await screen.findByText('The assistant’s usage could not be read.')).toBeTruthy()
+  })
+
+  it('opens the company notes page on the section\'s first opening, not before, and keeps it', async () => {
+    companyNotesDrawn.count = 0
+    const view = render(<AssistantSection isActive={false} workspaceId="w-1" wm={wm} />)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(companyNotesDrawn.count).toBe(0)
+    view.rerender(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    expect(await screen.findByText('The company page')).toBeTruthy()
+    view.rerender(<AssistantSection isActive={false} workspaceId="w-1" wm={wm} />)
+    expect(screen.getByText('The company page')).toBeTruthy()
   })
 
   it('carries the company notes page in its card (the Notes update mounted it)', async () => {

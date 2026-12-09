@@ -34,11 +34,14 @@ function client(answer = () => ({ data: [], error: null })) {
 const ids = (n) => Array.from({ length: n }, (_, i) => `p${i}`)
 
 describe("the Overview's own reads", () => {
-  it('asks the roster whether the person holds a manager seat, and nothing for no one', async () => {
+  it('asks the roster whether the person holds a manager seat on a project that is not a personal space, and nothing for no one', async () => {
     const c = client(() => ({ data: [{ project_id: 'tour' }], error: null }))
     const reads = createOverviewReads(c.getClient)
     expect(await reads.managesAnyProject('u-lee')).toBe(true)
-    expect(c.requests).toEqual([{ table: 'project_members', steps: [['select', 'project_id'], ['eq', 'user_id', 'u-lee'], ['eq', 'project_role', 'manager'], ['limit', 1]] }])
+    expect(c.requests).toEqual([{
+      table: 'project_members',
+      steps: [['select', 'project_id, projects!inner(id)'], ['eq', 'user_id', 'u-lee'], ['eq', 'project_role', 'manager'], ['is', 'projects.personal_owner_id', null], ['limit', 1]],
+    }])
     expect(await createOverviewReads(client(() => ({ data: [], error: null })).getClient).managesAnyProject('u-lee')).toBe(false)
     const none = client()
     expect(await createOverviewReads(none.getClient).managesAnyProject(null)).toBe(false)
@@ -61,10 +64,11 @@ describe("the Overview's own reads", () => {
       await expect(reads.nextStepsFor(['tour'])).rejects.toMatchObject({ absent: true, message: "The assistant's next steps is not on this server yet." })
     }
     const reads = createOverviewReads(client(() => ({ data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } })).getClient)
-    await expect(reads.myOpenReminders()).rejects.toMatchObject({ absent: false, message: 'Your reminders could not be read: canceling statement due to statement timeout.' })
+    // The database's own message is not for people.
+    await expect(reads.myOpenReminders()).rejects.toMatchObject({ absent: false, message: 'Your reminders could not be read.' })
   })
 
-  it("reads the person's open reminders and the assistant's next steps of the projects given", async () => {
+  it("reads the person's open reminders and the assistant's next steps of the projects given, at most 200 ids a request", async () => {
     const c = client(() => ({ data: [], error: null }))
     const reads = createOverviewReads(c.getClient)
     await reads.myOpenReminders()
@@ -74,6 +78,9 @@ describe("the Overview's own reads", () => {
       { table: 'reminders', steps: [['select', 'id, body, due_at, done_at, project_id, client_id'], ['is', 'done_at', null], ['order', 'due_at']] },
       { table: 'project_next_steps', steps: [['select', 'project_id, items, written_at'], ['in', 'project_id', ['tour', 'spot']]] },
     ])
+    const many = client(() => ({ data: [], error: null }))
+    await createOverviewReads(many.getClient).nextStepsFor(ids(450))
+    expect(many.requests.map((r) => r.steps.find((s) => s[0] === 'in')[2].length)).toEqual([200, 200, 50])
   })
 
   it('takes the latest brief only when it has a time and some text', async () => {

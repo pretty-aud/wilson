@@ -6,7 +6,7 @@ import { describe, it, expect, vi } from 'vitest'
 vi.mock('../cloud/edgeFunctions', () => ({ callEdgeFunction: vi.fn() }))
 vi.mock('../cloud/auth/supabaseClient', () => ({ supabase: {} }))
 
-import { sendTurn, undoTurn, ASSISTANT_FUNCTION, ASSISTANT_WORDS } from './assistantClient'
+import { sendTurn, undoTurn, ASSISTANT_FUNCTION, ASSISTANT_WORDS, TURN_SILENCE_MS } from './assistantClient'
 
 /** A fake raw answer: status, content type, and a body of lines streamed in uneven pieces. */
 function streamed(lines, { status = 200, type = 'application/x-ndjson', cut = 7 } = {}) {
@@ -62,6 +62,50 @@ describe('a turn', () => {
     const r = await sendTurn({}, { call: answering(streamed([{ type: 'ping' }, { type: 'step', tool: 'x', ok: true }])) })
     expect(r).toMatchObject({ ok: false, code: 'broken' })
     expect(r.message).toBe('The server stopped before the reply finished, and some changes may have been made. Check what changed before asking again.')
+  })
+
+  it('a done line that arrived is the answer even when the connection breaks after it', async () => {
+    const done = { type: 'done', turn: 't-7', text: 'Saved.', changes: [{ kind: 'tasks', id: 'a' }], undo: { turn: 't-7', count: 1 } }
+    const bytes = new TextEncoder().encode(JSON.stringify({ type: 'ping' }) + '\n' + JSON.stringify(done) + '\n')
+    let sent = false
+    const body = new ReadableStream({
+      pull(c) {
+        if (!sent) { sent = true; c.enqueue(bytes); return }
+        c.error(new Error('connection reset'))
+      },
+    })
+    const res = { ok: true, status: 200, headers: { get: () => 'application/x-ndjson' }, body }
+    const r = await sendTurn({}, { call: answering(res) })
+    expect(r.ok).toBe(true)
+    expect(r.done.turn).toBe('t-7')
+  })
+
+  it('a stream silent for a minute has stopped: it says so instead of waiting ten', async () => {
+    vi.useFakeTimers()
+    try {
+      const ping = new TextEncoder().encode(JSON.stringify({ type: 'ping' }) + '\n')
+      let sent = false
+      // One ping, then the line stays open and says nothing (a dropped network).
+      const body = new ReadableStream({ pull(c) { if (!sent) { sent = true; c.enqueue(ping); return undefined } return new Promise(() => {}) } })
+      const res = { ok: true, status: 200, headers: { get: () => 'application/x-ndjson' }, body }
+      const pending = sendTurn({}, { call: answering(res) })
+      await vi.advanceTimersByTimeAsync(TURN_SILENCE_MS - 1000)
+      let settled = false
+      pending.then(() => { settled = true })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(2000)
+      const r = await pending
+      expect(r).toMatchObject({ ok: false, code: 'timeout' })
+      expect(r.message).toMatch(/some changes may have been made/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a reply cut before its done line reports the turn id a line carried', async () => {
+    const r = await sendTurn({}, { call: answering(streamed([{ type: 'ping', turn: 't-cut' }, { type: 'step', tool: 'x', ok: true }])) })
+    expect(r).toMatchObject({ ok: false, code: 'broken', turn: 't-cut' })
   })
 
   it('a 2xx that is not a stream of lines is not a reply', async () => {

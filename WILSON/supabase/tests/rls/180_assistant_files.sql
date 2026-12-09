@@ -1,5 +1,5 @@
 -- pgTAP: 0168 — the assistant's chat files: the private bucket, its three
--- rules, and what the daily sweep reads.
+-- rules, and what the sweep reads.
 --
 -- WHAT THIS SUITE EXISTS TO CATCH, in order of how badly it would hurt:
 --
@@ -467,11 +467,14 @@ RESET ROLE;
 
 -- A delete that names no row reads no row, so only the DELETE rules decide
 -- (with a WHERE, the read rule would hide A's files and 21 would pass anyway).
+-- C deletes, a member of A's own company who holds no file: B's fifty must
+-- stay for control 41, and a delete that names no row takes all of its
+-- caller's own.
 CREATE TEMP TABLE t180_before ON COMMIT DROP AS
   SELECT count(*)::int AS n FROM storage.objects WHERE bucket_id = 'assistant-files' AND name LIKE 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/%';
 SELECT set_config('request.jwt.claims', json_build_object(
-  'sub', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'role', 'authenticated',
-  'app_metadata', json_build_object('workspace_id', '22222222-2222-2222-2222-222222222222', 'app_role', 'admin')
+  'sub', 'cccccccc-cccc-cccc-cccc-cccccccccccc', 'role', 'authenticated',
+  'app_metadata', json_build_object('workspace_id', '11111111-1111-1111-1111-111111111111', 'app_role', 'user')
 )::text, true);
 SET LOCAL ROLE authenticated;
 SELECT set_config('storage.allow_delete_query', 'true', true);
@@ -482,7 +485,7 @@ RESET ROLE;
 SELECT is(
   (SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'assistant-files' AND name LIKE 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/%'),
   (SELECT n FROM t180_before),
-  'a delete by B that names no row reaches none of A''s files');             -- 35
+  'a delete by another member of A''s company that names no row reaches none of A''s files'); -- 35
 
 
 -- ═══════════════════════════════════════════════════════════════════════
@@ -558,9 +561,11 @@ RETURNS TABLE (name text) LANGUAGE sql STABLE SET search_path = '' AS $$
    ORDER BY o.created_at, o.name LIMIT greatest(1, least(coalesce(p_limit, 500), 1000));
 $$;
 SET LOCAL ROLE service_role;
+-- Named by name: the day-old and the future rows are on the real list too.
 SELECT ok(
-  (SELECT count(*) FROM public.assistant_files_expired(1000)) > 1,
-  'CONTROL: with the day cut out of the sweep''s list, it names files still in use'); -- 39
+  COALESCE((SELECT bool_or(name = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/c1c1c1c1-0000-4000-8000-000000000001/fcfcfcfc-0000-4000-8000-00000000000c.csv')
+              FROM public.assistant_files_expired(1000)), false),
+  'CONTROL: with the day cut out of the sweep''s list, it names a file still in use'); -- 39
 RESET ROLE;
 
 -- The sweep's list given to signed-in people (6's guard).
@@ -571,6 +576,8 @@ SELECT is(
   'CONTROL: granted to signed-in people, probe 6''s check sees it');          -- 40
 
 -- The write rule without its day cap: B's fifty-first file goes in (the cap's guard).
+-- B's folder holds fifty-one files here (22, the forty-nine, and 38's), so with
+-- the cap in place this insert is refused, as 33 shows.
 ALTER POLICY assistant_files_insert ON storage.objects
   WITH CHECK (
     bucket_id = 'assistant-files'
@@ -595,11 +602,11 @@ SELECT lives_ok(
 SELECT set_config('request.jwt.claims', '', true);
 RESET ROLE;
 
--- The delete rule without its owner arm: B's delete that names no row takes A's files.
+-- The delete rule without its owner arm: C's delete that names no row takes A's files (35's guard).
 ALTER POLICY assistant_files_delete ON storage.objects USING (bucket_id = 'assistant-files');
 SELECT set_config('request.jwt.claims', json_build_object(
-  'sub', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'role', 'authenticated',
-  'app_metadata', json_build_object('workspace_id', '22222222-2222-2222-2222-222222222222', 'app_role', 'admin')
+  'sub', 'cccccccc-cccc-cccc-cccc-cccccccccccc', 'role', 'authenticated',
+  'app_metadata', json_build_object('workspace_id', '11111111-1111-1111-1111-111111111111', 'app_role', 'user')
 )::text, true);
 SET LOCAL ROLE authenticated;
 SELECT set_config('storage.allow_delete_query', 'true', true);
@@ -610,7 +617,7 @@ RESET ROLE;
 SELECT is(
   (SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'assistant-files' AND name LIKE 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/%'),
   0,
-  'CONTROL: with the owner arm cut out of the delete rule, B''s delete takes A''s files'); -- 42
+  'CONTROL: with the owner arm cut out of the delete rule, C''s delete takes A''s files'); -- 42
 
 SELECT * FROM finish();
 ROLLBACK;

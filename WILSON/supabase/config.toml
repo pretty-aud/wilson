@@ -171,6 +171,12 @@ verify_jwt = false
 [functions.assistant-files-sweep]
 verify_jwt = false
 
+# assistant-tick (0170): the assistant's hourly work. Knocked on by the
+# database's own timer with a single-use ticket, never by a person: the
+# ticket is checked in the function (assistant-tick/handler.ts).
+[functions.assistant-tick]
+verify_jwt = false
+
 # Session 15 Platform Operator Console (/wilsonadmin, locked #18). These are
 # the PLATFORM tier, not the company-admin tier: they ride
 # _shared/operatorGuard.ts, which checks a live public.platform_operators row

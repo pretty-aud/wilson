@@ -62,6 +62,7 @@ export default function PipelinePie({ slices, count, moneyText }) {
             aria-describedby={active === slice.key ? popId : undefined}
             onFocus={() => setActive(slice.key)}
             onBlur={() => setActive(null)}
+            onKeyDown={(e) => { if (e.key === 'Escape' && active === slice.key) { e.stopPropagation(); setActive(null) } }}
             {...hover(slice.key)}
           >
             <span className="plo-swatch" style={shade(index)} aria-hidden="true" />
@@ -70,7 +71,7 @@ export default function PipelinePie({ slices, count, moneyText }) {
             {active === slice.key && (
               <span className="plo-pie-pop" role="tooltip" id={popId}>
                 <span className="plo-pie-pop-title">{slice.label}</span>
-                <span>{projects(slice.count)}, {Math.round((100 * slice.count) / count)}%</span>
+                <span>{projects(slice.count)}, {slice.percent}%</span>
                 {slice.money.length > 0 && <span className="plo-figure">{moneyText(slice.money)}</span>}
               </span>
             )}
