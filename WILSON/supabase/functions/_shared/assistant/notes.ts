@@ -176,7 +176,14 @@ export async function myNotes(ctx: ExecCtx, input: Record<string, unknown>): Pro
 // ── reminders: the asker's own ─────────────────────────────────────────────
 
 export async function reminders(ctx: ExecCtx, input: Record<string, unknown>): Promise<ToolResult> {
+  // A person's reminders are theirs alone: only in the app and a direct message.
+  if (!personalPlace(ctx.who.place)) return refuse(ctx, 'not_here')
   const action = ['set', 'cancel', 'done'].includes(String(input.action)) ? String(input.action) : 'list'
+  if (action !== 'list') {
+    const count = mayCountChange(ctx)
+    if (count !== 'ok') return refuse(ctx, count === 'plan_first' ? 'plan_first' : 'not_allowed')
+    if (action === 'cancel' && ctx.who.hasFiles) return refuse(ctx, 'needs_yes', { detail: 'A reminder is cancelled on a message with no files attached.' })
+  }
   try {
     if (action === 'list') {
       const rows = await ctx.db.select('reminders', {
@@ -188,8 +195,10 @@ export async function reminders(ctx: ExecCtx, input: Record<string, unknown>): P
     if (action === 'set') {
       const body = typeof input.text === 'string' ? input.text.trim() : ''
       if (!body || body.length > 500) return refuse(ctx, 'bad_value', { detail: 'A reminder is 1 to 500 characters of text.' })
-      const when = typeof input.when === 'string' ? Date.parse(input.when) : NaN
-      if (Number.isNaN(when)) return refuse(ctx, 'bad_value', { detail: 'Say when, as a date and time.' })
+      // The time carries its offset: a bare time would be read in the server's zone, not the person's.
+      const raw = typeof input.when === 'string' ? input.when.trim() : ''
+      const when = /(Z|[+-]\d{2}:?\d{2})$/i.test(raw) ? Date.parse(raw) : NaN
+      if (Number.isNaN(when)) return refuse(ctx, 'bad_value', { detail: `Give the time with its offset from UTC, like 2026-12-10T09:00:00+01:00${ctx.who.timeZone ? ` (the person's zone is ${ctx.who.timeZone})` : ''}.` })
       const row: Row = { body, due_at: new Date(when).toISOString() }
       if (isUuid(input.project)) {
         const v = await verdictFor(ctx, input.project)
@@ -206,11 +215,13 @@ export async function reminders(ctx: ExecCtx, input: Record<string, unknown>): P
     if (!isUuid(input.id)) return refuse(ctx, 'not_found', { kind: 'reminders' })
     if (action === 'cancel') {
       if (!(await ctx.db.remove('reminders', input.id))) return refuse(ctx, 'not_found', { kind: 'reminders', id: input.id })
+      ctx.state.changeCount++
       recordChange(ctx, { kind: 'reminders', id: input.id, project: null, action: 'removed', undoable: false })
       return { cancelled: input.id }
     }
     const done = await ctx.db.update('reminders', input.id, { done_at: ctx.now().toISOString() }, ['id'])
     if (!done) return refuse(ctx, 'not_found', { kind: 'reminders', id: input.id })
+    ctx.state.changeCount++
     recordChange(ctx, { kind: 'reminders', id: input.id, project: null, action: 'updated', fields: ['done_at'], undoable: false })
     return { done: input.id }
   } catch (err) {
