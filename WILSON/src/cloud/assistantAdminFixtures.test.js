@@ -95,10 +95,14 @@ describe('the settings and the usage', () => {
   })
   it('switching the assistant off stamps who did it and when, as the database does', async () => {
     seat('admin')
-    const before = (await settingsApi.loadAssistantSettings(WS)).settings.assistant_on_at
+    const seeded = (await settingsApi.loadAssistantSettings(WS)).settings
+    expect(seeded.assistant_on_by).toBe(LEE)
+    // Another change keeps the switch's stamps.
+    const quiet = await settingsApi.saveAssistantSettings(WS, { quiet_days: 30 })
+    expect([quiet.settings.assistant_on_by, quiet.settings.assistant_on_at]).toEqual([LEE, seeded.assistant_on_at])
     const off = await settingsApi.saveAssistantSettings(WS, { assistant_on: false })
     expect(off.settings).toMatchObject({ assistant_on: false, assistant_on_by: ME })
-    expect(Date.parse(off.settings.assistant_on_at)).toBeGreaterThan(Date.parse(before))
+    expect(Date.parse(off.settings.assistant_on_at)).toBeGreaterThan(Date.parse(seeded.assistant_on_at))
   })
   it.each([['manager'], ['user']])('a company %s reads the settings, cannot save them, and is given no usage rows', async (role) => {
     seat(role)
@@ -124,13 +128,19 @@ describe('Slack, connected and not live', () => {
   })
   it('Test, Sync and a new token answer as a server that may not talk to Slack; a signing secret alone is kept as its hint', async () => {
     seat('admin')
-    expect(await slackApi.slackSaveSecrets({ botToken: 'made-up', signingSecret: undefined })).toMatchObject({ ok: false, status: 400, code: 'bad_request' })
-    expect(await slackApi.slackSaveSecrets({ botToken: undefined, signingSecret: 'short' })).toMatchObject({ ok: false, status: 400, code: 'bad_request' })
-    for (const res of [await slackApi.slackTest(), await slackApi.slackSync(), await slackApi.slackSaveSecrets({ botToken: 'xoxb-made-up-test-token-not-real', signingSecret: undefined })]) {
-      expect(res).toMatchObject({ ok: false, status: 503, code: 'not_live' })
-    }
-    // Like the server, the refusal leaves the card's mark: "Could not reach Slack."
+    expect(await slackApi.slackSaveSecrets({ botToken: 'made-up', signingSecret: undefined })).toEqual({ ok: false, status: 400, code: 'bad_request', words: 'That is not a bot token: it starts with xoxb- and has no spaces.' })
+    expect(await slackApi.slackSaveSecrets({ botToken: undefined, signingSecret: 'short' })).toEqual({ ok: false, status: 400, code: 'bad_request', words: 'That is not a signing secret: it is 20 to 128 letters and digits.' })
+    // Both values: the secret's shape is checked before anything needs Slack.
+    expect(await slackApi.slackSaveSecrets({ botToken: 'xoxb-made-up-test-token-not-real', signingSecret: 'short' })).toMatchObject({ ok: false, status: 400 })
+    // A well-formed token: refused, and the card is NOT marked (the server does not stamp a token it could not test).
+    expect(await slackApi.slackSaveSecrets({ botToken: 'xoxb-made-up-test-token-not-real', signingSecret: undefined })).toMatchObject({ ok: false, status: 503, code: 'not_live' })
+    expect((await slackApi.slackStatus()).data.state).toBe('connected')
+    // Test, and (separately) Sync: refused, and the card is marked "Could not reach Slack", as the server does.
+    expect(await slackApi.slackTest()).toMatchObject({ ok: false, status: 503, code: 'not_live' })
     expect((await slackApi.slackStatus()).data).toMatchObject({ state: 'unreachable', lastError: { code: 'not_live' } })
+    seat('admin')
+    expect(await slackApi.slackSync()).toMatchObject({ ok: false, status: 503, code: 'not_live' })
+    expect((await slackApi.slackStatus()).data.state).toBe('unreachable')
     const s = await slackApi.slackSaveSecrets({ botToken: undefined, signingSecret: 'madeupsigningsecret0000abcd' })
     // The new secret is kept; the card's mark stays until Slack answers (as on the server).
     expect(s).toMatchObject({ ok: true, data: { signingSecretHint: 'abcd', state: 'unreachable' } })

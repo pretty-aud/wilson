@@ -122,7 +122,13 @@ export default function AssistantSlackCards({ isActive, members }) {
     setResult(null)
     const r = await run()
     if (!mounted.current) return
-    if (!r.ok) { setBusy(null); setResult({ ok: false, words: r.words }); return }
+    if (!r.ok) {
+      setResult({ ok: false, words: r.words })
+      // The server marks the card when Test or Sync could not reach Slack: read the status again so the line says so.
+      if (kind === 'test' || kind === 'sync') await load()
+      if (mounted.current) setBusy(null)
+      return
+    }
     setResult({ ok: true, words: saidOnSuccess(r.data) })
     // Read again before anything else may be chosen, so a late answer never overwrites a newer choice.
     await load()
@@ -383,8 +389,11 @@ export default function AssistantSlackCards({ isActive, members }) {
         {connected && channels && channels.length === 0 && (
           <p className="at-none">No channels yet. Invite WILSON to a channel in Slack, then sync people and channels.</p>
         )}
+        {connected && channels && leads?.channelId && !channels.some((c) => c.is_private && c.slack_channel_id === leads.channelId) && (
+          <p className="at-none">The chosen leads channel is not a private channel WILSON is in, so it never shows deals. Choose a private channel.</p>
+        )}
         {connected && channels && channels.length > 0 && !channels.some((c) => c.is_private) && !leads?.channelId && (
-          <p className="at-none">No private channel yet. The leads channel must be private: make it private in Slack, invite WILSON, then sync.</p>
+          <p className="at-none">WILSON is in no private channel yet. The leads channel must be private: create a private channel in Slack, invite WILSON to it, then sync.</p>
         )}
         {connected && channels && channels.length > 0 && (
           <Field label="Channel">

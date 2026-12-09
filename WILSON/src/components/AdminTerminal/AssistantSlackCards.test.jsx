@@ -158,7 +158,8 @@ describe('the Slack card', () => {
     render(<AssistantSlackCards isActive />)
     fireEvent.click(await screen.findByRole('button', { name: /Test again/ }))
     expect(await screen.findByText(/nothing was sent to Slack/)).toBeTruthy()
-    expect(fake.calls.at(-1).body).toEqual({ action: 'test' })
+    // The test, then the status read again (the server marks the card when Slack could not be reached).
+    await waitFor(() => expect(fake.calls.slice(-2).map((c) => c.body.action)).toEqual(['test', 'status']))
   })
 
   it('a read that fails says so with Try again, and Try again reads again', async () => {
@@ -254,6 +255,34 @@ describe('wave 3: the leads picker offers private channels only', () => {
     cleanup()
     db.channels = { data: [{ slack_channel_id: 'C3', name: 'general', is_private: false }], error: null }
     render(<AssistantSlackCards isActive />)
-    expect(await screen.findByText('No private channel yet. The leads channel must be private: make it private in Slack, invite WILSON, then sync.')).toBeTruthy()
+    expect(await screen.findByText(/^WILSON is in no private channel yet\./)).toBeTruthy()
+    cleanup()
+    // A saved public channel: the line says why it never shows deals; the "no private channel" line is not shown.
+    fake.answers.status = status({ leads: { channelId: 'C3', name: 'general', open: false, notAdmins: 0 } })
+    render(<AssistantSlackCards isActive />)
+    expect(await screen.findByText(/^The chosen leads channel is not a private channel WILSON is in/)).toBeTruthy()
+    expect(screen.queryByText(/^WILSON is in no private channel yet/)).toBeNull()
+  })
+  it('neither line when the leads channel is a private channel WILSON is in, or when no channel is chosen and a private one exists', async () => {
+    fake.answers.status = status({ leads: { channelId: 'C2', name: 'zenith-bids', open: true, notAdmins: 0 } })
+    render(<AssistantSlackCards isActive />)
+    await screen.findByLabelText('Leads channel')
+    expect(screen.queryByText(/^The chosen leads channel is not/)).toBeNull()
+    cleanup()
+    fake.answers.status = status({ leads: null })
+    render(<AssistantSlackCards isActive />)
+    await screen.findByLabelText('Leads channel')
+    expect(screen.queryByText(/^WILSON is in no private channel yet/)).toBeNull()
+  })
+  it('a refused Test or Sync reads the status again, so the card says it could not reach Slack', async () => {
+    fake.answers.status = status()
+    fake.answers.sync = { ok: false, status: 503, code: 'not_live', data: { error: 'not_live', detail: 'This server is not allowed to talk to Slack yet, so nothing was sent to Slack.' } }
+    render(<AssistantSlackCards isActive />)
+    await screen.findByLabelText('Leads channel')
+    const reads = fake.calls.filter((c) => c.body.action === 'status').length
+    fake.answers.status = status({ state: 'unreachable', lastError: { code: 'not_live', at: '2026-12-09T13:00:00Z' } })
+    fireEvent.click(screen.getByRole('button', { name: /Sync people and channels/ }))
+    await waitFor(() => expect(fake.calls.filter((c) => c.body.action === 'status').length).toBe(reads + 1))
+    expect(await screen.findByText(/Could not reach Slack\./)).toBeTruthy()
   })
 })

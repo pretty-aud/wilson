@@ -13,8 +13,8 @@
 //
 // Slack here is "connected, not live": the server may not talk to Slack, so
 // Save with a bot token, Test and Sync answer as such a server does
-// (not_live), and leave the card's "Could not reach Slack" mark, as the
-// server does, until Disconnect. ONE difference, asked for by the preview's
+// (not_live); Test and Sync also leave the card's "Could not reach Slack"
+// mark, as the server does, until Disconnect (a refused token does not). ONE difference, asked for by the preview's
 // brief: People and Link answer as if Slack had answered (made-up people, so
 // Link and Unlink can be tried); a real not-live server refuses both with
 // not_live. Unlink, Disconnect, the switch and the leads channel change memory
@@ -73,7 +73,7 @@ function createSettingsStandIn({ userId, appRole, peopleIds }) {
   const isAdmin = appRole === 'admin'
   let row = {
     ...FIXTURE_DEFAULT_SETTINGS,
-    assistant_on: true, assistant_on_by: userId, assistant_on_at: minutesAgo(60 * 24 * 6),
+    assistant_on: true, assistant_on_by: peopleIds[1] || userId, assistant_on_at: minutesAgo(60 * 24 * 6),
     allow_money: true, allow_notes: true, allow_client_records: true,
     brief_daily: true, brief_hour: 8, brief_timezone: 'Europe/London',
     updated_at: minutesAgo(60 * 24 * 2), updated_by: userId,
@@ -191,7 +191,8 @@ function createSlackStandIn({ userId, appRole, members }) {
       if (botToken === undefined && signingSecret === undefined) return refused(400, 'bad_request', 'Send the bot token, the signing secret, or both.')
       if (botToken !== undefined && !/^xoxb-[A-Za-z0-9-]{15,507}$/.test(String(botToken).trim())) return refused(400, 'bad_request', WORDS.badToken)
       if (signingSecret !== undefined && !/^[A-Za-z0-9]{20,128}$/.test(String(signingSecret).trim())) return refused(400, 'bad_request', WORDS.badSecret)
-      if (botToken !== undefined) return notLive()
+      // Refused, and NOT marked on the card: the server does not stamp a token it could not test.
+      if (botToken !== undefined) return refused(503, 'not_live', WORDS.notLive)
       if (!conn.connected) return refused(409, 'not_connected', WORDS.notConnected)
       conn = { ...conn, signingSecretHint: last4(String(signingSecret).trim()), lastRefusedAt: null }
       return { ok: true, data: { ok: true, state: state(), teamName: conn.teamName, tokenHint: conn.tokenHint, signingSecretHint: conn.signingSecretHint } }
