@@ -75,8 +75,11 @@ describe('where the notes are mounted', () => {
     expect(notesSlot).toContain('const live = usePipelineLive()')
   })
   it('the Pipeline pane: "Company notes" in its bar opens one of its panels', () => {
-    expect(pane).toContain("<div className=\"ml-auto\"><CompanyNotesButton onOpen={() => setPanel({ kind: 'company' })} /></div>")
-    expect(pane).toContain("{panel?.kind === 'company' && <CompanyNotesPanel onClose={closePanel} />}")
+    // (Build 3: the opener is remembered for focus, and a hidden pane's panel
+    // has no close, so an Escape on another page leaves it open.)
+    expect(pane).toContain("<div className=\"ml-auto\"><CompanyNotesButton onOpen={() => { rememberOpener(); setPanel({ kind: 'company' }) }} /></div>")
+    expect(pane).toContain("{panel?.kind === 'company' && <CompanyNotesPanel onClose={onClose} />}")
+    expect(pane).toContain('const onClose = shown ? closePanel : undefined')
   })
   it('the Admin terminal\'s Assistant section: the company page in its card, loaded on first draw, without a second description', () => {
     expect(assistantSection).toMatch(/<Card title="Company notes"> <p className="at-card-desc">[^<]*<\/p> <LazyPart load=\{loadCompanyNotes\} title="Company notes" waiting="Opening notes…"> \{\(\{ CompanyNotes \}\) => \( <CompanyNotes describe=\{false\} nameOf=\{[^}]*\}[^>]*\/> \)\} <\/LazyPart> <\/Card>/)

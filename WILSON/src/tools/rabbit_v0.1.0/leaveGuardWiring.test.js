@@ -25,7 +25,7 @@ const TAB = {
 // The Pipeline's request (build 3) added `onStay`: a navigation that does not
 // happen (a transition running, Keep editing) tells its asker. The question
 // is still asked before the transition's lock, and only from R.A.B.B.I.T.
-const PAGE = /const navigateTo = useCallback\(\(targetPage, fromHistory = false, asked = false, onStay = null\) => \{\s*if \(targetPage === currentPage\) return;\s*if \(transitionRef\.current\) \{ onStay\?\.\(\); return; \}[\s\S]*?if \(!asked && currentPage === 'rabbit' && hasUnsavedWork\('page'\)\) \{\s*confirmLeave\('page'\)\.then\(\(go\) => \{\s*if \(go\) \{ navigateToRef\.current\(targetPage, fromHistory, true, onStay\); return; \}\s*onStay\?\.\(\);[\s\S]*?window\.history\.pushState\(\{ page: currentPage \}, '', urlForPage\(currentPage\)\)[\s\S]*?return;\s*\}\s*transitionRef\.current = true;/
+const PAGE = /const navigateTo = useCallback\(\(targetPage, fromHistory = false, asked = false, onStay = null\) => \{\s*if \(targetPage === currentPage\) return;\s*if \(transitionRef\.current\) \{ if \(transitionTargetRef\.current !== targetPage\) onStay\?\.\(\); return; \}[\s\S]*?if \(!asked && currentPage === 'rabbit' && hasUnsavedWork\('page'\)\) \{\s*confirmLeave\('page'\)\.then\(\(go\) => \{\s*if \(go\) \{ navigateToRef\.current\(targetPage, fromHistory, true, onStay\); return; \}\s*onStay\?\.\(\);[\s\S]*?window\.history\.pushState\(\{ page: currentPage \}, '', urlForPage\(currentPage\)\)[\s\S]*?return;\s*\}\s*transitionRef\.current = true;/
 
 describe('Rabbit.jsx: leaving the Scenes tab asks (the strip, a jump out, a toast\'s shortcut); automatic switches do not', () => {
   it('the strip, the cross-tab jump and the review toast all go through goToView, which asks leaveTab first', () => {

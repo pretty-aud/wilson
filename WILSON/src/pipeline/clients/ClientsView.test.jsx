@@ -225,10 +225,12 @@ describe('revenue is money: the deals are asked for only for an admin or a proje
   })
 
   it('a project\'s manager: the client\'s revenue, and the foot row\'s sum', async () => {
-    show(BASIC, { ...DEALS_WORLD, dealAccess: ['p1'], managerSeats: ['p1'] })
+    const fake = show(BASIC, { ...DEALS_WORLD, dealAccess: ['p1'], managerSeats: ['p1'] })
     await screen.findByRole('button', { name: 'Revenue total' })
     // Revenue total and this year's, in its row and in the foot row.
     await waitFor(() => expect(screen.getAllByText('$80,000')).toHaveLength(4))
+    // The seats asked for are this person's, in this company.
+    expect(fake.calls.find(c => c.method === 'listMyManagerSeats').args).toEqual(['u-sam', 'ws-1'])
   })
 
   it('an admin is asked no seat question', async () => {
@@ -309,13 +311,21 @@ describe('the views store when the connection drops (review round 1)', () => {
     await waitFor(() => expect(result.current.tableViewsError).toBeTruthy())
     expect(result.current.tableViewsAvailable).toBe(true)
     expect(result.current.viewsOf('clients').map(v => v.name)).toEqual(['Retail'])
+    // Saving still works.
+    await act(async () => { await result.current.addTableView({ tableKey: 'clients', name: 'Media', config: { sorts: [], filters: [], fields: [], leading: [], group: null } }) })
+    expect(fake.world.views.map(v => v.name).sort()).toEqual(['Media', 'Retail'])
   })
 
-  it('a first read that does not answer holds the table two seconds at most', async () => {
-    const fake = createFakePipelineData({ clients: CLIENTS })
-    fake.hold('listWorkspaceViews')
+  it('a first read that does not answer holds the table two seconds at most; the views that land later are not applied by themselves', async () => {
+    localStorage.setItem('wilson.pipeline.lastView.ws-1.clients', 'v1')
+    const fake = createFakePipelineData({ clients: CLIENTS, views: [{ id: 'v1', table_key: 'clients', name: 'Retail', position: 0, config: {}, revision: 1 }] })
+    const held = fake.hold('listWorkspaceViews')
     const { result } = renderHook(() => useWorkspaceViews({ tableKey: 'clients', shown: true, workspaceId: 'ws-1', userId: 'u-dana' }), { wrapper: wrapper(fake) })
     expect(result.current.tableViewLast.status).toBe('loading')
     await waitFor(() => expect(result.current.tableViewLast.status).toBe('ready'), { timeout: 3000 })
+    expect(result.current.lastViewOf('clients')).toBe('all')
+    await act(async () => { held.release() })
+    await waitFor(() => expect(result.current.viewsOf('clients')).toHaveLength(1))
+    expect(result.current.lastViewOf('clients')).toBe('all')
   })
 })
