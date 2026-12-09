@@ -9,6 +9,9 @@
 // =============================================================================
 
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   buildProjectManifest, serializeProjectManifest,
   MANIFEST_VERSION, MANIFEST_FILENAME,
@@ -99,6 +102,14 @@ describe('🚨 what must never be in the manifest', () => {
     expect(PROJECT.budget_total).toBe(250000)
     expect(manifest.project).not.toHaveProperty('budget_total')
     expect(serializeProjectManifest(manifest)).not.toContain('250000')
+  })
+
+  it('the desktop builder leaves the Budget amount out too: one file, whichever backend wrote it', () => {
+    const main = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../../electron/main.cjs'), 'utf8')
+    const at = main.indexOf('function buildProjectManifestFor')
+    const omit = main.slice(at, main.indexOf(']);', at))
+    expect(at).toBeGreaterThan(0)
+    expect(omit).toContain("'budget_total'")
   })
 
   it('drops the audit plumbing that means nothing outside the database', () => {

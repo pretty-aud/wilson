@@ -182,3 +182,35 @@ describe('a project switch while an answer about the old one is on its way (buil
     expect(screen.getAllByRole('listitem').length).toBe(1)
   })
 })
+
+describe('review round 2', () => {
+  it('a payment field refused twice goes back to the server\'s value, not to the first refused edit', async () => {
+    perms.current = ADMIN
+    const fake = createFakePipelineData({
+      dealAccess: ['p-acme'], projects: [{ ...PROJECT }],
+      deals: [{ id: 'd1', project_id: 'p-acme', bid_budget: 80000, actual_budget: null, award_chance: null }],
+      payments: [{ id: 'pay1', project_id: 'p-acme', label: 'Deposit', amount: 20000, due: null, invoiced_on: null, paid_on: null, sort_order: 0 }],
+    })
+    render(<PipelineDataProvider value={fake}><DealMoney projectId="p-acme" stage="active" /></PipelineDataProvider>)
+    const label = () => screen.getAllByRole('textbox')[0]
+    await waitFor(() => expect(label().value).toBe('Deposit'), SLOW)
+    fake.world.dealAccess.delete('p-acme')
+    const held = fake.hold('updatePayment')
+    type(label(), 'Advance')
+    type(label(), 'Retainer')
+    await act(async () => { held.release() })
+    await waitFor(() => expect(label().value).toBe('Deposit'), SLOW)
+  })
+
+  it('a stage that could not be read is said, and Try again reads it again', async () => {
+    perms.current = ADMIN
+    const fake = world()
+    fake.refuseNext('getProjectSales', { code: '08006', message: 'connection failure' })
+    const { ProjectCommercialFields } = await import('./ProjectCommercialFields')
+    render(<PipelineDataProvider value={fake}><ProjectCommercialFields projectId="p-acme" money={{ ready: true, allowed: true, failed: false }} /></PipelineDataProvider>)
+    await screen.findByText(/^The stage could not be read:/, {}, SLOW)
+    expect(screen.queryByText('Not in the pipeline')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await screen.findByRole('button', { name: /Stage: Bidding/ }, SLOW)
+  })
+})

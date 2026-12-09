@@ -116,6 +116,8 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
   // The figures as the server last answered them: a refused edit goes back to
   // these, never to another edit's figure that was itself never saved.
   const savedRow = useRef(null)
+  const savedPays = useRef({})
+  const keepPay = (row) => { if (row?.id) savedPays.current[row.id] = row }
   useEffect(() => {
     let alive = true
     const unread = (err) => (err?.code === 'pipeline_unavailable' ? 'unavailable' : 'failed')
@@ -124,7 +126,7 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
       (err) => { if (alive) setDeal({ status: unread(err), row: null, error: wordsOf(err) }) },
     )
     data.listPayments(projectId).then(
-      (rows) => { if (alive) setPays({ status: 'ready', rows, error: null }) },
+      (rows) => { if (alive) { savedPays.current = {}; rows.forEach(keepPay); setPays({ status: 'ready', rows, error: null }) } },
       (err) => { if (alive) setPays({ status: unread(err), rows: [], error: wordsOf(err) }) },
     )
     return () => { alive = false }
@@ -163,13 +165,16 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
   async function savePayment(row, key, value) {
     const slot = `payment:${row.id}:${key}`
     clear(slot)
-    const before = row[key]
     setPayment(row.id, r => ({ ...r, [key]: value }))
     try {
       const saved = await data.updatePayment(row.id, { [key]: value })
+      keepPay(saved)
       setPayment(row.id, r => ({ ...r, [key]: saved[key] }))
     } catch (err) {
-      setPayment(row.id, r => (r[key] === value ? { ...r, [key]: before } : r))
+      // Back to the server's last answer, never to an earlier edit of this
+      // field that was itself never saved.
+      const back = savedPays.current[row.id]?.[key] ?? null
+      setPayment(row.id, r => (r[key] === value ? { ...r, [key]: back } : r))
       say(slot, `The payment ${row.label || money(row.amount)} was not saved: ${wordsOf(err)}`)
     }
   }
@@ -178,6 +183,7 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
     try {
       const next = Math.max(-1, ...pays.rows.map(r => Number(r.sort_order) || 0)) + 1
       const row = await data.addPayment(projectId, { label: '', amount: 0, sort_order: next })
+      keepPay(row)
       setPays(s => ({ ...s, rows: [...s.rows, row] }))
     } catch (err) {
       say('payments', `The payment was not added: ${wordsOf(err)}`)
@@ -198,6 +204,7 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
             try {
               const { id, label, amount, due, invoiced_on, paid_on, sort_order } = gone
               const back = await data.addPayment(projectId, { id, label, amount, due, invoiced_on, paid_on, sort_order })
+              keepPay(back)
               setPays(s => ({ ...s, rows: [...s.rows, back] }))
             } catch (err) {
               say('payments', `The payment was not put back: ${wordsOf(err)}`)
