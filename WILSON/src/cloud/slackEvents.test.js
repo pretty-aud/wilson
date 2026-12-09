@@ -285,6 +285,7 @@ describe('B. who is asking', () => {
     const t = assistant.turns[0]
     expect(t.who).toMatchObject({ userId: PEOPLE.sam.user, workspaceId: WS, surface: 'slack', name: 'Sam', place: { kind: 'unlinked' }, conversation: `slack:${TEAM}:C0ZENITH:1765260000.000001` })
     expect(t.who.claims.aal).toBe('aal1')
+    expect(t.who.turn).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
     expect(t.input.history).toEqual([{ role: 'user', text: 'Earlier question' }, { role: 'assistant', text: 'An earlier answer' }])
     expect(t.input).toMatchObject({ message: 'how is Zenith?', files: [], fileRefs: [] })
     expect(t.tools).toEqual(['link_channel', 'answer_in_dm'])
