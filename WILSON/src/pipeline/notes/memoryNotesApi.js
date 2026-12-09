@@ -1,0 +1,106 @@
+// =============================================================================
+// memoryNotesApi — notesApi's interface over an in-memory store that behaves
+// as the data contract says (the assistant's track, build 5): a page saves
+// only while it is at the revision the writer started from, and otherwise
+// hands back the newer page; a person's own page is theirs alone; the admin's
+// door writes a log line before it reads. For the tests, which read `calls`
+// to see exactly what a screen asked for, and for the dev fixtures, so the
+// screens can be seen with no database. Nothing in the app's own path
+// imports it.
+// =============================================================================
+
+const DAY = '2026-12-09T09:00:00Z'
+
+export function createMemoryNotesApi({
+  me = 'u-me',
+  role = 'admin',
+  may = {},
+  history = [],
+  recent = [],
+} = {}) {
+  const gates = { projectNotes: true, clientShared: true, clientMemory: true, ...may }
+  const calls = []
+  const pages = new Map()
+  const personal = new Map()
+  const doorLog = []
+  let tick = Date.parse(DAY)
+  const stamp = () => new Date((tick += 60_000)).toISOString()
+  const rec = (name, ...args) => { calls.push([name, ...args]) }
+  const pageKey = (page, id, kind) => `${page}:${id}:${page === 'company' ? 'shared' : kind}`
+  const empty = () => ({ id: null, body: '', revision: 0, updatedAt: null, updatedBy: null })
+
+  function put(map, key, body, by) {
+    const cur = map.get(key) || empty()
+    const next = { ...cur, id: cur.id || `page-${map.size + 1}`, body, revision: cur.revision + 1, updatedAt: stamp(), updatedBy: by }
+    map.set(key, next)
+    return next
+  }
+
+  const api = {
+    async canReadProjectNotes(projectId) { rec('canReadProjectNotes', projectId); return gates.projectNotes },
+    async canReadClientNotes(clientId, kind) { rec('canReadClientNotes', clientId, kind); return kind === 'memory' ? gates.clientMemory : gates.clientShared },
+    async readPage({ page, id, kind }) {
+      rec('readPage', page, id, kind ?? null)
+      return { ...(pages.get(pageKey(page, id, kind)) || empty()) }
+    },
+    async savePage({ page, id, kind, baseRevision, body }) {
+      rec('savePage', page, id, kind, baseRevision, body)
+      const key = pageKey(page, id, kind)
+      const cur = pages.get(key) || empty()
+      if (cur.revision !== baseRevision) return { saved: false, ...cur }
+      return { saved: true, ...put(pages, key, body, me) }
+    },
+    async readMyPage(projectId, userId) {
+      rec('readMyPage', projectId, userId)
+      return { ...(personal.get(`${projectId}:${userId ?? me}`) || empty()) }
+    },
+    async saveMyPage({ projectId, baseRevision, body }) {
+      rec('saveMyPage', projectId, baseRevision, body)
+      const key = `${projectId}:${me}`
+      const cur = personal.get(key) || empty()
+      if (cur.revision !== baseRevision) return { saved: false, ...cur }
+      return { saved: true, ...put(personal, key, body, me) }
+    },
+    async listPagesForAdmin(projectId) {
+      rec('listPagesForAdmin', projectId)
+      if (role !== 'admin') throw Object.assign(new Error('not allowed'), { code: '42501' })
+      return [...personal.entries()]
+        .filter(([k]) => k.startsWith(`${projectId}:`))
+        .map(([k, p]) => ({ userId: k.slice(projectId.length + 1), revision: p.revision, updatedAt: p.updatedAt }))
+    },
+    async readPageAsAdmin(projectId, userId) {
+      rec('readPageAsAdmin', projectId, userId)
+      if (role !== 'admin' || userId === me) throw Object.assign(new Error('not allowed'), { code: '42501' })
+      doorLog.push({ projectId, owner: userId, by: me })
+      const p = personal.get(`${projectId}:${userId}`)
+      return p ? { ...p } : null
+    },
+    async listProjectHistory(projectId) { rec('listProjectHistory', projectId); return history.filter((h) => h.project_id === projectId) },
+    async listClientHistory(clientId, childIds) { rec('listClientHistory', clientId, childIds); return history.filter((h) => h.client_id === clientId || h.entity_id === clientId) },
+    async listClientLinkIds(clientId) { rec('listClientLinkIds', clientId); return [] },
+    async listPageIds({ page, id }) {
+      rec('listPageIds', page, id)
+      const out = new Map()
+      for (const kind of ['shared', 'memory']) {
+        const p = pages.get(pageKey(page, id, kind))
+        if (p?.id) out.set(p.id, kind)
+      }
+      return out
+    },
+    async listRecentActivity(workspaceId, limit) { rec('listRecentActivity', workspaceId, limit); return recent.slice(0, limit) },
+    async runRevert(plan) { rec('runRevert', plan); return { changed: true } },
+  }
+
+  return {
+    api,
+    calls,
+    doorLog,
+    /** Called names only, in order. */
+    called: () => calls.map((c) => c[0]),
+    /** Someone else saves a shared page (or, with `owner`, writes their own page). */
+    otherSaves(page, id, kind, body, by = 'u-lee') { return put(pages, pageKey(page, id, kind), body, by) },
+    ownPage(projectId, userId, body) { return put(personal, `${projectId}:${userId}`, body, userId) },
+    pageText(page, id, kind) { return (pages.get(pageKey(page, id, kind)) || empty()).body },
+    myText(projectId, userId = me) { return (personal.get(`${projectId}:${userId}`) || empty()).body },
+  }
+}

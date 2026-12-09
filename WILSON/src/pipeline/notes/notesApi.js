@@ -28,32 +28,10 @@
 import { supabase } from '../../cloud/auth/supabaseClient'
 import { PROJECT_SIDE_KINDS, CLIENT_SIDE_KINDS, RECENT_KINDS } from './historyKinds'
 import { merge3 } from './notesMerge'
+import { NotesError, notesError, ABSENT_CODES } from './notesErrors'
 
-export const NOTES_ABSENT = 'Notes are not on this server yet.'
-const ABSENT_CODES = new Set(['42P01', 'PGRST205', 'PGRST202', '42883'])
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HISTORY_LIMIT = 100
-
-export class NotesError extends Error {
-  constructor(message, { code = null, absent = false } = {}) {
-    super(message)
-    this.name = 'NotesError'
-    this.code = code
-    this.absent = absent
-  }
-}
-
-/** A database answer in words (the contract's table of refusals). */
-export function notesError(error, doing = 'save') {
-  if (error instanceof NotesError) return error
-  const code = error?.code ?? null
-  if (ABSENT_CODES.has(code)) return new NotesError(NOTES_ABSENT, { code, absent: true })
-  if (code === '42501') {
-    return new NotesError(doing === 'read' ? 'You may not read this page.' : 'You may not change this page.', { code })
-  }
-  if (code === '22001') return new NotesError('This page is full: a page holds up to 100,000 characters.', { code })
-  return new NotesError(error?.message || String(error), { code })
-}
 
 const PAGES = {
   project: { table: 'project_notes', key: 'project_id', columns: 'id, kind, body, revision, updated_at, updated_by' },
@@ -115,7 +93,8 @@ export function createNotesApi(getClient = () => supabase) {
     async readPage({ page, id, kind }) {
       const p = PAGES[page]
       if (!p) throw new NotesError(`Unknown notes page "${page}".`)
-      let q = db().from(p.table).select(p.columns).eq(p.key, needUuid(id, page))
+      const key = needUuid(id, page)
+      let q = db().from(p.table).select(p.columns).eq(p.key, key)
       if (page !== 'company') q = q.eq('kind', kind)
       const { data, error } = await q.maybeSingle()
       if (error) throw notesError(error, 'read')
@@ -137,9 +116,10 @@ export function createNotesApi(getClient = () => supabase) {
 
     /** My own page on a project (never anyone else's: the table's rule is the owner only). */
     async readMyPage(projectId, userId) {
+      const project = needUuid(projectId, 'project')
       let q = db().from('project_personal_notes')
         .select('body, revision, updated_at, updated_via')
-        .eq('project_id', needUuid(projectId, 'project'))
+        .eq('project_id', project)
       if (userId) q = q.eq('user_id', userId)
       const { data, error } = await q.maybeSingle()
       if (error) throw notesError(error, 'read')
@@ -201,7 +181,8 @@ export function createNotesApi(getClient = () => supabase) {
 
     /** The ids of a client's live links (for its History: a link's change names only itself). */
     async listClientLinkIds(clientId) {
-      const { data, error } = await db().from('client_links').select('id').eq('client_id', needUuid(clientId, 'client'))
+      const client = needUuid(clientId, 'client')
+      const { data, error } = await db().from('client_links').select('id').eq('client_id', client)
       if (error) {
         if (ABSENT_CODES.has(error.code)) return []
         throw notesError(error, 'read')
@@ -211,8 +192,9 @@ export function createNotesApi(getClient = () => supabase) {
 
     /** The Pipeline's latest changes to clients and projects, newest first. */
     async listRecentActivity(workspaceId, limit = 6) {
+      const ws = needUuid(workspaceId, 'company')
       const { data, error } = await db().from('edit_history').select('*')
-        .eq('workspace_id', needUuid(workspaceId, 'company'))
+        .eq('workspace_id', ws)
         .in('entity_type', RECENT_KINDS)
         .order('created_at', { ascending: false })
         .limit(limit)
@@ -224,7 +206,8 @@ export function createNotesApi(getClient = () => supabase) {
     async listPageIds({ page, id }) {
       const p = PAGES[page]
       if (!p || page === 'company') return new Map()
-      const { data, error } = await db().from(p.table).select('id, kind').eq(p.key, needUuid(id, page))
+      const key = needUuid(id, page)
+      const { data, error } = await db().from(p.table).select('id, kind').eq(p.key, key)
       if (error) {
         if (ABSENT_CODES.has(error.code)) return new Map()
         throw notesError(error, 'read')

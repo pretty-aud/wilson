@@ -7,7 +7,7 @@
 // =============================================================================
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import React from 'react'
-import { render, cleanup } from '@testing-library/react'
+import { render, cleanup, fireEvent } from '@testing-library/react'
 
 vi.mock('../TeamMembers/useTeamMembers', () => ({
   useTeamMembers: () => ({ members: [{ id: 'm1', name: 'Member One' }, { id: 'm2', name: 'Member Two' }] }),
@@ -38,5 +38,23 @@ describe('the Producer select (SEC-6)', () => {
       <ProjectDetailPanel project={project} onBack={() => {}} onUpdate={() => {}} allFiles={[]} />)
     expect(producerSelect(container).disabled).toBe(false)
     expect(queryByText("Only someone who manages this project's team can choose its producer.")).toBeNull()
+  })
+})
+
+// The assistant's track, build 5: "Notes" opens the project's notes panel.
+// The page passes onOpenNotes only where notes can be kept (signed in, on the
+// cloud store); the panel draws the button only then.
+describe('the Notes button', () => {
+  it('is not drawn when the page passes no onOpenNotes', () => {
+    const { queryByRole } = render(
+      <ProjectDetailPanel project={project} onBack={() => {}} onUpdate={() => {}} allFiles={[]} />)
+    expect(queryByRole('button', { name: 'Notes' })).toBeNull()
+  })
+  it('is drawn with onOpenNotes, and calls it', () => {
+    const onOpenNotes = vi.fn()
+    const { getByRole } = render(
+      <ProjectDetailPanel project={project} onBack={() => {}} onUpdate={() => {}} allFiles={[]} onOpenNotes={onOpenNotes} />)
+    fireEvent.click(getByRole('button', { name: 'Notes' }))
+    expect(onOpenNotes).toHaveBeenCalledTimes(1)
   })
 })

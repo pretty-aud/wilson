@@ -17,7 +17,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle, Clock, DollarSign, Layers, ChevronRight, ChevronDown, FileText, Folder, Check, LayoutGrid, FolderOpen, Settings, LayoutDashboard, Film, Sparkles, Gamepad2, Plus, FolderSearch,
+  NotebookPen,
 } from 'lucide-react'
+// The assistant's track, build 5: "My notes" on Summary, "Notes" on the
+// Control panel, and the project's notes panel they open (loaded on first use).
+import { MyNotesCard } from '../../../pipeline/notes/MyNotesCard'
+import { notesHere, loadNotesPanel } from '../../../pipeline/notes/notesHere'
+import { LazyPart } from '../../../components/LazyPageBoundary'
 import { useRabbit } from '../state/RabbitProvider'
 import '../rabbitShell.css'
 import { Switch } from '../../../ui/Switch'
@@ -101,6 +107,8 @@ export default function ProjectSummaryView() {
   const perms = usePermissions()
   const [showSettings, setShowSettings] = useState(false)
   const [creating, setCreating] = useState(false)
+  // Which tab the project's notes panel opened on; null while it is shut.
+  const [notesTab, setNotesTab] = useState(null)
 
   // Session 25. Audrey, 2026-08-04: "the producer manager should be the only
   // one to see the budget section. the rest is fine." So the Project Control
@@ -164,6 +172,8 @@ export default function ProjectSummaryView() {
   // A refusal names the project whose pick was rejected — clear it on switch,
   // or it renders under a different project's folder row (S35 review).
   useEffect(() => { setFolderMsg(null) }, [project?.id])
+  // The notes panel belongs to the project it opened on.
+  useEffect(() => { setNotesTab(null) }, [project?.id])
 
   const allProjects = useMemo(() => {
     return Object.values(projectsIndex).sort((a, b) => {
@@ -304,9 +314,16 @@ export default function ProjectSummaryView() {
                 hover, a 12px glyph off the icon scale — that sat 32px tall
                 and in the regular weight beside the header row's kit
                 buttons. */}
-            <Button variant="secondary" size="sm" Icon={LayoutDashboard} onClick={() => setShowSettings(false)}>
-              Dashboard
-            </Button>
+            <div className="flex items-center gap-2">
+              {notesHere(ctx, perms) && (
+                <Button variant="secondary" size="sm" Icon={NotebookPen} onClick={() => setNotesTab('notes')}>
+                  Notes
+                </Button>
+              )}
+              <Button variant="secondary" size="sm" Icon={LayoutDashboard} onClick={() => setShowSettings(false)}>
+                Dashboard
+              </Button>
+            </div>
           </div>
           <ProjectSettingsPanel project={project} ctx={ctx} teamMembers={tm.members || []} canSeeMoney={canSeeMoney} />
         </>) : (<>
@@ -497,6 +514,11 @@ export default function ProjectSummaryView() {
             Files tab now, where they can be edited, previewed and
             downloaded. */}
 
+        {/* ── My notes: every seat's own page on the project ── */}
+        <Card title="My notes" icon={NotebookPen}>
+          <MyNotesCard onOpen={() => setNotesTab('mine')} />
+        </Card>
+
         {/* ── Phase strip ── */}
         <Card title="Phases" icon={Layers}>
           {phases.length === 0 ? (
@@ -627,6 +649,13 @@ export default function ProjectSummaryView() {
 
         </>)}
       </div>
+      {notesTab && (
+        <LazyPart load={loadNotesPanel} title="Notes" waiting="Opening notes…">
+          {({ NotesPanel }) => (
+            <NotesPanel id={project.id} name={project.title} initialTab={notesTab} onClose={() => setNotesTab(null)} />
+          )}
+        </LazyPart>
+      )}
     </div>
   )
 }
