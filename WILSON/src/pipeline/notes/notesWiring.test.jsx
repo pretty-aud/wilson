@@ -34,6 +34,7 @@ const summary = squash(code(read('../../tools/rabbit_v0.1.0/views/ProjectSummary
 const projectsPage = squash(code(read('../../components/Projects/ProjectsPage.jsx')))
 const notesSlot = squash(code(read('../panels/NotesSlot.jsx')))
 const pane = squash(code(read('../PipelinePane.jsx')))
+const assistantSection = squash(code(read('../../components/AdminTerminal/AssistantSection.jsx')))
 
 afterEach(() => { cleanup(); rabbit.current = null; perms.current = null })
 
@@ -60,11 +61,15 @@ describe('where the notes are mounted', () => {
   it('the Pipeline pane: "Company notes" in its bar', () => {
     expect(pane).toContain('<div className="ml-auto"><CompanyNotesButton /></div>')
   })
+  it('the Admin terminal\'s Assistant section: the company page in its card, without a second description', () => {
+    expect(assistantSection).toMatch(/<Card title="Company notes"> <p className="at-card-desc">[^<]*<\/p> <CompanyNotes describe=\{false\} nameOf=\{[^}]*\}[^>]*\/> <\/Card>/)
+  })
+  // A first import of the panel's whole tree: slow on a loaded machine, so it has room.
   it('the loader brings the panel', async () => {
     const { loadNotesPanel } = await import('./notesHere')
     const loaded = await loadNotesPanel()
     expect(typeof loaded.NotesPanel).toBe('function')
-  })
+  }, 30000)
   it('CONTROL: a mount left in a comment is no mount', () => {
     const commented = squash(code("{/* <MyNotesCard onOpen={() => setNotesTab('mine')} /> */}\n// <MyNotesCard onOpen={() => setNotesTab('mine')} />"))
     expect(commented).not.toContain('<MyNotesCard')

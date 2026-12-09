@@ -25,7 +25,7 @@ import { notesApi } from './notesApi'
 
 const mayKeep = (perms) => !!perms?.ready && (perms.role === 'admin' || perms.role === 'manager')
 
-export function CompanyNotes({ api = notesApi, nameOf = null }) {
+export function CompanyNotes({ api = notesApi, nameOf = null, describe = true }) {
   const perms = usePermissions()
   const rabbit = useRabbit()
   if (!mayKeep(perms) || !perms.workspaceId) return null
@@ -33,9 +33,11 @@ export function CompanyNotes({ api = notesApi, nameOf = null }) {
   const ws = perms.workspaceId
   return (
     <div className="flex flex-col gap-2">
-      <p className="text-dense" style={{ color: 'var(--color-ink-2)' }}>
-        The assistant reads this page in every conversation. Admins and company managers can change it.
-      </p>
+      {describe && (
+        <p className="text-dense" style={{ color: 'var(--color-ink-2)' }}>
+          The assistant reads this page in every conversation. Admins and company managers can change it.
+        </p>
+      )}
       <NotesPage
         key={`company:${ws}`}
         pageKey={`company:${perms.userId}:${ws}`}
