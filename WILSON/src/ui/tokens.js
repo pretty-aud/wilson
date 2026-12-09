@@ -130,6 +130,7 @@ export const THEME = Object.freeze({
   'panel-md': '240px',
   'panel-lg': '300px',
   'panel-xl': '420px',
+  'panel-xxl': '560px',
   'dialog-confirm': '400px',
   'dialog-form': '560px',
   'dialog-reading': '720px',
@@ -280,7 +281,7 @@ export const PAGE_HEADER = px('page-header')
 export const PANEL_HEADER = px('panel-header')
 export const TITLEBAR = px('titlebar')
 export const ICON = Object.freeze({ sm: px('icon-sm'), md: px('icon-md'), lg: px('icon-lg') })
-export const PANEL = Object.freeze({ sm: px('panel-sm'), md: px('panel-md'), lg: px('panel-lg'), xl: px('panel-xl') })
+export const PANEL = Object.freeze({ sm: px('panel-sm'), md: px('panel-md'), lg: px('panel-lg'), xl: px('panel-xl'), xxl: px('panel-xxl') })
 export const DIALOG = Object.freeze({
   confirm: px('dialog-confirm'),
   form: px('dialog-form'),

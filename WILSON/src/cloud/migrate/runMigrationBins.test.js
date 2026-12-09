@@ -342,6 +342,24 @@ const fake = vi.hoisted(() => {
       // refused, as Postgres refuses it (project_members has no id).
       order(col) { if (col && COLUMNS[table] && !COLUMNS[table].split(',').includes(col)) q.badOrder = col; return api },
       range(from, to) { q.range = [from, to]; state.ranges.push([table, from, to]); return api },
+      // A project's deal (its money) is written by an upsert on its project
+      // (the data contract's 5.3), over the empty row the database makes when
+      // a project gets a stage. No other table here takes an upsert.
+      ...(table === 'project_deals' ? {
+        upsert: async (row, opts) => {
+          state.log.push(table)
+          state.upserts.push({ table, row, opts })
+          const override = state.failWith?.(table, row)
+          if (override) return { error: override }
+          const rows = (state.lists[table] ||= [])
+          const there = opts?.onConflict === 'project_id' ? rows.find(r => r.project_id === row.project_id) : null
+          if (there) { Object.assign(there, row); return { error: null } }
+          if (rows.some(r => r.project_id === row.project_id)) return { error: dup('project_deals_project_id_key') }
+          rows.push({ ...row })
+          ;(state.inserts[table] ||= []).push(row)
+          return { error: null }
+        },
+      } : {}),
       maybeSingle: async () => {
         if (state.singleError) return { data: null, error: state.singleError }
         const by = q.filters.find(f => f[0] === 'id')
@@ -794,7 +812,7 @@ function serve(bundles, extra = {}) {
 }
 
 beforeEach(() => {
-  Object.assign(fake.state, { inserts: {}, updates: [], log: [], failWith: null, failUpdate: null, uploads: [], removed: [], lists: {}, listError: null, listErrorFor: {}, single: {}, singleError: null, ranges: [], dropOnUpdate: null, rpcs: [], rpcRefuse: {}, trash: {}, moneyGate: true, legalGate: true, pre0103: false, inReads: [], callerId: 'u-mover', directory: [], directoryError: null, reservations: [], released: [], objects: [], moves: [], tus: [], rosterGate: true, entryGate: true, templateGate: true, failMove: null, rekeyMiss: false, rekeyLost: false, afterRekey: null, loseMove: null, pre0114: false })
+  Object.assign(fake.state, { inserts: {}, upserts: [], updates: [], log: [], failWith: null, failUpdate: null, uploads: [], removed: [], lists: {}, listError: null, listErrorFor: {}, single: {}, singleError: null, ranges: [], dropOnUpdate: null, rpcs: [], rpcRefuse: {}, trash: {}, moneyGate: true, legalGate: true, pre0103: false, inReads: [], callerId: 'u-mover', directory: [], directoryError: null, reservations: [], released: [], objects: [], moves: [], tus: [], rosterGate: true, entryGate: true, templateGate: true, failMove: null, rekeyMiss: false, rekeyLost: false, afterRekey: null, loseMove: null, pre0114: false })
   fake.state.single.workspaces = { [WS]: { remote_viewing_enabled: false } }
   posterStatus = {}
   bundleWrites = []
@@ -1909,6 +1927,17 @@ describe('the old Budget amount moves as the bid budget of the new project\'s de
     expect(report.projects.inserted).toBe(1)
     expect(ins('project_deals')).toEqual([])
     expect(report.errors.filter(e => e.scope === 'bid_budget').map(e => e.message)).toEqual(['The Budget amount of Zenith, -5 USD, could not be carried over. Type it as the bid budget.'])
+  })
+
+  it('the empty deal row the database already made: the amount fills it, by the contract\'s upsert on the project', async () => {
+    const b = zenith()
+    serve([b])
+    fake.state.lists.project_deals = [{ id: 'd0', project_id: b.project.id, bid_budget: null, actual_budget: null, award_chance: null }]
+    const report = await runMigration({ workspaceId: WS, locations: SALT_LOCATIONS })
+    expect(report.bidBudgets).toEqual({ carried: 1, notCarried: 0 })
+    expect(fake.state.lists.project_deals).toEqual([{ id: 'd0', project_id: b.project.id, bid_budget: 80000, actual_budget: null, award_chance: null }])
+    expect(fake.state.upserts).toEqual([{ table: 'project_deals', row: { project_id: b.project.id, bid_budget: 80000 }, opts: { onConflict: 'project_id' } }])
+    expect(report.errors.filter(e => e.scope === 'bid_budget')).toEqual([])
   })
 
   it('a second run carries nothing again: the project is there, and its deal is the cloud\'s now', async () => {

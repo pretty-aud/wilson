@@ -8,24 +8,32 @@
 //
 // Reads only while shown: the pane follows the company's pipeline topic while
 // it is on screen, and each view reads again when it comes back.
+//
+// The item on screen: when a client's or a project's panel opens, the pane
+// sends wilson:open-item with { kind: 'clients' | 'projects', id }, and null
+// when it closes or the tab is hidden, so "this client" in the chat box means
+// the one on screen.
 // =============================================================================
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Tabs } from '../ui'
 import { usePermissions } from '../permissions/usePermissions'
 import { usePipelineData } from './data/PipelineDataContext'
 import { PipelinePanelsContext, PipelineLiveContext } from './PipelinePanels'
 import { OPEN_PIPELINE, takePendingPipeline } from './openPipeline'
+import PipelineOverview from './overview/PipelineOverview'
 import ClientsView from './clients/ClientsView'
 import { ClientPanel } from './panels/ClientPanel'
 import { ProjectPanel } from './panels/ProjectPanel'
 import './pipeline.css'
 
 const VIEWS = [
+  { id: 'overview', label: 'Overview' },
   { id: 'clients', label: 'Clients' },
 ]
 
 const PANE_ID = 'pipeline-view'
+export const OPEN_ITEM = 'wilson:open-item'
 
 export default function PipelinePane({ shown = true }) {
   const data = usePipelineData()
@@ -63,6 +71,20 @@ export default function PipelinePane({ shown = true }) {
     })
   }, [data, shown, workspaceId])
 
+  // The item on screen, said when it changes (never a null over nothing).
+  const announced = useRef(null)
+  useEffect(() => {
+    const next = shown && panel ? { kind: panel.kind === 'client' ? 'clients' : 'projects', id: panel.id } : null
+    const prev = announced.current
+    if (!next && !prev) return
+    if (next && prev && next.kind === prev.kind && next.id === prev.id) return
+    announced.current = next
+    window.dispatchEvent(new CustomEvent(OPEN_ITEM, { detail: next }))
+  }, [shown, panel])
+  useEffect(() => () => {
+    if (announced.current) window.dispatchEvent(new CustomEvent(OPEN_ITEM, { detail: null }))
+  }, [])
+
   const current = VIEWS.find(v => v.id === view) || VIEWS[0]
   return (
     <PipelinePanelsContext.Provider value={panels}>
@@ -72,6 +94,7 @@ export default function PipelinePane({ shown = true }) {
             <Tabs label="Pipeline views" panelId={PANE_ID} items={VIEWS} value={current.id} onChange={setView} />
           </div>
           <div className="pipe-pane-body" id={PANE_ID} role="tabpanel" aria-label={`${current.label} view`}>
+            {current.id === 'overview' && <PipelineOverview shown={shown} />}
             {current.id === 'clients' && <ClientsView shown={shown} />}
           </div>
         </div>

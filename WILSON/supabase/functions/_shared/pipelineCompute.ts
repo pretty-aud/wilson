@@ -870,6 +870,12 @@ export type PieBreakdown = {
   money: MoneyTotal[]
   /** Projects of the split that fall outside the period. */
   outside: number
+  /**
+   * Projects in the period that have no start date and are placed by the day
+   * they were created. "Revenue this year" leaves such a project out, so the
+   * screen says how many there are.
+   */
+  undated: number
 }
 
 function periodOf(period: PiePeriod, today: string): { from: string; to: string } {
@@ -964,7 +970,13 @@ export function pieBreakdown(
     const c = cents(r.bid_budget)
     if (c !== null) addTo(totals, r.currency, c)
   }
-  return { split, period, from, to, slices, count: inPeriod.length, money: listTotals(totals, order), outside: rows.length - inPeriod.length }
+  return {
+    split, period, from, to, slices,
+    count: inPeriod.length,
+    money: listTotals(totals, order),
+    outside: rows.length - inPeriod.length,
+    undated: inPeriod.filter((r) => r.start_date === null).length,
+  }
 }
 
 // ---------------------------------------------------------------------------
