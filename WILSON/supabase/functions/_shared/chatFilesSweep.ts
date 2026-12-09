@@ -34,8 +34,9 @@ export async function sweepChatFiles(doors: SweepDoors): Promise<SweepResult> {
     try {
       const n = Number(await doors.remove(chunk))
       removed += Number.isFinite(n) ? Math.max(0, Math.min(chunk.length, n)) : 0
-    } catch {
-      // counted below as failed
+    } catch (err) {
+      // Counted below as failed. The message names no file.
+      console.error(`chat-files sweep: a chunk was not removed: ${String((err as Error)?.message ?? err)}`)
     }
   }
   return { removed, failed: names.length - removed, more: names.length >= SWEEP_PAGE }

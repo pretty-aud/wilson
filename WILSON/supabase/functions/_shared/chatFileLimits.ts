@@ -45,6 +45,8 @@ export const CHAT_FILE_LIMITS = Object.freeze({
   textChars: 400000,
   /** Hours a stored file is kept before the sweep removes it. */
   keepHours: 24,
+  /** Files one person may have stored at once (those of the last keepHours). */
+  dayFiles: 50,
 })
 
 export type ChatFileLimits = {
@@ -54,6 +56,7 @@ export type ChatFileLimits = {
   readonly totalBytes: number
   readonly textChars: number
   readonly keepHours: number
+  readonly dayFiles: number
 }
 
 /** WILSON's private bucket for chat files. A person writes and reads only under their own first folder. */

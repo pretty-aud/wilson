@@ -37,9 +37,14 @@ describe('0168 says what the limits file says', () => {
     expect(pairs).toEqual(CHAT_FILE_KINDS.map((k) => `${k.ext[0].slice(1)} ${k.type}`).sort())
   })
 
-  it('the day is the same day, at the read and in the sweep\'s list', () => {
+  it('the day is the same day, at the read, in the count and in the sweep\'s list', () => {
     const days = [...CODE.matchAll(/interval '(\d+) hours'/g)].map((m) => Number(m[1]))
-    expect(days).toHaveLength(2)
+    expect(days).toHaveLength(3)
     for (const d of days) expect(d).toBe(CHAT_FILE_LIMITS.keepHours)
+  })
+
+  it('the files one person may have at once are the limits file\'s number', () => {
+    expect(CODE).toContain(`public.assistant_files_today() < ${CHAT_FILE_LIMITS.dayFiles}`)
+    expect(CODE.match(/assistant_files_today\(\) < \d+/g)).toHaveLength(1)
   })
 })

@@ -15,8 +15,10 @@
 --     image over 7 MB, a file over 30 MB (11-17), a person no longer active (27),
 --     a rename (28).
 --
--- Probes 30-34 are the CONTROLS: each guard cut out in place, and the probe
--- that then sees the hole (suite 139's way); the suite rolls back.
+-- Probes 30-35 are the edges: a whole 30 MB PDF, a file's time, a person's
+-- fifty files, the sweep's list of impossible times, a delete that names no
+-- row. Probes 36-42 are the CONTROLS: each guard cut out in place, and the
+-- probe that then sees the hole (suite 139's way); the suite rolls back.
 --
 -- Runs as postgres for the catalog probes; the role is switched for the rest.
 -- Every refusal of a WITH CHECK arm is a throws_ok, never a row count: a
@@ -24,7 +26,7 @@
 
 BEGIN;
 
-SELECT plan(34);
+SELECT plan(42);
 
 SELECT * FROM tests.rls_setup();
 
@@ -296,7 +298,8 @@ RESET ROLE;
 
 SET LOCAL ROLE service_role;
 SELECT is(
-  (SELECT array_agg(name ORDER BY name) FROM public.assistant_files_expired(1000)),
+  (SELECT array_agg(name ORDER BY name) FROM public.assistant_files_expired(1000)
+    WHERE name LIKE 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/%' OR name LIKE 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/%' OR name LIKE 'cccccccc-cccc-cccc-cccc-cccccccccccc/%'),
   ARRAY['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/c1c1c1c1-0000-4000-8000-000000000001/f2f2f2f2-0000-4000-8000-000000000002.png'],
   'the sweep''s list names the day-old file and no younger one');           -- 26
 RESET ROLE;
@@ -389,6 +392,100 @@ RESET ROLE;
 
 
 -- ═══════════════════════════════════════════════════════════════════════
+-- The edges: a whole 30 MB PDF, a file's time, a person's fifty files, the
+-- sweep's list of impossible times, and a delete that names no row
+-- ═══════════════════════════════════════════════════════════════════════
+
+SELECT set_config('request.jwt.claims', json_build_object(
+  'sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'role', 'authenticated',
+  'app_metadata', json_build_object('workspace_id', '11111111-1111-1111-1111-111111111111', 'app_role', 'admin')
+)::text, true);
+SET LOCAL ROLE authenticated;
+
+SELECT lives_ok(
+  $$INSERT INTO storage.objects (bucket_id, name, owner_id, metadata)
+    VALUES ('assistant-files',
+            'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/c1c1c1c1-0000-4000-8000-000000000001/f0f0f0f0-0000-4000-8000-000000000010.pdf',
+            'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+            '{"mimetype":"application/pdf","size":31457280}'::jsonb)$$,
+  'a PDF of exactly 30 MB is taken: only an image stops at 7 MB');            -- 30
+
+SELECT throws_ok(
+  $$INSERT INTO storage.objects (bucket_id, name, owner_id, metadata, created_at)
+    VALUES ('assistant-files',
+            'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/c1c1c1c1-0000-4000-8000-000000000001/e1e1e1e1-0000-4000-8000-000000000011.txt',
+            'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+            '{"mimetype":"text/plain","size":10}'::jsonb, now() + interval '1000 days')$$,
+  '42501'::char(5), NULL,
+  'a file cannot be written with a time to come: it would never turn a day old'); -- 31
+
+SELECT throws_ok(
+  $$INSERT INTO storage.objects (bucket_id, name, owner_id, metadata, created_at)
+    VALUES ('assistant-files',
+            'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/c1c1c1c1-0000-4000-8000-000000000001/e2e2e2e2-0000-4000-8000-000000000012.txt',
+            'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+            '{"mimetype":"text/plain","size":10}'::jsonb, now() - interval '2 days')$$,
+  '42501'::char(5), NULL,
+  'nor with a time gone by');                                                 -- 32
+
+SELECT set_config('request.jwt.claims', '', true);
+RESET ROLE;
+
+-- B holds one file already (22); forty-nine more, written as postgres, make fifty.
+INSERT INTO storage.objects (bucket_id, name, owner_id, metadata)
+SELECT 'assistant-files',
+       'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/c2c2c2c2-0000-4000-8000-000000000002/' || lpad(to_hex(i), 8, '0') || '-0000-4000-8000-0000000000aa.txt',
+       'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', '{"mimetype":"text/plain","size":1}'::jsonb
+  FROM generate_series(1, 49) AS i;
+
+SELECT set_config('request.jwt.claims', json_build_object(
+  'sub', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'role', 'authenticated',
+  'app_metadata', json_build_object('workspace_id', '22222222-2222-2222-2222-222222222222', 'app_role', 'admin')
+)::text, true);
+SET LOCAL ROLE authenticated;
+SELECT throws_ok(
+  $$INSERT INTO storage.objects (bucket_id, name, owner_id, metadata)
+    VALUES ('assistant-files',
+            'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/c2c2c2c2-0000-4000-8000-000000000002/fefefefe-0000-4000-8000-0000000000fe.md',
+            'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+            '{"mimetype":"text/markdown","size":12}'::jsonb)$$,
+  '42501'::char(5), NULL,
+  'a person''s fifty-first file of the day is refused');                     -- 33
+SELECT set_config('request.jwt.claims', '', true);
+RESET ROLE;
+
+-- A row only a service-role write could make: a time to come.
+INSERT INTO storage.objects (bucket_id, name, owner_id, metadata, created_at)
+VALUES ('assistant-files', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/c1c1c1c1-0000-4000-8000-000000000001/e3e3e3e3-0000-4000-8000-000000000013.txt',
+        'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', '{"mimetype":"text/plain","size":10}'::jsonb, now() + interval '2 days');
+SET LOCAL ROLE service_role;
+SELECT ok(
+  COALESCE((SELECT bool_or(name = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/c1c1c1c1-0000-4000-8000-000000000001/e3e3e3e3-0000-4000-8000-000000000013.txt')
+              FROM public.assistant_files_expired(1000)), false),
+  'the sweep''s list also names a file whose time cannot be an upload''s');  -- 34
+RESET ROLE;
+
+-- A delete that names no row reads no row, so only the DELETE rules decide
+-- (with a WHERE, the read rule would hide A's files and 21 would pass anyway).
+CREATE TEMP TABLE t180_before ON COMMIT DROP AS
+  SELECT count(*)::int AS n FROM storage.objects WHERE bucket_id = 'assistant-files' AND name LIKE 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/%';
+SELECT set_config('request.jwt.claims', json_build_object(
+  'sub', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'role', 'authenticated',
+  'app_metadata', json_build_object('workspace_id', '22222222-2222-2222-2222-222222222222', 'app_role', 'admin')
+)::text, true);
+SET LOCAL ROLE authenticated;
+SELECT set_config('storage.allow_delete_query', 'true', true);
+DELETE FROM storage.objects;
+SELECT set_config('storage.allow_delete_query', 'false', true);
+SELECT set_config('request.jwt.claims', '', true);
+RESET ROLE;
+SELECT is(
+  (SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'assistant-files' AND name LIKE 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/%'),
+  (SELECT n FROM t180_before),
+  'a delete by B that names no row reaches none of A''s files');             -- 35
+
+
+-- ═══════════════════════════════════════════════════════════════════════
 -- CONTROLS: each guard cut out in place, and the probe that sees the hole.
 -- Without these, a probe above could pass for a reason other than its guard.
 -- Nothing is put back: the whole suite rolls back.
@@ -414,7 +511,7 @@ SELECT is(
     WHERE bucket_id = 'assistant-files'
       AND name = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/c1c1c1c1-0000-4000-8000-000000000001/fcfcfcfc-0000-4000-8000-00000000000c.csv'),
   1,
-  'CONTROL: with the owner arm cut out of the read rule, B reads A''s file');  -- 30
+  'CONTROL: with the owner arm cut out of the read rule, B reads A''s file');  -- 36
 SELECT set_config('request.jwt.claims', '', true);
 RESET ROLE;
 
@@ -431,7 +528,7 @@ SELECT is(
     WHERE bucket_id = 'assistant-files'
       AND name = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/c1c1c1c1-0000-4000-8000-000000000001/f2f2f2f2-0000-4000-8000-000000000002.png'),
   1,
-  'CONTROL: with the day cut out of the read rule, the day-old file is read'); -- 31
+  'CONTROL: with the day cut out of the read rule, the day-old file is read'); -- 37
 
 -- The write rule without its folder arm: A would write into B's folder (11's guard).
 RESET ROLE;
@@ -439,8 +536,10 @@ ALTER POLICY assistant_files_insert ON storage.objects
   WITH CHECK (
     bucket_id = 'assistant-files'
     AND public.assistant_file_ok(name, metadata)
+    AND created_at BETWEEN now() - interval '5 minutes' AND now() + interval '5 minutes'
     AND EXISTS (SELECT 1 FROM public.workspace_members m
-                 WHERE m.user_id = (SELECT auth.uid()) AND m.is_active));
+                 WHERE m.user_id = (SELECT auth.uid()) AND m.is_active)
+    AND public.assistant_files_today() < 50);
 SET LOCAL ROLE authenticated;  -- A's claims are still set from 31
 SELECT lives_ok(
   $$INSERT INTO storage.objects (bucket_id, name, owner_id, metadata)
@@ -448,7 +547,7 @@ SELECT lives_ok(
             'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/c1c1c1c1-0000-4000-8000-000000000001/fdfdfdfd-0000-4000-8000-00000000000d.pdf',
             'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
             '{"mimetype":"application/pdf","size":1000}'::jsonb)$$,
-  'CONTROL: with the folder arm cut out of the write rule, A writes into B''s folder'); -- 32
+  'CONTROL: with the folder arm cut out of the write rule, A writes into B''s folder'); -- 38
 SELECT set_config('request.jwt.claims', '', true);
 RESET ROLE;
 
@@ -461,7 +560,7 @@ $$;
 SET LOCAL ROLE service_role;
 SELECT ok(
   (SELECT count(*) FROM public.assistant_files_expired(1000)) > 1,
-  'CONTROL: with the day cut out of the sweep''s list, it names files still in use'); -- 33
+  'CONTROL: with the day cut out of the sweep''s list, it names files still in use'); -- 39
 RESET ROLE;
 
 -- The sweep's list given to signed-in people (6's guard).
@@ -469,7 +568,49 @@ GRANT EXECUTE ON FUNCTION public.assistant_files_expired(integer) TO authenticat
 SELECT is(
   has_function_privilege('authenticated', 'public.assistant_files_expired(integer)', 'EXECUTE'),
   true,
-  'CONTROL: granted to signed-in people, probe 6''s check sees it');          -- 34
+  'CONTROL: granted to signed-in people, probe 6''s check sees it');          -- 40
+
+-- The write rule without its day cap: B's fifty-first file goes in (the cap's guard).
+ALTER POLICY assistant_files_insert ON storage.objects
+  WITH CHECK (
+    bucket_id = 'assistant-files'
+    AND (storage.foldername(name))[1] = (SELECT auth.uid())::text
+    AND public.assistant_file_ok(name, metadata)
+    AND created_at BETWEEN now() - interval '5 minutes' AND now() + interval '5 minutes'
+    AND EXISTS (SELECT 1 FROM public.workspace_members m
+                 WHERE m.user_id = (SELECT auth.uid()) AND m.is_active)
+);
+SELECT set_config('request.jwt.claims', json_build_object(
+  'sub', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'role', 'authenticated',
+  'app_metadata', json_build_object('workspace_id', '22222222-2222-2222-2222-222222222222', 'app_role', 'admin')
+)::text, true);
+SET LOCAL ROLE authenticated;
+SELECT lives_ok(
+  $$INSERT INTO storage.objects (bucket_id, name, owner_id, metadata)
+    VALUES ('assistant-files',
+            'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/c2c2c2c2-0000-4000-8000-000000000002/fefefefe-0000-4000-8000-0000000000fe.md',
+            'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+            '{"mimetype":"text/markdown","size":12}'::jsonb)$$,
+  'CONTROL: with the cap cut out of the write rule, a fifty-first file goes in'); -- 41
+SELECT set_config('request.jwt.claims', '', true);
+RESET ROLE;
+
+-- The delete rule without its owner arm: B's delete that names no row takes A's files.
+ALTER POLICY assistant_files_delete ON storage.objects USING (bucket_id = 'assistant-files');
+SELECT set_config('request.jwt.claims', json_build_object(
+  'sub', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'role', 'authenticated',
+  'app_metadata', json_build_object('workspace_id', '22222222-2222-2222-2222-222222222222', 'app_role', 'admin')
+)::text, true);
+SET LOCAL ROLE authenticated;
+SELECT set_config('storage.allow_delete_query', 'true', true);
+DELETE FROM storage.objects;
+SELECT set_config('storage.allow_delete_query', 'false', true);
+SELECT set_config('request.jwt.claims', '', true);
+RESET ROLE;
+SELECT is(
+  (SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'assistant-files' AND name LIKE 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/%'),
+  0,
+  'CONTROL: with the owner arm cut out of the delete rule, B''s delete takes A''s files'); -- 42
 
 SELECT * FROM finish();
 ROLLBACK;

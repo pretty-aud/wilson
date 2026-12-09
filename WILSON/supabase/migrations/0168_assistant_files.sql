@@ -21,8 +21,13 @@
 -- storage.protect_delete: "Use the Storage API instead"), and a row deleted
 -- that way would leave the file's bytes behind with nothing pointing at them.
 -- The bytes are what must go. So:
---   * the database ends ACCESS at the day: the read rule below refuses a file
---     older than 24 hours to everyone, its owner included, with no timer;
+--   * the database ends access through its rules at the day: the read rule
+--     below refuses a file older than 24 hours to everyone, its owner
+--     included, with no timer. (A link signed before then works until it
+--     expires, so nothing signs links to this bucket: the chat box uploads
+--     and deletes, and the assistant's server downloads with the person's
+--     own session.) The write rule pins a file's time to the moment it is
+--     written, so no file can be made to look younger;
 --   * the Edge Function assistant-files-sweep removes the BYTES, with the
 --     service role through the Storage API, reading the names from
 --     assistant_files_expired() below.
@@ -114,6 +119,29 @@ COMMENT ON FUNCTION public.assistant_file_ok(text, jsonb) IS
   'Pinned to _shared/chatFileLimits.ts by src/agent/chatFilesMigration.test.js.';
 
 -- ── 3. The rules: a person's own first folder, and nobody else's ────────────
+-- How many files the caller has stored in the last day. Definer, so the rule
+-- can count without the read rule's day, and only ever the caller's own.
+CREATE OR REPLACE FUNCTION public.assistant_files_today()
+RETURNS integer
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT count(*)::integer
+    FROM storage.objects o
+   WHERE o.bucket_id = 'assistant-files'
+     AND (storage.foldername(o.name))[1] = (SELECT auth.uid())::text
+     AND o.created_at > now() - interval '24 hours';
+$$;
+
+REVOKE ALL ON FUNCTION public.assistant_files_today() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.assistant_files_today() TO authenticated, service_role;
+
+COMMENT ON FUNCTION public.assistant_files_today() IS
+  '0168: how many files the caller has in the assistant-files bucket from the '
+  'last 24 hours; the write rule allows at most 50 (CHAT_FILE_LIMITS.dayFiles).';
+
 -- No UPDATE rule: a chat file is written once (upsert off) and never renamed
 -- or overwritten, so there is no rename into another person's folder either.
 -- Permissive rules OR together across the whole table, so each rule names
@@ -123,6 +151,9 @@ COMMENT ON FUNCTION public.assistant_file_ok(text, jsonb) IS
 -- The writer must be an active member of a company. Read straight from the
 -- membership rows (the person's own rows are readable to them), not through
 -- has_active_membership(): suite 139 counts every rule that calls that.
+-- A file's time is the moment it is written (Storage leaves the default): a
+-- row written with another time would escape the day. And at most 50 files of
+-- one person rest here at once (CHAT_FILE_LIMITS.dayFiles).
 DROP POLICY IF EXISTS assistant_files_insert ON storage.objects;
 CREATE POLICY assistant_files_insert ON storage.objects
   FOR INSERT TO authenticated
@@ -130,10 +161,12 @@ CREATE POLICY assistant_files_insert ON storage.objects
     bucket_id = 'assistant-files'
     AND (storage.foldername(name))[1] = (SELECT auth.uid())::text
     AND public.assistant_file_ok(name, metadata)
+    AND created_at BETWEEN now() - interval '5 minutes' AND now() + interval '5 minutes'
     AND EXISTS (
       SELECT 1 FROM public.workspace_members m
        WHERE m.user_id = (SELECT auth.uid()) AND m.is_active
     )
+    AND public.assistant_files_today() < 50
   );
 
 -- The day is enforced here, at the read: a file older than 24 hours is gone
@@ -158,8 +191,10 @@ CREATE POLICY assistant_files_delete ON storage.objects
 
 -- ── 4. What the sweep removes ───────────────────────────────────────────────
 -- The names of files that turned a day old, oldest first, at most 1000 a
--- call. The service role only: the Edge Function assistant-files-sweep calls
--- it, then removes those names through the Storage API.
+-- call, and of any row whose time cannot be a real upload's (none, or later
+-- than an hour from now: only a service-role write could make one). The
+-- service role only: the Edge Function assistant-files-sweep calls it, then
+-- removes those names through the Storage API.
 CREATE OR REPLACE FUNCTION public.assistant_files_expired(p_limit integer DEFAULT 500)
 RETURNS TABLE (name text)
 LANGUAGE sql
@@ -169,8 +204,10 @@ AS $$
   SELECT o.name
     FROM storage.objects o
    WHERE o.bucket_id = 'assistant-files'
-     AND o.created_at <= now() - interval '24 hours'
-   ORDER BY o.created_at, o.name
+     AND (o.created_at IS NULL
+          OR o.created_at <= now() - interval '24 hours'
+          OR o.created_at > now() + interval '1 hour')
+   ORDER BY o.created_at NULLS FIRST, o.name
    LIMIT greatest(1, least(coalesce(p_limit, 500), 1000));
 $$;
 
@@ -209,6 +246,11 @@ BEGIN
           OR coalesce(qual, with_check) NOT LIKE '%auth.uid()%');
   IF n <> 0 THEN
     RAISE EXCEPTION '0168: an assistant_files rule is not for signed-in people in their own folder';
+  END IF;
+
+  IF has_function_privilege('anon', 'public.assistant_files_today()', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.assistant_files_today()', 'EXECUTE') THEN
+    RAISE EXCEPTION '0168: assistant_files_today must be for signed-in people only';
   END IF;
 
   IF has_function_privilege('authenticated', 'public.assistant_files_expired(integer)', 'EXECUTE')
