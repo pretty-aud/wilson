@@ -307,7 +307,7 @@ describe('the left nav marks the section you are actually on', () => {
 
   it('marks exactly one item, and it is Users on arrival', () => {
     render(<AdminTerminalPage />)
-    expect(nav()).toHaveLength(7)
+    expect(nav()).toHaveLength(8)
     expect(activeLabels()).toEqual(['Users'])
   })
 
