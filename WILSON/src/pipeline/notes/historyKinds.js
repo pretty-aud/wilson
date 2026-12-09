@@ -52,6 +52,7 @@ const FIELD_WORDS = {
   bid_budget: 'Bid budget',
   actual_budget: 'Actual budget',
   award_chance: 'Award chance',
+  budget_total: 'Budget',
   amount: 'Amount',
   due: 'Due',
   invoiced_on: 'Invoiced on',
@@ -73,6 +74,18 @@ const QUIET_FIELDS = new Set(['revision', 'kind', 'sort_order', 'client_id', 'up
 
 const withMore = (line, n) => (n > 1 ? `${line} (+${n - 1} more)` : line)
 
+// Amounts as people write them, in thousands, with both cents when there are
+// cents (the currency is the project's, not in the change); an award chance
+// in percent. Anything else as it is.
+const AMOUNTS = new Set(['bid_budget', 'actual_budget', 'budget_total', 'amount'])
+function valueWords(field, value) {
+  if (!AMOUNTS.has(field) && field !== 'award_chance') return value
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN
+  if (!Number.isFinite(n)) return value
+  if (field === 'award_chance') return `${n}%`
+  return Number.isInteger(n) ? n.toLocaleString('en-US') : n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
 /** An entry's change lines: a notes page's as what it added and removed. */
 export function pipelineLinesOf(entry) {
   if (NOTES_KINDS.has(entry?.entity_type)) {
@@ -89,7 +102,7 @@ export function pipelineLinesOf(entry) {
   }
   return diffLines(entry)
     .filter((l) => !QUIET_FIELDS.has(l.field))
-    .map((l) => ({ ...l, field: FIELD_WORDS[l.field] || l.field }))
+    .map((l) => ({ ...l, from: valueWords(l.field, l.from), to: valueWords(l.field, l.to), field: FIELD_WORDS[l.field] || l.field }))
 }
 
 /** A created or deleted row's one line: a notes page by its first line of words. */
