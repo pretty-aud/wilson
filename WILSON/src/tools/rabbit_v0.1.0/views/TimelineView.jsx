@@ -70,6 +70,8 @@ import { useRosterMembers } from '../../../components/TeamMembers/useRosterMembe
 // useProjectAccess assembles the gate context — including `ready`, which must
 // never be omitted; see its header.
 import { useProjectAccess } from '../state/useProjectAccess'
+import { usePermissions } from '../../../permissions/usePermissions'
+import { canWorkOnTask, taskWorkDeniedReason } from '../../../permissions/projectRoleMatrix'
 import GatedAction from '../../../permissions/GatedAction'
 import FileManager from '../components/FileManager'
 import TaskDetailPopup from '../components/TaskDetailPopup'
@@ -280,7 +282,11 @@ export default function TimelineView({ settings, patchSettings, holidays, pageAc
   // for every pane (F2: viewing is read-only — no drag, no create, no inline
   // edit, no delete), with the reason in the words above. The project's own
   // gate is `projectCanWrite`; the read-only strip below says IT, not the view.
-  const { canWrite: projectCanWrite, writeReason: projectWriteReason } = useProjectAccess()
+  const { canWrite: projectCanWrite, writeReason: projectWriteReason, gateCtx } = useProjectAccess()
+  // Build 6 (0150/0151): the signed-in person, for the task editor's
+  // per-task gate (canWorkOnTask, below the editor's state).
+  const { userId: permsUserId } = usePermissions()
+  const userId = ctx?.authUserId || permsUserId || null
 
   // ── Viewing a bid version (post-overhaul S5d, step 2) ─────────────────────
   // F2's first sentence: "viewing a version is read-only". Choosing a version
@@ -315,6 +321,19 @@ export default function TimelineView({ settings, patchSettings, holidays, pageAc
   const versionStepRunning = ctx?.versionStep === 'running'
   const canWrite = projectCanWrite && !viewing && !versionStepRunning
   const writeReason = viewing ? VIEWING_READ_ONLY : (versionStepRunning ? VERSION_STEP_RUNNING : projectWriteReason)
+  // Build 6 (0150/0151): a task's BAR follows that task's own gate. A
+  // reviewer may move and resize their own task (its dates are its fields:
+  // tasks_update's own-task arm), so its bar drags for them on both charts;
+  // its dependency grip, a drop on another row and widening its phase stay
+  // canWrite, as every phase bar and every other control does. Both stand
+  // down while a bid version is viewed or a step runs, as canWrite does.
+  const taskMove = useMemo(() => ({
+    canMove: (task) => canWrite || (!viewing && !versionStepRunning && !!task && canWorkOnTask(gateCtx, task, userId)),
+    reasonFor: (task) => (canWrite ? null
+      : viewing ? VIEWING_READ_ONLY
+      : versionStepRunning ? VERSION_STEP_RUNNING
+      : taskWorkDeniedReason(gateCtx, task, userId)),
+  }), [canWrite, viewing, versionStepRunning, gateCtx, userId])
 
   // ── Dependency-write failures (Phase 2 of the 2026-08-10 build pass) ──────
   // Audrey, 2026-08-10: "i was able to grab the line from the dependency task
@@ -472,6 +491,22 @@ export default function TimelineView({ settings, patchSettings, holidays, pageAc
   // Ruling 38's "Recently deleted" panel for key dates.
   const [trashOpen, setTrashOpen] = useState(false)
   const closeEditor = () => setEditor(null)
+  // Build 6 (0150/0151): the editor on ONE existing task gates that task's
+  // fields by canWorkOnTask (a reviewer's own task is theirs to change),
+  // standing down as canWrite does while a bid version is viewed or a step
+  // runs. Creating a task and deleting one stay canWrite (the entity gate).
+  // (Existing tasks open the task window today, openEditTask below, so this
+  // is the editor's own rule for the day one opens here.)
+  const editorTask = editor?.mode === 'task' && editor.taskId
+    ? (liveTasks.find(t => t.id === editor.taskId) || null)
+    : null
+  const canWorkEditorTask = !!editorTask && !viewing && !versionStepRunning
+    && (projectCanWrite || canWorkOnTask(gateCtx, editorTask, userId))
+  const editorTaskReason = !editorTask ? null
+    : viewing ? VIEWING_READ_ONLY
+    : versionStepRunning ? VERSION_STEP_RUNNING
+    : projectCanWrite ? null
+    : taskWorkDeniedReason(gateCtx, editorTask, userId)
 
   // Shared task-detail popup (same component used in Tasks tab)
   const [detailTaskId, setDetailTaskId] = useState(null)
@@ -1251,6 +1286,7 @@ export default function TimelineView({ settings, patchSettings, holidays, pageAc
         // editor read the LIVE row, which the version's row is not.
         onEditTask={viewing ? undefined : openEditTask}
         onEditPhase={viewing ? undefined : openEditPhase}
+        taskMove={taskMove}
         canWrite={canWrite}
         writeReason={writeReason}
         milestones={allMilestones}
@@ -1416,6 +1452,7 @@ export default function TimelineView({ settings, patchSettings, holidays, pageAc
         onEditPhase={viewing ? undefined : openEditPhase}
         onEditAsset={viewing ? undefined : openEditAsset}
         onUpdateAsset={(assetId, patch) => ctx.updateAsset(assetId, patch).catch(() => {})}
+        taskMove={taskMove}
         canWrite={canWrite}
         writeReason={writeReason}
         milestones={allMilestones}
@@ -1432,8 +1469,10 @@ export default function TimelineView({ settings, patchSettings, holidays, pageAc
           phases={phases}
           ctx={ctx}
           onClose={closeEditor}
-          canWrite={canWrite}
-          writeReason={writeReason}
+          canWrite={editorTask ? canWorkEditorTask : canWrite}
+          writeReason={editorTask ? editorTaskReason : writeReason}
+          entityWrite={canWrite}
+          entityReason={writeReason}
         />
       )}
 
@@ -1504,6 +1543,9 @@ export const OverviewPane = forwardRef(function OverviewPane({
   // detail pane would have left the whole defect reachable from the top half
   // of the same screen.
   canWrite = true, writeReason = null,
+  // Build 6: a task bar's own gate ({ canMove(task), reasonFor(task) }),
+  // TimelineView's; none (the minimap's own tests), the pane's canWrite.
+  taskMove = null,
   milestones = [],
   // Post-overhaul S1 (ruling B7): the gantt's zoom id. Only the four zoom
   // tabs (and the arrow keys on them) change it; when it changes, the
@@ -1883,8 +1925,8 @@ export const OverviewPane = forwardRef(function OverviewPane({
                     onUpdatePhase={onUpdatePhase}
                     onEditTask={onEditTask}
                     onEditPhase={onEditPhase}
-                    canWrite={canWrite}
-                    writeReason={writeReason}
+                    canWrite={r.kind === 'task' && taskMove ? taskMove.canMove(r.task) : canWrite}
+                    writeReason={r.kind === 'task' && taskMove ? taskMove.reasonFor(r.task) : writeReason}
                     onHoverEnter={hover.enter}
                     onHoverMove={hover.move}
                     onHoverLeave={hover.leave}
@@ -2545,6 +2587,10 @@ export function DetailPane({
   // reparents it). None of them was gated, so a reviewer's drag reached the
   // database and came back as a raw RLS policy string.
   canWrite = true, writeReason = null,
+  // Build 6: a task bar's own gate for moving and resizing it
+  // ({ canMove(task), reasonFor(task) }, TimelineView's); its other
+  // gestures stay canWrite. None: canWrite.
+  taskMove = null,
   milestones = [],
   onEditMilestone,
   // VW1m review round 2 (R2-9): what the new-task row's title names.
@@ -3587,6 +3633,8 @@ export function DetailPane({
                       onTaskBarDragChange={setReparentTaskPreview}
                       canWrite={canWrite}
                       writeReason={writeReason}
+                      canMove={taskMove ? taskMove.canMove(r.task) : canWrite}
+                      moveReason={taskMove ? taskMove.reasonFor(r.task) : writeReason}
                     />
                   )}
                 </div>
@@ -4291,6 +4339,12 @@ function DetailBar({
   onPhaseDragChange,
   onTaskBarDragChange,
   canWrite = true, writeReason = null,
+  // Build 6 (0150/0151): moving and resizing the bar — its own dates — and
+  // the sentence when that is refused. A task bar is handed its task's gate
+  // (a reviewer's own task moves); a phase's is canWrite. Everything else the
+  // bar does stays canWrite: the dependency grip, a drop on another row, and
+  // widening the phase a dragged task left.
+  canMove = canWrite, moveReason = writeReason,
 }) {
   if (!dayToX) dayToX = (d) => d * dayPx
   // Live drag state — kept local so parent doesn't re-render
@@ -4391,8 +4445,10 @@ function DetailBar({
     // Track which phase row the cursor is currently over so we can
     // reparent the task on release if it ended up over a different
     // phase. Only relevant for task bars in move mode.
+    // Build 6: a drop on another row changes the task's phase or its items,
+    // which only the entity gate writes (canWrite), whoever may move its dates.
     const canReparent =
-      !phaseStyle && row.task && mode === 'move' &&
+      canWrite && !phaseStyle && row.task && mode === 'move' &&
       typeof findPhaseIdAtPoint === 'function' &&
       typeof onMoveTaskToPhase === 'function'
     let lastHoverPhaseId = null
@@ -4420,7 +4476,8 @@ function DetailBar({
       // leaves onUp on its click path, so click-to-view keeps working while
       // move and resize simply never engage. Gating onMouseDown instead would
       // have taken the read affordance away with the write one.
-      if (!canWrite || fixed) return
+      // Build 6: the bar's own gate (canMove), a reviewer's own task's included.
+      if (!canMove || fixed) return
       const dx = ev.clientX - startMouseX
       if (Math.abs(dx) > MIN_DRAG_PX) moved = true
       const ddays = Math.round(dx / dayPx)
@@ -4587,7 +4644,7 @@ function DetailBar({
       data-status={toneStatus}
       data-life={toneLife}
       data-critical={critical ? 'true' : 'false'}
-      data-writable={canWrite && !fixed ? 'true' : 'false'}
+      data-writable={canMove && !fixed ? 'true' : 'false'}
       style={{
         left, width,
         top: subgroupStyle ? 4 : (phaseStyle ? 3 : 5),
@@ -4597,9 +4654,12 @@ function DetailBar({
         ? `${label} · ${lengthDays.toFixed(1)}d`
         : canWrite
         ? `${label} · ${lengthDays.toFixed(1)}d · drag to move · drag edges to resize · click to edit · drag the right-edge dot to link a dependency`
+        // Build 6: a reviewer's own task — its dates move, nothing else does.
+        : canMove
+        ? `${label} · ${lengthDays.toFixed(1)}d · drag to move · drag edges to resize · click to edit`
         // "click to view" only where a click opens something (S5d: a viewed
         // bid version's bars open nothing).
-        : [label, `${lengthDays.toFixed(1)}d`, (phaseStyle ? (assetRef ? onEditAsset : onEditPhase) : onEditTask) ? 'click to view' : null, writeReason || 'read only'].filter(Boolean).join(' · ')}
+        : [label, `${lengthDays.toFixed(1)}d`, (phaseStyle ? (assetRef ? onEditAsset : onEditPhase) : onEditTask) ? 'click to view' : null, moveReason || 'read only'].filter(Boolean).join(' · ')}
     >
       {/* Edge resize cursor hints — the ew-resize cursor is a promise that the
           edge can be dragged, so it must not be shown to a read-only caller. */}
@@ -4728,12 +4788,17 @@ function DetailBar({
       {pendingExtend && (
         <PhaseExtendModal
           pendingExtend={pendingExtend}
+          canExtend={canWrite}
+          extendReason={writeReason}
           onCancel={() => setPendingExtend(null)}
           onClampTask={() => {
             onUpdateTask?.(row.task.id, pendingExtend.clampedPatch)
             setPendingExtend(null)
           }}
           onExtendPhase={() => {
+            // Build 6: a phase is the entity gate's (a reviewer moving their
+            // own task may clamp it, not widen the phase).
+            if (!canWrite) return
             onUpdatePhase?.(pendingExtend.phaseId, {
               start_date: pendingExtend.newPhaseStart,
               end_date:   pendingExtend.newPhaseEnd,
@@ -4753,7 +4818,10 @@ function DetailBar({
 //   • Clamp task back to the phase boundary (default), or
 //   • Extend the parent phase to cover the new task dates.
 // ============================================================
-function PhaseExtendModal({ pendingExtend, onCancel, onClampTask, onExtendPhase }) {
+// Build 6: `canExtend` / `extendReason` — widening the phase writes the
+// phase, the entity gate's; refused (a reviewer's own task), Extend phase is
+// greyed with the sentence and Clamp task is what is left.
+function PhaseExtendModal({ pendingExtend, onCancel, onClampTask, onExtendPhase, canExtend = true, extendReason = null }) {
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center"
@@ -4794,17 +4862,19 @@ function PhaseExtendModal({ pendingExtend, onCancel, onClampTask, onExtendPhase 
           >
             Clamp task
           </button>
-          <button
-            type="button"
-            onClick={onExtendPhase}
-            className="px-3 py-1.5 text-dense rounded-control transition-colors"
-            // V2 (C6): cream #fff7ed on the signal #ea580c is 3.35:1. The
-            // kit primary's own pair — white on signal-fill, 5.18:1 — until
-            // this dialog's chrome is decided (B3d question 6).
-            style={{ color: 'var(--color-on-fill)', backgroundColor: 'var(--color-signal-fill)', border: '1px solid var(--color-signal-fill)' }}
-          >
-            Extend phase
-          </button>
+          <GatedAction allowed={canExtend} reason={extendReason}>
+            <button
+              type="button"
+              onClick={onExtendPhase}
+              className="px-3 py-1.5 text-dense rounded-control transition-colors"
+              // V2 (C6): cream #fff7ed on the signal #ea580c is 3.35:1. The
+              // kit primary's own pair — white on signal-fill, 5.18:1 — until
+              // this dialog's chrome is decided (B3d question 6).
+              style={{ color: 'var(--color-on-fill)', backgroundColor: 'var(--color-signal-fill)', border: '1px solid var(--color-signal-fill)' }}
+            >
+              Extend phase
+            </button>
+          </GatedAction>
         </div>
       </div>
     </div>
@@ -4823,7 +4893,16 @@ function PhaseExtendModal({ pendingExtend, onCancel, onClampTask, onExtendPhase 
 // everything; it is inert, it says why at the top, and Save/Delete are greyed
 // with the reason. The three CREATE funnels are refused earlier — a blank form
 // nobody can save has nothing to read.
-function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, writeReason = null }) {
+//
+// Build 6 (0150/0151): two gates. `canWrite` / `writeReason` are the FORM's —
+// its fields, Save and the read-only strip. For one existing task the
+// Timeline hands canWorkOnTask for that task (a reviewer's own task is
+// theirs to change); for a new task and every other mode (phase, key date,
+// asset), the entity gate as before. `entityWrite` / `entityReason` are the
+// entity gate's alone: Delete, and an existing task's Assigned To (handing
+// it to someone else), which a reviewer may not do even on their own task.
+// Exported for timelineTaskEditorGate.test.jsx.
+export function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, writeReason = null, entityWrite = canWrite, entityReason = writeReason }) {
   const [draft, setDraft] = useState(editor.draft)
   const guard = useDependencyStatusGuard(ctx)
   const [saving, setSaving] = useState(false)
@@ -4876,6 +4955,14 @@ function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, wri
   function patch(field, value) {
     setDraft(d => ({ ...d, [field]: value }))
   }
+
+  // Build 6 (0151): an existing task's Placement pickers (asset, scene, shot,
+  // level, experience) are the entity gate's, as its Assigned To is: the
+  // database turns a task's asset_id, scene_id and shot_id into its items
+  // (fn_tasks_sync_items, 0096), which only can_write_project writes, so a
+  // reviewer's own task is refused them. Greyed with the reason there.
+  const placementLocked = isEditingExisting && !entityWrite
+  const placementTitle = placementLocked ? (entityReason || undefined) : undefined
 
   // VW1m (2026-10-16): a task made from a combination row carries all of
   // that row's items. A kind it carries several of is shown by name, read
@@ -5002,7 +5089,10 @@ function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, wri
           status:             draft.status || 'waiting_to_start',
         }
         if (editor.taskId) {
-          await ctx.updateTask(editor.taskId, payload)
+          // Build 6: handing the task on is the entity gate's; without it
+          // the save carries the task's own fields only.
+          await ctx.updateTask(editor.taskId, entityWrite ? payload
+            : Object.fromEntries(Object.entries(payload).filter(([k]) => k !== 'assignee_id')))
         } else {
           await ctx.addTask(Object.keys(items).length ? { ...payload, items } : payload)
         }
@@ -5036,7 +5126,8 @@ function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, wri
   }
 
   function handleDelete() {
-    if (!canWrite) { setError(writeReason); return }
+    // Build 6: deleting is the entity gate's in every mode.
+    if (!entityWrite) { setError(entityReason); return }
     setError(null)
     const ask = DELETE_ASK[editor.mode]
     if (!ask?.id) { onClose(); return }
@@ -5054,7 +5145,7 @@ function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, wri
 
   async function performDelete() {
     setAskDelete(null)
-    if (!canWrite) { setError(writeReason); return }
+    if (!entityWrite) { setError(entityReason); return }
     setSaving(true)
     setError(null)
     try {
@@ -5396,6 +5487,8 @@ function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, wri
                 <select
                   value={draft.asset_id || ''}
                   onChange={(e) => patch('asset_id', e.target.value)}
+                  disabled={placementLocked}
+                  title={placementTitle}
                   className="w-full px-3 py-2 text-dense rounded-control focus:ring-2 focus:ring-orange-500"
                   style={{ backgroundColor: '#1c1917', color: '#f4a261', border: '1px solid #44403c' }}
                 >
@@ -5419,6 +5512,8 @@ function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, wri
                     <select
                       value={draft.scene_id || ''}
                       onChange={(e) => { patch('scene_id', e.target.value); patch('shot_id', '') }}
+                      disabled={placementLocked}
+                      title={placementTitle}
                       className="w-full px-3 py-2 text-dense rounded-control focus:ring-2 focus:ring-orange-500"
                       style={{ backgroundColor: '#1c1917', color: '#f4a261', border: '1px solid #44403c' }}
                     >
@@ -5432,6 +5527,8 @@ function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, wri
                     <select
                       value={draft.shot_id || ''}
                       onChange={(e) => patch('shot_id', e.target.value)}
+                      disabled={placementLocked}
+                      title={placementTitle}
                       className="w-full px-3 py-2 text-dense rounded-control focus:ring-2 focus:ring-orange-500"
                       style={{ backgroundColor: '#1c1917', color: '#f4a261', border: '1px solid #44403c' }}
                     >
@@ -5449,6 +5546,8 @@ function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, wri
                   <select
                     value={draft.level_id || ''}
                     onChange={(e) => patch('level_id', e.target.value)}
+                    disabled={placementLocked}
+                    title={placementTitle}
                     className="w-full px-3 py-2 text-dense rounded-control focus:ring-2 focus:ring-orange-500"
                     style={{ backgroundColor: '#1c1917', color: '#f4a261', border: '1px solid #44403c' }}
                   >
@@ -5463,6 +5562,8 @@ function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, wri
                   <select
                     value={draft.experience_id || ''}
                     onChange={(e) => patch('experience_id', e.target.value)}
+                    disabled={placementLocked}
+                    title={placementTitle}
                     className="w-full px-3 py-2 text-dense rounded-control focus:ring-2 focus:ring-orange-500"
                     style={{ backgroundColor: '#1c1917', color: '#f4a261', border: '1px solid #44403c' }}
                   >
@@ -5504,9 +5605,14 @@ function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, wri
                   />
                 </Field>
                 <Field label="Assigned To">
+                  {/* Build 6: handing an existing task to someone else is
+                      the entity gate's, even where its other fields are the
+                      reader's to change (a reviewer's own task). */}
                   <select
                     value={draft.assignee_id || ''}
                     onChange={(e) => patch('assignee_id', e.target.value)}
+                    disabled={isEditingExisting && !entityWrite}
+                    title={isEditingExisting && !entityWrite ? (entityReason || undefined) : undefined}
                     className="w-full px-3 py-2 text-dense rounded-control focus:ring-2 focus:ring-orange-500"
                     style={{ backgroundColor: '#1c1917', color: '#f4a261', border: '1px solid #44403c' }}
                   >
@@ -5601,7 +5707,7 @@ function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, wri
           style={{ borderTop: '1px solid #44403c', backgroundColor: '#1c1917' }}
         >
           {isEditingExisting && (
-            <GatedAction allowed={canWrite} reason={writeReason}>
+            <GatedAction allowed={entityWrite} reason={entityReason}>
               <button
                 type="button"
                 onClick={handleDelete}

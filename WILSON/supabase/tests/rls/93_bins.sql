@@ -313,12 +313,12 @@ SELECT is((SELECT count(*)::int FROM public.bin_files WHERE id = '93930000-0000-
   0, 'and the row is gone');
 
 -- CONTROL for the reviewer pair (suite 84's D8 pair): the same reviewer still
--- cannot create a SCENE — can_edit_shot_lists is wider than can_write_project
--- for bins and lists only.
+-- cannot create a MILESTONE — can_edit_shot_lists is wider than can_write_project
+-- for bins and lists only. (Since 0151 a reviewer creates scenes, by her ruling.)
 SELECT throws_ok($$
-  INSERT INTO public.scenes (project_id, name, scene_number)
-  VALUES ('aaaa1111-0000-0000-0000-000000000001', 'WLSN_SC093', 93)
-$$, '42501', NULL, 'CONTROL: the same reviewer cannot create a scene (scenes keep can_write_project)');
+  INSERT INTO public.milestones (project_id, workspace_id)
+  VALUES ('aaaa1111-0000-0000-0000-000000000001', '11111111-1111-1111-1111-111111111111')
+$$, '42501', NULL, 'CONTROL: the same reviewer cannot create a milestone (milestones keep can_write_project)');
 
 SELECT set_config('request.jwt.claims', '{}', true);
 RESET ROLE;

@@ -41,6 +41,8 @@ describe('mothItemTarget (MO2: Open in R.A.B.B.I.T. from M.O.T.H.)', () => {
     expect(mothItemTarget('asset', 'a1')).toEqual({ view: 'assets', itemId: 'a1' })
     expect(mothItemTarget('scene', 'sc1')).toEqual({ view: 'scenes', sceneId: 'sc1' })
     expect(mothItemTarget('shot', 'sh1')).toEqual({ view: 'scenes', shotId: 'sh1' })
+    // 0150 (build 6): the Projects page's projects with no team open at the Team tab.
+    expect(mothItemTarget('team', 'p1')).toEqual({ view: 'team' })
     expect(mothItemTarget('level', 'l1')).toEqual({ view: 'levels', itemId: 'l1' })
     expect(mothItemTarget('experience', 'e1')).toEqual({ view: 'experiences', itemId: 'e1' })
   })

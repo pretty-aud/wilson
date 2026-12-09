@@ -75,8 +75,12 @@ import './rabbitFiles.css'
 // (the design's §7 step 5): the shared piece (views/tableViews/) given the
 // table's description; combination groups by asset with Create grouping (her
 // Q-M3); the seat (step 0, finding 4); the old saved views removed (Q17).
-import { usePermissions } from '../../../permissions/usePermissions'
-import { canOnProject, projectActionDeniedReason } from '../../../permissions/projectRoleMatrix'
+// Build 6 (0150/0151): the seat is useProjectAccess's two gates (below), and a
+// level or an experience has an "Assigned to" (AssigneeSelect, the people
+// useAssignablePeople offers).
+import { useProjectAccess } from '../state/useProjectAccess'
+import { useAssignablePeople } from '../state/useAssignablePeople'
+import AssigneeSelect from '../components/AssigneeSelect'
 import { buildItemLookup, KIND_LABEL, KIND_LABEL_PLURAL } from '../state/taskItemsModel'
 import { useTableTab, useTableScreen } from './tableViews/useTableScreen'
 import { TableViewsMenu } from './tableViews/TableViewsMenu'
@@ -144,6 +148,13 @@ const DETAIL_TASK_WIDTH = 400 + 1
 
 function fmt(s) { return (s || '').replace(/_/g, ' ') }
 
+// ── Grouped by Assigned to (build 6): a band per person, then the rows no one
+// is assigned to, under the Tasks table's word for them. ──
+const UNASSIGNED = '__none__'
+const UNASSIGNED_LABEL = 'Unassigned'
+// AssigneeSelect's words for an assignee no roster names.
+const UNKNOWN_PERSON = 'Someone not on this project'
+
 
 // ─────────────────────────────────────────────────────
 // MAIN COMPONENT
@@ -179,14 +190,40 @@ export default function EntityListView({ entity }) {
   // write gate"): and for every other write control of the two pages, as the
   // Scenes rows draw it (Session 29, "keep button gray and explain why"): New,
   // a row's Delete and the bulk bar's verbs greyed in GatedAction with the
-  // reason (WriteReasonProvider below); a name or description the words alone;
-  // the status select and the window's dates disabled; and every funnel —
-  // the delete question, the create window, a row's or the window's update —
+  // reason; a name or description the words alone; the status select and the
+  // window's dates disabled, saying why on hover; and every funnel — the
+  // delete question, the create window, a row's or the window's update —
   // refuses, so the provider's optimistic writes are never reached.
-  const { role, ready: permsReady } = usePermissions()
-  const writeGateCtx = { appRole: role, projectRole: ctx?.myProjectRole, isStaffed: ctx?.projectIsStaffed, ready: permsReady }
-  const canWrite = canOnProject(writeGateCtx, 'project.entity.write')
-  const writeReason = projectActionDeniedReason(writeGateCtx, 'project.entity.write')
+  // Build 6 (0150/0151, the database the truth): TWO gates, both from
+  // useProjectAccess() — never a context built here, which would lack the
+  // Local Server's `noRoles` (every control greyed on the desktop) and the
+  // roster's readiness (a roster still loading read as "no team").
+  //   canItems / itemsReason — project.items.write (can_write_production_items:
+  //     the entity gate or a REVIEWER seat): creating and changing a level or
+  //     an experience — New, its name, description and notes, its status (a
+  //     row's, the bulk bar's, the window's), the window's dates and
+  //     thumbnail, its Assigned to — and an asset's links to it, which are a
+  //     change of the ASSET (the drag onto an asset group, the window's asset
+  //     relations).
+  //   canWrite / writeReason — project.entity.write (can_write_project): every
+  //     delete (a row's, a card's, the bulk bar's, the window's, and the
+  //     question each asks), a task made from the window, and the views and
+  //     groupings: table_views and item_groupings keep can_write_project
+  //     (0098, 0137), so Save view, Create grouping and Remove grouping stay
+  //     with this gate (useTableScreen's seat).
+  const { canWrite, writeReason, canItems, itemsReason } = useProjectAccess()
+
+  // ── Assigned to (build 6, 0150): who the picker offers (the Tasks tab's
+  // rule, useAssignablePeople), and whether this backend keeps the column at
+  // all (a cloud without 0150: no picker, no column, no field). The company's
+  // roster names an assignee who is off that list — the one the view already
+  // reads (useTeamMembers: the same entry, by the same ids, as the roster
+  // hook's since F5) — so the select never shows a blank for them.
+  const people = useAssignablePeople()
+  const allPeople = tm.members
+  const assigneesOn = ctx?.assigneesAvailable !== false
+  // What a row's cell and the window draw the picker from; null draws none.
+  const assignees = useMemo(() => (assigneesOn ? { people, allPeople } : null), [assigneesOn, people, allPeople])
 
   // ── Popup state ──
   const [detailId, setDetailId] = useState(null)
@@ -259,8 +296,11 @@ export default function EntityListView({ entity }) {
   const lookup = useMemo(() => buildItemLookup({ items: [], available: false, assets }), [assets])
   const assetsOf = useMemo(() => assetsByEntity(assets, entity.assetsKey), [assets, entity.assetsKey])
   const taskCountOf = useCallback((row) => taskCountById[row.id] || 0, [taskCountById])
-  const description = useMemo(() => entityDescription({ tableKey, assets, lookup, assetsOf, taskCountOf }),
-    [tableKey, assets, lookup, assetsOf, taskCountOf])
+  // Build 6: Assigned to, filtered, sorted, grouped and shown by the people the
+  // picker offers (as ProjectTasksView hands tasksDescription its `members`);
+  // with no assignees kept, the table has no such field.
+  const description = useMemo(() => entityDescription({ tableKey, assets, lookup, assetsOf, taskCountOf, members: people, assignees: assigneesOn }),
+    [tableKey, assets, lookup, assetsOf, taskCountOf, people, assigneesOn])
   // F10 (rabbit A3): the screen around the views, the four tables' one hook
   // (views/tableViews/useTableScreen.jsx): the roster's names, the toast, the
   // views' questions, the live region, a refusal's Banner, the view on
@@ -269,6 +309,8 @@ export default function EntityListView({ entity }) {
   // groupings, and this browser's old saved views removed once (Q17).
   const tab = useTableTab()
   const { ask, askDialog, announce, liveRegion, setDropFailure, failureBanner } = tab
+  // The views' seat is the entity gate: table_views and item_groupings keep
+  // can_write_project (above), so a reviewer saves no view and makes no grouping.
   const screen = useTableScreen({
     tab, ctx, tableKey, description, rows: items, canWrite, toolbarSelector: '.rb-ent-toolbar',
     search, baseOrder: 'sort_order', lookup, groupingWords: { rows: entity.nouns, kept: 'assets' },
@@ -297,6 +339,24 @@ export default function EntityListView({ entity }) {
         singles: assetsInOrder, everySingle: !hideEmpty, saved: savedOf(), hideEmpty, as: 'items',
       })
     }
+    // Build 6: by Assigned to — a band per person in the field's own order
+    // (by name, as its sort reads them), anyone assigned who is off the
+    // picker's list after them (named from the company's roster: no row is
+    // ever left out of every band), and Unassigned last; with *Hide empty
+    // groups* off, every person the picker offers.
+    if (groupBy === 'assignee_id') {
+      const map = new Map()
+      for (const item of sorted) {
+        const key = item.assignee_id || UNASSIGNED
+        if (!map.has(key)) map.set(key, [])
+        map.get(key).push(item)
+      }
+      const named = (id) => people.find(p => p.id === id)?.name || allPeople.find(p => p.id === id)?.name || UNKNOWN_PERSON
+      const ids = [...new Set([...(hideEmpty ? [] : people.map(p => p.id)), ...[...map.keys()].filter(k => k !== UNASSIGNED)])]
+        .sort((a, b) => description.compare('assignee_id', { assignee_id: a }, { assignee_id: b }))
+      const keys = !hideEmpty || map.has(UNASSIGNED) ? [...ids, UNASSIGNED] : ids
+      return keys.map(key => ({ key, label: key === UNASSIGNED ? UNASSIGNED_LABEL : named(key), items: map.get(key) || [] }))
+    }
     const map = {}
     for (const item of sorted) {
       const key = item.status || 'not_started'
@@ -306,7 +366,7 @@ export default function EntityListView({ entity }) {
     const keys = hideEmpty ? STATUSES.filter(s => map[s]) : STATUSES
     // A status group says its status in the kit's words (Q2).
     return keys.map(key => ({ key, label: STATUS_LABELS[key] || fmt(key), items: map[key] || [] }))
-  }, [sorted, groupBy, groupedKind, hideEmpty, description, lookup, assetsInOrder, savedOf])
+  }, [sorted, groupBy, groupedKind, hideEmpty, description, lookup, assetsInOrder, savedOf, people, allPeople])
   // (The group's accent colour, computed here per status, is gone: a status
   // group carries the kit's StatusDot — R4-33, as the Assets page's.)
 
@@ -315,9 +375,11 @@ export default function EntityListView({ entity }) {
   // `assetsKey` and out of every other live asset's that held it (an asset in
   // the trash is not loaded, so it keeps its link: Q-N4) — every write in
   // ONE batch inside the shell's undo toast, so one Undo takes the whole move
-  // back, and a move stopped part way says so and holds its toast.
+  // back, and a move stopped part way says so and holds its toast. Build 6:
+  // each write is an asset's change, so the items gate decides (a reviewer
+  // moves a row; the database's assets_update asks can_write_production_items).
   function dropOnGroup(rowId, group) {
-    if (!canWrite || !groupedKind || typeof ctx?.updateAsset !== 'function') return
+    if (!canItems || !groupedKind || typeof ctx?.updateAsset !== 'function') return
     const row = items.find(x => String(x.id) === String(rowId))
     if (!row || group.items.some(x => x.id === row.id)) return
     const key = entity.assetsKey
@@ -346,7 +408,7 @@ export default function EntityListView({ entity }) {
   // screen's. The link lives on the assets (`level_ids` / `experience_ids`): on a cloud
   // without 0099 they are not kept, so no drop and no Create grouping (R1-9).
   const kindKept = linksKept(ctx, entity.type)
-  const canDrag = canWrite && !!groupedKind && kindKept
+  const canDrag = canItems && !!groupedKind && kindKept
   // Said as well as greyed (code review round 2, R2-5).
   useEffect(() => { if (groupedKind && !kindKept) announce(ASSET_LINKS_ABSENT_REASON) }, [groupedKind, kindKept, announce])
 
@@ -362,9 +424,11 @@ export default function EntityListView({ entity }) {
   }
 
   return (
-    // R1: the reason every greyed control below shows on hover (GatedAction
-    // reads it from here), as on the Scenes page.
-    <WriteReasonProvider reason={writeReason}>
+    // R1: the reason a greyed control below shows on hover (GatedAction reads
+    // it from here), as on the Scenes page. Build 6: two gates, so every
+    // GatedAction in this file names its own reason; the page's default is the
+    // items gate's, the one its creating and changing controls follow.
+    <WriteReasonProvider reason={itemsReason}>
     <div className="rb-ent-view h-full flex flex-col">
       {/* ── The table's one polite live region (VW1e, design §4.9). ── */}
       {liveRegion}
@@ -384,9 +448,10 @@ export default function EntityListView({ entity }) {
 
             {/* The one filled button: the kit primary, white on the signal
                 fill (#c2410c, 5.17:1) — the kit's own. R1: greyed with the
-                reason for a seat that cannot write. */}
-            <GatedAction allowed={canWrite}>
-              <Button size="sm" variant="primary" Icon={Plus} onClick={() => { if (canWrite) setShowCreatePopup(true) }}>
+                reason for a seat that cannot create (build 6: the items
+                gate, so a reviewer creates). */}
+            <GatedAction allowed={canItems} reason={itemsReason}>
+              <Button size="sm" variant="primary" Icon={Plus} onClick={() => { if (canItems) setShowCreatePopup(true) }}>
                 {`New ${entity.noun}`}
               </Button>
             </GatedAction>
@@ -542,19 +607,21 @@ export default function EntityListView({ entity }) {
               canEditViews={tv.canEdit} onRemoveGrouping={removeGrouping}>
               {viewMode === 'table' ? (
                 <EntityTable entity={entity} items={g.items} columns={columns} assetCountById={assetCountById} taskCountById={taskCountById}
-                  ctx={ctx} canWrite={canWrite} canDrag={canDrag} onOpenDetail={setDetailId} onRequestDelete={requestDelete} />
+                  ctx={ctx} canWrite={canWrite} writeReason={writeReason} canItems={canItems} itemsReason={itemsReason}
+                  assignees={assignees} canDrag={canDrag} onOpenDetail={setDetailId} onRequestDelete={requestDelete} />
               ) : (
                 <EntityGallery entity={entity} items={g.items} gallerySize={gallerySize} cardShows={cardShows}
-                  canWrite={canWrite} onOpenDetail={setDetailId} onRequestDelete={requestDelete} />
+                  canWrite={canWrite} writeReason={writeReason} onOpenDetail={setDetailId} onRequestDelete={requestDelete} />
               )}
             </EntityGroup>
           ))
         ) : viewMode === 'table' ? (
           <EntityTable entity={entity} items={sorted} columns={columns} assetCountById={assetCountById} taskCountById={taskCountById}
-            ctx={ctx} canWrite={canWrite} canDrag={false} onOpenDetail={setDetailId} onRequestDelete={requestDelete} />
+            ctx={ctx} canWrite={canWrite} writeReason={writeReason} canItems={canItems} itemsReason={itemsReason}
+            assignees={assignees} canDrag={false} onOpenDetail={setDetailId} onRequestDelete={requestDelete} />
         ) : (
           <EntityGallery entity={entity} items={sorted} gallerySize={gallerySize} cardShows={cardShows}
-            canWrite={canWrite} onOpenDetail={setDetailId} onRequestDelete={requestDelete} />
+            canWrite={canWrite} writeReason={writeReason} onOpenDetail={setDetailId} onRequestDelete={requestDelete} />
         )}
       </div>
 
@@ -594,12 +661,17 @@ export default function EntityListView({ entity }) {
           onRequestDelete={requestDelete}
           canWrite={canWrite}
           writeReason={writeReason}
+          canItems={canItems}
+          itemsReason={itemsReason}
+          assignees={assignees}
         />
       )}
 
-      {/* ── Create popup ── (R1: a seat that cannot write never has it) */}
-      {showCreatePopup && canWrite && (
-        <CreateEntityPopup entity={entity} ctx={ctx} count={items.length} onClose={() => setShowCreatePopup(false)} />
+      {/* ── Create popup ── (R1: a seat that cannot create never has it;
+          0151: its Add files is the entity gate's) */}
+      {showCreatePopup && canItems && (
+        <CreateEntityPopup entity={entity} ctx={ctx} count={items.length} onClose={() => setShowCreatePopup(false)}
+          canAddFiles={canWrite} addFilesReason={writeReason} />
       )}
 
       {/* ── Delete confirmation ── */}
@@ -631,8 +703,12 @@ export default function EntityListView({ entity }) {
 // fields in its order; the name first and always shown, Q6); the fixed sum
 // is the columns on screen's (§4.10); a selection holds only the rows the
 // table shows (defect 4); grouped by asset a row drags (`canDrag`, Q-D1).
+// Build 6: the two gates — `canItems` (and its reason) for a change of a row
+// (its cells, the bulk bar's Status), `canWrite` for a delete (a row's, the
+// bulk bar's) — and `assignees` ({ people, allPeople }, or null) for the
+// Assigned to column.
 const DEFAULT_COLUMNS = entityTableColumns()
-function EntityTable({ entity, items, columns = DEFAULT_COLUMNS, assetCountById, taskCountById, ctx, canWrite = false, canDrag = false, onOpenDetail, onRequestDelete }) {
+function EntityTable({ entity, items, columns = DEFAULT_COLUMNS, assetCountById, taskCountById, ctx, canWrite = false, writeReason = null, canItems = false, itemsReason = null, assignees = null, canDrag = false, onOpenDetail, onRequestDelete }) {
   const [selected, setSelected] = useState(new Set())
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false)
   const allIds = useMemo(() => items.map(item => item.id), [items])
@@ -652,8 +728,9 @@ function EntityTable({ entity, items, columns = DEFAULT_COLUMNS, assetCountById,
   function toggleOne(id) { setSelected(prev => { const s = new Set(prev); s.has(id) ? s.delete(id) : s.add(id); return s }) }
   function toggleAll() { allSelected ? setSelected(new Set()) : setSelected(new Set(allIds)) }
   function clearSelection() { setSelected(new Set()) }
-  // R1: the bulk verbs, like a row's, refuse a seat that cannot write.
-  function bulkUpdate(patch) { if (!canWrite) return; for (const id of selected) ctx?.[entity.updateMethod]?.(id, patch); clearSelection() }
+  // R1: the bulk verbs, like a row's, refuse a seat that cannot write: the
+  // Status by the items gate, the delete by the entity gate (build 6).
+  function bulkUpdate(patch) { if (!canItems) return; for (const id of selected) ctx?.[entity.updateMethod]?.(id, patch); clearSelection() }
   // W9: the bulk question is the kit's Dialog, not window.confirm — the same
   // words, Cancel leaves every row where it was, and Delete does exactly
   // what OK did.
@@ -680,11 +757,11 @@ function EntityTable({ entity, items, columns = DEFAULT_COLUMNS, assetCountById,
         <div className="rb-ent-bulk">
           <span className="rb-ent-bulk-count">{selected.size} selected</span>
           <span className="rb-ent-divider" aria-hidden="true" />
-          <GatedAction allowed={canWrite}>
+          <GatedAction allowed={canItems} reason={itemsReason}>
             <BulkSelect label="Status" options={STATUSES} labels={STATUS_LABELS} onPick={v => bulkUpdate({ status: v })} />
           </GatedAction>
           <span className="rb-ent-divider" aria-hidden="true" />
-          <GatedAction allowed={canWrite}>
+          <GatedAction allowed={canWrite} reason={writeReason}>
             <Button size="sm" variant="danger" Icon={Trash2} onClick={bulkDelete}>
               Delete
             </Button>
@@ -727,9 +804,13 @@ function EntityTable({ entity, items, columns = DEFAULT_COLUMNS, assetCountById,
             columns={columns}
             draggable={canDrag}
             canWrite={canWrite}
+            writeReason={writeReason}
+            canItems={canItems}
+            itemsReason={itemsReason}
+            assignees={assignees}
             assetCount={assetCountById[item.id] || 0}
             taskCount={taskCountById[item.id] || 0}
-            onUpdate={patch => { if (canWrite) ctx?.[entity.updateMethod]?.(item.id, patch) }}
+            onUpdate={patch => { if (canItems) ctx?.[entity.updateMethod]?.(item.id, patch) }}
             onOpenDetail={() => onOpenDetail(item.id)}
             onRequestDelete={() => onRequestDelete({ id: item.id, name: item.name || 'Untitled' })}
             isSelected={selected.has(item.id)}
@@ -760,24 +841,26 @@ function EntityTable({ entity, items, columns = DEFAULT_COLUMNS, assetCountById,
 // status-colour spine on its left edge is gone with the colours (R4-05):
 // the status is the kit's StatusDot beside the kit's CellSelect, its words
 // in the one ink. A ticked row is the Row's own selection.
-function EntityRow({ entity, item, columns = DEFAULT_COLUMNS, draggable = false, canWrite = false, assetCount, taskCount, onUpdate, onOpenDetail, onRequestDelete, isSelected, onToggleSelect }) {
+function EntityRow({ entity, item, columns = DEFAULT_COLUMNS, draggable = false, canWrite = false, writeReason = null, canItems = false, itemsReason = null, assignees = null, assetCount, taskCount, onUpdate, onOpenDetail, onRequestDelete, isSelected, onToggleSelect }) {
   // What the row's own controls are named for.
   const name = item.name || `Untitled ${entity.noun}`
   const status = item.status || 'not_started'
   // VW1e: each cell by its column's key, in the view's order. R1: a seat that
   // cannot write sees Delete greyed with the reason, the name and the
   // description as words, the status select disabled (the Scenes rows').
+  // Build 6: the Delete by the entity gate; the name, the description, the
+  // status and Assigned to by the items gate (a reviewer changes them).
   const cell = (key) => {
     switch (key) {
       case 'name': return (
         <Td key={key} className="rb-ent-ctl-cell">
           <RowTitle actions={<>
             <IconButton size="sm" Icon={FileText} title={`Open ${name}`} onClick={onOpenDetail} />
-            <GatedAction allowed={canWrite}>
+            <GatedAction allowed={canWrite} reason={writeReason}>
               <IconButton size="sm" Icon={Trash2} danger title={`Delete ${name}`} onClick={onRequestDelete} />
             </GatedAction>
           </>}>
-            <InlineText value={item.name || ''} placeholder={`Untitled ${entity.noun}`} label="Name" readOnly={!canWrite} onCommit={v => onUpdate({ name: v })} />
+            <InlineText value={item.name || ''} placeholder={`Untitled ${entity.noun}`} label="Name" readOnly={!canItems} onCommit={v => onUpdate({ name: v })} />
           </RowTitle>
         </Td>
       )
@@ -786,15 +869,32 @@ function EntityRow({ entity, item, columns = DEFAULT_COLUMNS, draggable = false,
           <span className="rb-ent-status">
             <StatusDot status={status} aria-hidden="true" role={undefined} aria-label={undefined} title="" />
             <CellSelect className="rb-ent-status-select" value={status} onChange={v => onUpdate({ status: v })}
-              options={STATUS_OPTIONS} disabled={!canWrite} aria-label={`Status for ${name}`} />
+              options={STATUS_OPTIONS} disabled={!canItems} title={canItems ? undefined : (itemsReason || undefined)}
+              aria-label={`Status for ${name}`} />
           </span>
+        </Td>
+      )
+      // Build 6 (0150): who the row is assigned to, one person or no one —
+      // AssigneeSelect (its list the picker's people; an assignee off the
+      // list kept and named) in the kit's cell-select look, as the status
+      // beside it: no well, a caret on hover, the words under the header's.
+      // Disabled with the reason for a seat that cannot change the row.
+      case 'assignee_id': return (
+        <Td key={key} className="rb-ent-ctl-cell">
+          {assignees && (
+            <span className="ui-cell-select">
+              <AssigneeSelect className="" label={`Assigned to for ${name}`}
+                value={item.assignee_id || null} people={assignees.people} allPeople={assignees.allPeople}
+                onChange={v => onUpdate({ assignee_id: v })} disabled={!canItems} reason={itemsReason} />
+            </span>
+          )}
         </Td>
       )
       case 'assets': return <Td key={key} numeric className="rb-ent-num">{assetCount}</Td>
       case 'tasks': return <Td key={key} numeric className="rb-ent-num">{taskCount}</Td>
       case 'description': return (
         <Td key={key} className="rb-ent-ctl-cell">
-          <InlineText value={item.description || ''} placeholder="—" label="Description" quiet readOnly={!canWrite} onCommit={v => onUpdate({ description: v })} />
+          <InlineText value={item.description || ''} placeholder="—" label="Description" quiet readOnly={!canItems} onCommit={v => onUpdate({ description: v })} />
         </Td>
       )
       default: return null
@@ -886,8 +986,9 @@ function EntityGroupToggle({ group, groupBy, collapsed, onToggle }) {
 
 // ─── Gallery ───
 // VW1e: `cardShows`, the card's own lines the view shows (her Q-E; Q-P2:
-// status, description); null shows every line.
-function EntityGallery({ entity, items, gallerySize, cardShows = null, canWrite = false, onOpenDetail, onRequestDelete }) {
+// status, description); null shows every line. Build 6: a card's one write
+// control is its Delete, the entity gate's (`canWrite`, `writeReason`).
+function EntityGallery({ entity, items, gallerySize, cardShows = null, canWrite = false, writeReason = null, onOpenDetail, onRequestDelete }) {
   if (items.length === 0) {
     // The kit's empty state (R4-13), in sentence case.
     return <EmptyState Icon={entity.Icon} title={`No ${entity.nouns} yet`} />
@@ -902,6 +1003,7 @@ function EntityGallery({ entity, items, gallerySize, cardShows = null, canWrite 
           item={item}
           shows={cardShows}
           canWrite={canWrite}
+          writeReason={writeReason}
           onOpenDetail={() => onOpenDetail(item.id)}
           onRequestDelete={() => onRequestDelete({ id: item.id, name: item.name || 'Untitled' })}
         />
@@ -916,7 +1018,7 @@ function EntityGallery({ entity, items, gallerySize, cardShows = null, canWrite 
 // kit's StatusBadge (its words and tone from the one STATUS map; the badge's
 // status-colour border and ink are gone) and the description in the second
 // ink. The whole card opens the detail popup, as it did.
-function EntityCard({ entity, item, shows = null, canWrite = false, onOpenDetail, onRequestDelete }) {
+function EntityCard({ entity, item, shows = null, canWrite = false, writeReason = null, onOpenDetail, onRequestDelete }) {
   const { Icon } = entity
   // VW1e: which of the card's own lines the view shows (finding 6's rule).
   const show = (key) => !shows || shows.has(key)
@@ -927,8 +1029,8 @@ function EntityCard({ entity, item, shows = null, canWrite = false, onOpenDetail
       <div className="rb-ent-card-media">
         <Icon aria-hidden="true" className="rb-ent-card-icon" />
         <HoverActions className="rb-ent-card-acts">
-          {/* R1: greyed with the reason for a seat that cannot write. */}
-          <GatedAction allowed={canWrite}>
+          {/* R1: greyed with the reason for a seat that cannot delete. */}
+          <GatedAction allowed={canWrite} reason={writeReason}>
             <IconButton size="sm" Icon={Trash2} danger
               title={`Delete ${name}`}
               onClick={e => { e.stopPropagation(); onRequestDelete() }} />
@@ -988,7 +1090,13 @@ function EntityCard({ entity, item, shows = null, canWrite = false, onOpenDetail
 // to RelationsPanel too, which greys its own), the name, description and notes
 // as words, the status and dates disabled, and no Add new task (the scene
 // popup's R1-04); every write here goes through handleUpdate, which refuses.
-function EntityDetailPopup({ entity, itemId, ctx, assetCountById, taskCountById, projectMembers, roleEntries, thumbRevision, onThumbChanged, onClose, onRequestDelete, canWrite = false, writeReason = null }) {
+// Build 6 (0150/0151): two gates. `canItems` (`itemsReason`) is the row's
+// own change — the name, description, notes, status, dates, thumbnail and
+// Assigned to, through handleUpdate — and its assets' links (RelationsPanel's
+// `canWrite` greys only those: an asset's change); `canWrite` (`writeReason`)
+// is the Delete and Add new task (a task is created by the entity gate). The
+// rest keep their own: the Files section, and a task opened from the sidebar.
+function EntityDetailPopup({ entity, itemId, ctx, assetCountById, taskCountById, projectMembers, roleEntries, thumbRevision, onThumbChanged, onClose, onRequestDelete, canWrite = false, writeReason = null, canItems = false, itemsReason = null, assignees = null }) {
   const { Icon } = entity
   const item = (ctx?.[entity.collection] || []).find(x => x.id === itemId)
   const project = ctx?.project
@@ -1005,13 +1113,17 @@ function EntityDetailPopup({ entity, itemId, ctx, assetCountById, taskCountById,
   // (OUTSTANDING F10-02). Its wiring is in place all the same (the close,
   // the boxes' Escape, the task form, the questions drawn: review round 1,
   // 1E-01), so a yes is the one word below.
+  // Build 6: the hook's one seat is the items gate — its update and the
+  // thumbnail's two writers change the row — and its delete is asked only
+  // past the entity gate (deleteFromWindow below), so a reviewer's press on
+  // the greyed Delete neither closes the window nor asks.
   const {
     editingDesc, setEditingDesc, editingNotes, setEditingNotes, descDraft, setDescDraft, notesDraft, setNotesDraft,
     descWordsRef, notesWordsRef, nestedTaskId, setNestedTaskId, nestedAssetId, setNestedAssetId,
     setTaskDirty, requestClose, escapeDraft, questions,
     handleUpdate, handleSetThumbnail, handleClearThumbnail, requestDelete,
   } = useEntityWindow({
-    row: item || null, kind: entity.type, update: (patch) => ctx?.[entity.updateMethod]?.(item.id, patch), canWrite, onClose, onRequestDelete,
+    row: item || null, kind: entity.type, update: (patch) => ctx?.[entity.updateMethod]?.(item.id, patch), canWrite: canItems, onClose, onRequestDelete,
     deleteTarget: (row, opener) => ({ id: row.id, name: row.name || 'Untitled', returnTo: opener }),
     // The task form counts while it is open (review round 2, 2B-01: without
     // it, `setTaskDirty` fed nothing and a half-typed task would never ask).
@@ -1039,6 +1151,8 @@ function EntityDetailPopup({ entity, itemId, ctx, assetCountById, taskCountById,
       setShowCreateTask(false)
     } catch (err) { console.error('Failed to create task:', err) }
   }
+  // The window's Delete: the entity gate first (build 6), then the hook's ask.
+  function deleteFromWindow() { if (canWrite) requestDelete() }
 
   return (
     <>
@@ -1067,7 +1181,7 @@ function EntityDetailPopup({ entity, itemId, ctx, assetCountById, taskCountById,
                   greys (the scene popup's rb-scene-detail-delete). */}
               <GatedAction allowed={canWrite} reason={writeReason} className="rb-ent-detail-delete">
                 <Button variant="danger" Icon={Trash2} className="rb-ent-detail-delete"
-                  onClick={requestDelete}>
+                  onClick={deleteFromWindow}>
                   {`Delete ${entity.noun}`}
                 </Button>
               </GatedAction>
@@ -1112,8 +1226,8 @@ function EntityDetailPopup({ entity, itemId, ctx, assetCountById, taskCountById,
                 onOpenAsset={id => setNestedAssetId(id)}
                 onOpenTask={id => setNestedTaskId(id)}
                 onCreateTask={canWrite ? () => setShowCreateTask(true) : undefined}
-                canWrite={canWrite}
-                writeReason={writeReason}
+                canWrite={canItems}
+                writeReason={itemsReason}
               />
             </div>
 
@@ -1133,17 +1247,17 @@ function EntityDetailPopup({ entity, itemId, ctx, assetCountById, taskCountById,
                           HoverActions, shown on hover as they were, and on
                           keyboard focus now. */}
                       <HoverActions className="rb-ent-thumb-acts">
-                        <GatedAction allowed={canWrite} reason={writeReason}>
+                        <GatedAction allowed={canItems} reason={itemsReason}>
                           <IconButton size="sm" Icon={ImagePlus} className="rb-ent-thumb-act" title="Change thumbnail" onClick={handleSetThumbnail} />
                         </GatedAction>
-                        <GatedAction allowed={canWrite} reason={writeReason}>
+                        <GatedAction allowed={canItems} reason={itemsReason}>
                           <IconButton size="sm" Icon={ImageOff} danger className="rb-ent-thumb-act" title="Remove thumbnail" onClick={handleClearThumbnail} />
                         </GatedAction>
                       </HoverActions>
                     </>
                   ) : (
                     // R1: greyed with the reason, the whole box (rb-ent-thumb-gate).
-                    <GatedAction allowed={canWrite} reason={writeReason} display="block" className="rb-ent-thumb-gate">
+                    <GatedAction allowed={canItems} reason={itemsReason} display="block" className="rb-ent-thumb-gate">
                       <button type="button" onClick={handleSetThumbnail}
                         className="rb-ent-thumb-set"
                         title="Set thumbnail">
@@ -1162,7 +1276,7 @@ function EntityDetailPopup({ entity, itemId, ctx, assetCountById, taskCountById,
                     value={item.name || ''}
                     placeholder={`Untitled ${entity.noun}`}
                     label={`${entity.Noun} name`}
-                    readOnly={!canWrite}
+                    readOnly={!canItems}
                     onCommit={v => handleUpdate({ name: v })}
                   />
                 </div>
@@ -1183,7 +1297,8 @@ function EntityDetailPopup({ entity, itemId, ctx, assetCountById, taskCountById,
                       value={status}
                       onChange={v => handleUpdate({ status: v })}
                       options={STATUS_OPTIONS}
-                      disabled={!canWrite}
+                      disabled={!canItems}
+                      title={canItems ? undefined : (itemsReason || undefined)}
                       aria-label="Status"
                     />
                   </span>
@@ -1200,7 +1315,8 @@ function EntityDetailPopup({ entity, itemId, ctx, assetCountById, taskCountById,
                     type="date"
                     value={item.start_date || ''}
                     onChange={(e) => handleUpdate({ start_date: e.target.value || null })}
-                    disabled={!canWrite}
+                    disabled={!canItems}
+                    title={canItems ? undefined : (itemsReason || undefined)}
                     aria-label="Start date"
                     className="rb-ent-date"
                     data-empty={item.start_date ? 'false' : 'true'}
@@ -1212,12 +1328,31 @@ function EntityDetailPopup({ entity, itemId, ctx, assetCountById, taskCountById,
                     type="date"
                     value={item.end_date || ''}
                     onChange={(e) => handleUpdate({ end_date: e.target.value || null })}
-                    disabled={!canWrite}
+                    disabled={!canItems}
+                    title={canItems ? undefined : (itemsReason || undefined)}
                     aria-label="Due date"
                     className="rb-ent-date"
                     data-empty={item.end_date ? 'false' : 'true'}
                   />
                 </div>
+                {/* Build 6 (0150): who the row is assigned to, after the four
+                    it always had, so the dates keep their row. AssigneeSelect
+                    in the status's shape — the kit's cell select in the
+                    sheet's status row, whose 6px bleed puts its words under
+                    the label as the status's are — disabled with the reason
+                    for a seat that cannot change the row. */}
+                {assignees && (
+                  <div className="rb-ent-prop">
+                    <FieldLabel>Assigned to</FieldLabel>
+                    <span className="rb-ent-status">
+                      <span className="ui-cell-select rb-ent-status-select">
+                        <AssigneeSelect className="" label="Assigned to"
+                          value={item.assignee_id || null} people={assignees.people} allPeople={assignees.allPeople}
+                          onChange={v => handleUpdate({ assignee_id: v })} disabled={!canItems} reason={itemsReason} />
+                      </span>
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Description: the words open the kit's well; Save and Cancel
@@ -1244,7 +1379,7 @@ function EntityDetailPopup({ entity, itemId, ctx, assetCountById, taskCountById,
                       </Button>
                     </div>
                   </>
-                ) : canWrite ? (
+                ) : canItems ? (
                   <button ref={descWordsRef} type="button" onClick={() => setEditingDesc(true)}
                     className="rb-ent-prop-text"
                     data-empty={item.description ? 'false' : 'true'}>
@@ -1282,7 +1417,7 @@ function EntityDetailPopup({ entity, itemId, ctx, assetCountById, taskCountById,
                       </Button>
                     </div>
                   </>
-                ) : canWrite ? (
+                ) : canItems ? (
                   <button ref={notesWordsRef} type="button" onClick={() => setEditingNotes(true)}
                     className="rb-ent-prop-text"
                     data-empty={item.notes ? 'false' : 'true'}>
@@ -1370,7 +1505,12 @@ function ConfirmDialog({ title, message, onConfirm, onCancel, returnTo = null })
 // store the browser's picker cannot give a path (Electron 32 took
 // `File.path` away), so there the button opens the desktop's picker and
 // keeps the paths; the rows are the same either way.
-function CreateEntityPopup({ entity, ctx, count, onClose }) {
+// 0151 (build 6): the popup opens on the items gate (a reviewer creates a
+// level or an experience), but a file is the project's (the files rows, the
+// bucket and the folder all ask can_write_project), so Add files is the
+// entity gate's: `canAddFiles` / `addFilesReason`, greyed with the sentence
+// where it is refused, and nothing picked is uploaded. Defaults closed.
+function CreateEntityPopup({ entity, ctx, count, onClose, canAddFiles = false, addFilesReason = null }) {
   const [name, setName] = useState(`${entity.Noun} ${count + 1}`)
   const [status, setStatus] = useState('not_started')
   const [description, setDescription] = useState('')
@@ -1408,7 +1548,7 @@ function CreateEntityPopup({ entity, ctx, count, onClose }) {
       return
     }
     let failed = []
-    if (row?.id && files.length > 0) {
+    if (row?.id && files.length > 0 && canAddFiles) {
       try {
         ({ failed } = await addFilesToEntity({ ctx, entityType: entity.type, entity: row, picked: files, onProgress: setAdding }))
       } catch (err) { failed = [err?.message || String(err)] }
@@ -1426,11 +1566,13 @@ function CreateEntityPopup({ entity, ctx, count, onClose }) {
   }
 
   function handleFileSelect(e) {
+    if (!canAddFiles) return
     const newFiles = Array.from(e.target.files || []).map(f => ({ name: f.name, file: f }))
     setFiles(prev => [...prev, ...newFiles])
     e.target.value = ''
   }
   async function pickFiles() {
+    if (!canAddFiles) return
     if (!managed) { fileInputRef.current?.click(); return }
     const api = window.electronAPI?.rabbit
     if (!api?.pickFiles) { setFileNote('On this storage files are picked through the desktop app.'); return }
@@ -1485,9 +1627,11 @@ function CreateEntityPopup({ entity, ctx, count, onClose }) {
         <div className="ui-field">
           <span className="ui-field-label">Files</span>
           {!managed && <input ref={fileInputRef} type="file" multiple onChange={handleFileSelect} className="hidden" />}
-          <Button size="sm" Icon={Upload} className="rb-ent-files-add" onClick={pickFiles} title={`Added to the ${entity.noun}'s own folder once it is created`}>
-            Add files
-          </Button>
+          <GatedAction allowed={canAddFiles} reason={addFilesReason}>
+            <Button size="sm" Icon={Upload} className="rb-ent-files-add" onClick={pickFiles} title={`Added to the ${entity.noun}'s own folder once it is created`}>
+              Add files
+            </Button>
+          </GatedAction>
           {(fileNote || adding) && (
             <span className="rb-ent-files-note">
               {adding ? `Adding ${adding.index} of ${adding.total} file${adding.total === 1 ? '' : 's'}; this closes when they are all added.` : fileNote}

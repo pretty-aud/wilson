@@ -15,6 +15,7 @@ import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/re
 vi.mock('../../../cloud/auth/supabaseClient', () => ({ supabase: {}, hydrateSupabase: async () => {} }))
 const ctx = {}
 vi.mock('../state/RabbitProvider', () => ({ useRabbit: () => ctx }))
+vi.mock('../../../permissions/usePermissions', () => ({ usePermissions: () => ({ role: 'admin', ready: true }) }))
 vi.mock('../../../lib/localServerFetch.js', () => ({ localFetch: async () => ({ ok: false }) }))
 
 const { default: FileManager } = await import('./FileManager')
@@ -124,5 +125,37 @@ describe('Show in explorer and Open folder read the same place', () => {
     cleanup()
     render(<FileManager files={files} experienceId="x1" experienceName="The Storm" projectId="p1" project={ctx.project} />)
     expect([...document.querySelectorAll('.rb-fm-name')].map(n => n.textContent)).toEqual(['b.png'])
+  })
+})
+
+// Build 6 (0151): a file is the central rule's to add, annotate or delete. The
+// window hands FileManager its gate (the task window does; the others read
+// the open project's through useProjectAccess, pinned in projectRoleMatrix
+// .test.js). Here, on the Local Server (no roles: open), a handed refusal
+// greys Add files with its reason and the funnel refuses.
+describe('Build 6: a window that may not write files', () => {
+  const REASON = 'Only the managers and members of this project can add, change or delete its files.'
+  const greyed = () => screen.getByText('Add files').closest('[aria-disabled="true"]')
+
+  it('Add files is greyed with the reason the window hands', () => {
+    render(<FileManager files={[]} levelId="l1" levelName="Lamp Room" projectId="p1" project={ctx.project}
+      canWrite={false} writeReason={REASON} />)
+    expect(greyed()).not.toBeNull()
+    expect(greyed().getAttribute('title')).toBe(REASON)
+  })
+
+  it('and its funnel refuses: a press reaches no file picker', async () => {
+    render(<FileManager files={[]} levelId="l1" levelName="Lamp Room" projectId="p1" project={ctx.project}
+      canWrite={false} writeReason={REASON} />)
+    fireEvent.click(screen.getByText('Add files'))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(api.pickFiles).not.toHaveBeenCalled()
+  })
+
+  it('CONTROL: with no gate handed, the Local Server (no roles) keeps Add files live and the picker opens', async () => {
+    render(<FileManager files={[]} levelId="l1" levelName="Lamp Room" projectId="p1" project={ctx.project} />)
+    expect(greyed()).toBeNull()
+    fireEvent.click(screen.getByText('Add files'))
+    await waitFor(() => expect(api.pickFiles).toHaveBeenCalledTimes(1))
   })
 })

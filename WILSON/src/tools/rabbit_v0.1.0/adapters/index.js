@@ -163,6 +163,11 @@ import { devFixtures } from '../../../dev/devFixtures';
  *   - google_drive: listTaskItems and the bundle's taskItems answer what the
  *     export holds; the two writes throw readOnly().
  *
+ * @property {() => boolean}                                        [assigneesAvailable]
+ *   0150 (build 6): whether this backend keeps `assignee_id` on assets,
+ *   scenes, shots, levels and experiences. Only the cloud adapter has it:
+ *   false after a load whose probe found the column missing (the writes
+ *   then leave it out). A backend without the method keeps it.
  * @property {() => boolean}                                        [assetLevelLinksAvailable]
  *   VW1e (migration 0099): whether this backend keeps an asset's
  *   `level_ids` and `experience_ids`. Only the cloud adapter has it: false

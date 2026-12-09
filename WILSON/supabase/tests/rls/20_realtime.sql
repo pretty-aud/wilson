@@ -20,6 +20,10 @@ SELECT plan(29);
 
 SELECT * FROM tests.rls_setup();
 
+-- 0151: a project with no team is closed to company users; seat who writes.
+INSERT INTO public.project_members (project_id, user_id, project_role) VALUES
+  ('aaaa1111-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'member');
+
 -- ── extra fixtures (runner: RLS bypassed) ────────────────────────────────
 -- An inactive member of ws_a: the deactivated-with-live-token gap is
 -- deliberately identical to table reads until Session 9 closes it there.

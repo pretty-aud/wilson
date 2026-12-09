@@ -37,9 +37,12 @@ import { useDependencyStatusGuard } from '../components/DependencyStatusGuard'
 import { useRosterMembers } from '../../../components/TeamMembers/useRosterMembers'
 import { useRateCard } from '../../../components/RateCard/useRateCard'
 import { usePermissions } from '../../../permissions/usePermissions'
-import { canOnProject, projectActionDeniedReason } from '../../../permissions/projectRoleMatrix'
+import { canWorkOnTask, taskWorkDeniedReason } from '../../../permissions/projectRoleMatrix'
 import GatedAction from '../../../permissions/GatedAction'
+import { useProjectAccess } from '../state/useProjectAccess'
 import FileManager from './FileManager'
+// Build 6: the task's web links (task_links), which no screen showed.
+import TaskLinksList from './TaskLinksList'
 // FX2 (0096): the Items table, in the scene window's relation parts. VW1m:
 // with the one reading of the task's items it and the Files sections share,
 // and its Sort, which the Files sections follow.
@@ -81,6 +84,10 @@ const PRIORITY_LABELS = { low: 'Low', medium: 'Medium', high: 'High', urgent: 'U
 function fmt(s) { return (s || '').replace(/_/g, ' ') }
 // How a read-out link is changed where the window cannot (the Dashboard's).
 const RELINK_WORDS = 'Open the project in R.A.B.B.I.T. to re-link this task'
+// Build 6 (0151): a task's fields only the entity gate writes, even on a
+// reviewer's own task — its assignee, and the Placement pickers' fields (its
+// items before 0096).
+const ENTITY_ONLY_FIELDS = ['assignee_id', 'asset_id', 'scene_id', 'shot_id', 'level_id', 'experience_id']
 
 // ═════════════════════════════════════════════════════
 // MAIN EXPORT
@@ -127,26 +134,47 @@ export default function TaskDetailPopup({ taskId, ctx, onClose }) {
     return rosterMembers.filter(m => assignedIds.has(m.id))
   }, [rosterMode, rosterMembers, ctx?.teamAssignments])
 
-  // Entity writes (Session 6) — DB-side RLS is the real gate; this only
-  // governs the write affordances for staffed-project reviewers.
+  // Entity writes (Session 6) — DB-side RLS is the real gate; this greys what
+  // it would refuse, and says why.
   //
-  // 🚨 Session 29 fixed a real omission here: this call passed appRole,
-  // projectRole and isStaffed but NOT `ready`, and `ready` defaults to true
-  // inside canOnProject. So while the first getSession() was still in flight,
-  // `role` was null, a staffed project fell through to the seat check with no
-  // seat known, and the answer was FALSE — "still loading" silently rendering
-  // as "denied". That is the exact defect S23 fixed in ProjectTasksView and
-  // ProjectAssetsView (both of which do pass it); this file was missed, and it
-  // is why the flag is assembled in one place now.
-  const { role, ready: permsReady } = usePermissions()
-  const gateCtx = {
-    appRole: role,
-    projectRole: ctx?.myProjectRole,
-    isStaffed: ctx?.projectIsStaffed,
-    ready: permsReady,
-  }
-  const canWrite = canOnProject(gateCtx, 'project.entity.write')
-  const writeReason = projectActionDeniedReason(gateCtx, 'project.entity.write')
+  // 🚨 Session 29 fixed a real omission here: the context built here passed
+  // no `ready`, so "still loading" rendered as "denied". Build 6 (0150/0151)
+  // found the next one: it passed no `noRoles` either, so on the Local Server
+  // (no roles, no roster: "no team" since 0151) every write was greyed. The
+  // context is useProjectAccess()'s now — `ready`, the roster's readiness (an
+  // unloaded roster is "loading", never "no team") and `noRoles`, assembled
+  // in one place. The Dashboard's window is about a task of ANY project, not
+  // the one open in R.A.B.B.I.T., so the Dashboard hands that project's
+  // answer in the same shape (`ctx.projectAccess`: gateCtx, canWrite,
+  // writeReason).
+  //   canWrite     project.entity.write: Delete, the Items table, the tags,
+  //                and handing the task to someone else (the assignee)
+  //   canEditTask  canWorkOnTask: every other field and the web links. A
+  //                reviewer's OWN task (its assignee is them) is theirs to
+  //                change; the database keeps it theirs and out of the Trash.
+  const projectAccess = useProjectAccess()
+  const { gateCtx, canWrite, writeReason } = ctx?.projectAccess || projectAccess
+  const { userId: permsUserId } = usePermissions()
+  const userId = rabbit?.authUserId || permsUserId || null
+  // (canWrite first: the entity gate always works on a task.)
+  const canEditTask = canWrite || canWorkOnTask(gateCtx, task, userId)
+  const editReason = canEditTask ? null : taskWorkDeniedReason(gateCtx, task, userId)
+  // A greyed control's words: a field's (the task's own rule), and an
+  // entity-gated one's — the task's rule when that already refuses, else the
+  // entity sentence (a reviewer on their own task). The fields are greyed by
+  // GatedAction (inert, the reason on hover), not `disabled`: the sheet's
+  // toned and empty `.rb-task-prop` rules would outrank the kit's :disabled
+  // ink (rabbitTasksCss.test.js, "no rule loses a fight it cannot see").
+  const fieldTitle = canEditTask ? undefined : (editReason || undefined)
+  const entityReason = canEditTask ? writeReason : editReason
+  // The task's web links (task_links), where the window's context holds
+  // them: a project's window. The Dashboard's (across projects) holds none.
+  const allWebLinks = ctx?.taskLinks
+  const linksHere = Array.isArray(allWebLinks)
+  const webLinks = useMemo(
+    () => (Array.isArray(allWebLinks) ? allWebLinks.filter(l => l && l.task_id === taskId) : []),
+    [allWebLinks, taskId],
+  )
 
   const rc = useRateCard()
   const roleEntries = useMemo(() => {
@@ -248,7 +276,17 @@ export default function TaskDetailPopup({ taskId, ctx, onClose }) {
   // the Budget show this task as not assigned until it is back in that list.
   const linkOutside = !!linkHere && !(linkHere === linkedShot ? shots : scenes).some(r => r.id === linkHere.id)
 
+  // Build 6: refused here as well as greyed below. Every field of the window
+  // commits through this funnel, and it had no gate at all: a reviewer could
+  // change another person's task and read the database's refusal in its own
+  // words. Handing the task to someone else is the entity gate's, and so are
+  // the Placement pickers' fields (0151): the database turns a task's
+  // asset_id, scene_id and shot_id into its items (fn_tasks_sync_items, 0096),
+  // and only can_write_project writes those, so a reviewer's own task is
+  // refused them as its assignee is.
   function handleUpdate(patch) {
+    if (!canEditTask) return undefined
+    if (!canWrite && ENTITY_ONLY_FIELDS.some(k => Object.prototype.hasOwnProperty.call(patch, k))) return undefined
     return guard.update({ ids: task.id, patch, write: () => ctx?.updateTask?.(task.id, patch) })
   }
   // MO3: a text's links are read again once its save has landed, since the server makes them with the write; the
@@ -398,6 +436,8 @@ export default function TaskDetailPopup({ taskId, ctx, onClose }) {
                       mode="readonly"
                       taskTitle={fileNameOverride || null}
                       taskId={task.id}
+                      canWrite={canWrite}
+                      writeReason={writeReason}
                       onFileAdded={() => ctx?.refreshManagedFiles?.()}
                     />
                   </CollapsibleSection>
@@ -427,27 +467,37 @@ export default function TaskDetailPopup({ taskId, ctx, onClose }) {
                 value={task.title || ''}
                 placeholder="Untitled task"
                 onCommit={v => handleUpdate({ title: v })}
+                readOnly={!canEditTask}
+                reason={fieldTitle}
               />
             </TextField>
 
             {/* Properties: every field in its order, chunked into four groups
-                under a hairline and a Label-step heading (review R18). */}
+                under a hairline and a Label-step heading (review R18).
+                Build 6: each control is greyed by GatedAction, the reason on
+                hover, where canWorkOnTask refuses; the Assignee and the
+                Placement pickers (the task's items before 0096) follow the
+                entity gate. */}
             <PropertyGroup title="Workflow">
               <Field label="Status">
-                <span className="rb-task-status-select">
-                  <StatusDot status={task.status || 'waiting_to_start'} aria-hidden="true" role={undefined} aria-label={undefined} title="" />
-                  <select value={task.status || 'waiting_to_start'} onChange={e => handleUpdate({ status: e.target.value })}
-                    className="ui-input rb-task-status-input">
-                    {TASK_STATUSES.map(s => <option key={s} value={s}>{statusMeta(s).label}</option>)}
-                  </select>
-                </span>
+                <GatedAction allowed={canEditTask} reason={editReason} display="block">
+                  <span className="rb-task-status-select">
+                    <StatusDot status={task.status || 'waiting_to_start'} aria-hidden="true" role={undefined} aria-label={undefined} title="" />
+                    <select value={task.status || 'waiting_to_start'} onChange={e => handleUpdate({ status: e.target.value })}
+                      className="ui-input rb-task-status-input">
+                      {TASK_STATUSES.map(s => <option key={s} value={s}>{statusMeta(s).label}</option>)}
+                    </select>
+                  </span>
+                </GatedAction>
               </Field>
               <Field label="Priority">
-                <select value={task.priority || 'medium'} onChange={e => handleUpdate({ priority: e.target.value })}
-                  className="ui-input rb-task-prop"
-                  data-tone={priorityTone(task.priority || 'medium')}>
-                  {PRIORITIES.map(p => <option key={p} value={p}>{PRIORITY_LABELS[p]}</option>)}
-                </select>
+                <GatedAction allowed={canEditTask} reason={editReason} display="block">
+                  <select value={task.priority || 'medium'} onChange={e => handleUpdate({ priority: e.target.value })}
+                    className="ui-input rb-task-prop"
+                    data-tone={priorityTone(task.priority || 'medium')}>
+                    {PRIORITIES.map(p => <option key={p} value={p}>{PRIORITY_LABELS[p]}</option>)}
+                  </select>
+                </GatedAction>
               </Field>
             </PropertyGroup>
 
@@ -466,22 +516,26 @@ export default function TaskDetailPopup({ taskId, ctx, onClose }) {
                     {assetReadout}
                   </div>
                 ) : (
-                  <select value={task.asset_id || ''} onChange={e => handleUpdate({ asset_id: e.target.value || null })}
-                    className="ui-input rb-task-prop"
-                    data-empty={task.asset_id ? 'false' : 'true'}>
-                    <option value="">—</option>
-                    {assets.map(a => <option key={a.id} value={a.id}>{a.name || 'Untitled'}</option>)}
-                  </select>
+                  <GatedAction allowed={canWrite} reason={entityReason} display="block">
+                    <select value={task.asset_id || ''} onChange={e => handleUpdate({ asset_id: e.target.value || null })}
+                      className="ui-input rb-task-prop"
+                      data-empty={task.asset_id ? 'false' : 'true'}>
+                      <option value="">—</option>
+                      {assets.map(a => <option key={a.id} value={a.id}>{a.name || 'Untitled'}</option>)}
+                    </select>
+                  </GatedAction>
                 )}
               </Field>
               </>)}
               <Field label="Phase">
-                <select value={task.phase_id || ''} onChange={e => handleUpdate({ phase_id: e.target.value || null })}
-                  className="ui-input rb-task-prop"
-                  data-empty={task.phase_id ? 'false' : 'true'}>
-                  <option value="">—</option>
-                  {phases.map(p => <option key={p.id} value={p.id}>{p.name || 'Untitled'}</option>)}
-                </select>
+                <GatedAction allowed={canEditTask} reason={editReason} display="block">
+                  <select value={task.phase_id || ''} onChange={e => handleUpdate({ phase_id: e.target.value || null })}
+                    className="ui-input rb-task-prop"
+                    data-empty={task.phase_id ? 'false' : 'true'}>
+                    <option value="">—</option>
+                    {phases.map(p => <option key={p.id} value={p.id}>{p.name || 'Untitled'}</option>)}
+                  </select>
+                </GatedAction>
               </Field>
               {/* VW1m (2026-10-16): the Dashboard's window reads out the
                   task's other items by kind (her Q-N6, interim), where a
@@ -498,26 +552,30 @@ export default function TaskDetailPopup({ taskId, ctx, onClose }) {
               {/* ── Conditional relation fields ── */}
               {scenesOn && (
                 <Field label="Scene">
-                  <select value={task.scene_id || ''} onChange={e => {
-                    const v = e.target.value || null
-                    // Clear shot if scene changed
-                    handleUpdate({ scene_id: v, shot_id: null })
-                  }}
-                    className="ui-input rb-task-prop"
-                    data-empty={task.scene_id ? 'false' : 'true'}>
-                    <option value="">—</option>
-                    {sceneOptions.map(s => <option key={s.id} value={s.id}>{s.name || 'Untitled'}</option>)}
-                  </select>
+                  <GatedAction allowed={canWrite} reason={entityReason} display="block">
+                    <select value={task.scene_id || ''} onChange={e => {
+                      const v = e.target.value || null
+                      // Clear shot if scene changed
+                      handleUpdate({ scene_id: v, shot_id: null })
+                    }}
+                      className="ui-input rb-task-prop"
+                      data-empty={task.scene_id ? 'false' : 'true'}>
+                      <option value="">—</option>
+                      {sceneOptions.map(s => <option key={s.id} value={s.id}>{s.name || 'Untitled'}</option>)}
+                    </select>
+                  </GatedAction>
                 </Field>
               )}
               {scenesOn && (
                 <Field label="Shot">
-                  <select value={task.shot_id || ''} onChange={e => handleUpdate({ shot_id: e.target.value || null })}
-                    className="ui-input rb-task-prop"
-                    data-empty={task.shot_id ? 'false' : 'true'}>
-                    <option value="">—</option>
-                    {shotsForScene.map(s => <option key={s.id} value={s.id}>{s.name || 'Untitled'}</option>)}
-                  </select>
+                  <GatedAction allowed={canWrite} reason={entityReason} display="block">
+                    <select value={task.shot_id || ''} onChange={e => handleUpdate({ shot_id: e.target.value || null })}
+                      className="ui-input rb-task-prop"
+                      data-empty={task.shot_id ? 'false' : 'true'}>
+                      <option value="">—</option>
+                      {shotsForScene.map(s => <option key={s.id} value={s.id}>{s.name || 'Untitled'}</option>)}
+                    </select>
+                  </GatedAction>
                 </Field>
               )}
               {/* Post-overhaul S3c, step 1: which shot list holds the link
@@ -533,43 +591,53 @@ export default function TaskDetailPopup({ taskId, ctx, onClose }) {
               )}
               {levelsOn && (
                 <Field label="Level">
-                  <select value={task.level_id || ''} onChange={e => handleUpdate({ level_id: e.target.value || null })}
-                    className="ui-input rb-task-prop"
-                    data-empty={task.level_id ? 'false' : 'true'}>
-                    <option value="">—</option>
-                    {levels.map(l => <option key={l.id} value={l.id}>{l.name || 'Untitled'}</option>)}
-                  </select>
+                  <GatedAction allowed={canWrite} reason={entityReason} display="block">
+                    <select value={task.level_id || ''} onChange={e => handleUpdate({ level_id: e.target.value || null })}
+                      className="ui-input rb-task-prop"
+                      data-empty={task.level_id ? 'false' : 'true'}>
+                      <option value="">—</option>
+                      {levels.map(l => <option key={l.id} value={l.id}>{l.name || 'Untitled'}</option>)}
+                    </select>
+                  </GatedAction>
                 </Field>
               )}
               {experiencesOn && (
                 <Field label="Experience">
-                  <select value={task.experience_id || ''} onChange={e => handleUpdate({ experience_id: e.target.value || null })}
-                    className="ui-input rb-task-prop"
-                    data-empty={task.experience_id ? 'false' : 'true'}>
-                    <option value="">—</option>
-                    {experiences.map(ex => <option key={ex.id} value={ex.id}>{ex.name || 'Untitled'}</option>)}
-                  </select>
+                  <GatedAction allowed={canWrite} reason={entityReason} display="block">
+                    <select value={task.experience_id || ''} onChange={e => handleUpdate({ experience_id: e.target.value || null })}
+                      className="ui-input rb-task-prop"
+                      data-empty={task.experience_id ? 'false' : 'true'}>
+                      <option value="">—</option>
+                      {experiences.map(ex => <option key={ex.id} value={ex.id}>{ex.name || 'Untitled'}</option>)}
+                    </select>
+                  </GatedAction>
                 </Field>
               )}
               </>)}
             </PropertyGroup>
 
             <PropertyGroup title="People">
+              {/* Build 6: handing the task to someone else is the entity
+                  gate's — greyed for a reviewer even on their own task. */}
               <Field label="Assignee">
-                <select value={task.assignee_id || ''} onChange={e => handleUpdate({ assignee_id: e.target.value || null })}
-                  className="ui-input rb-task-prop"
-                  data-empty={task.assignee_id ? 'false' : 'true'}>
-                  <option value="">—</option>
-                  {assignableMembers.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
-                </select>
+                <GatedAction allowed={canWrite} reason={entityReason} display="block">
+                  <select value={task.assignee_id || ''} onChange={e => handleUpdate({ assignee_id: e.target.value || null })}
+                    className="ui-input rb-task-prop"
+                    data-empty={task.assignee_id ? 'false' : 'true'}>
+                    <option value="">—</option>
+                    {assignableMembers.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+                  </select>
+                </GatedAction>
               </Field>
               <Field label="Reviewer">
-                <select value={task.reviewer_id || ''} onChange={e => handleUpdate({ reviewer_id: e.target.value || null })}
-                  className="ui-input rb-task-prop"
-                  data-empty={task.reviewer_id ? 'false' : 'true'}>
-                  <option value="">—</option>
-                  {assignableMembers.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
-                </select>
+                <GatedAction allowed={canEditTask} reason={editReason} display="block">
+                  <select value={task.reviewer_id || ''} onChange={e => handleUpdate({ reviewer_id: e.target.value || null })}
+                    className="ui-input rb-task-prop"
+                    data-empty={task.reviewer_id ? 'false' : 'true'}>
+                    <option value="">—</option>
+                    {assignableMembers.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+                  </select>
+                </GatedAction>
               </Field>
               <Field
                 label="Role"
@@ -577,35 +645,39 @@ export default function TaskDetailPopup({ taskId, ctx, onClose }) {
                   ? <span className="rb-task-hint-danger">Role "{fmt(task.assigned_role_slug)}" not found in rate card</span>
                   : null}
               >
-                <select
-                  value={task.assigned_role_slug || ''}
-                  onChange={e => {
-                    const slug = e.target.value || null
-                    const entry = roleEntries.find(r => r.role_slug === slug)
-                    handleUpdate({
-                      assigned_role_slug: slug,
-                      assigned_position: entry ? entry.role_label : null,
-                    })
-                  }}
-                  className="ui-input rb-task-prop"
-                  data-empty={task.assigned_role_slug ? 'false' : 'true'}>
-                  <option value="">—</option>
-                  {roleEntries.map(r => (
-                    <option key={r.role_slug} value={r.role_slug}>
-                      {r.role_label}{r.day_rate != null ? ` ($${Number(r.day_rate).toLocaleString()}/day)` : ''}
-                    </option>
-                  ))}
-                </select>
+                <GatedAction allowed={canEditTask} reason={editReason} display="block">
+                  <select
+                    value={task.assigned_role_slug || ''}
+                    onChange={e => {
+                      const slug = e.target.value || null
+                      const entry = roleEntries.find(r => r.role_slug === slug)
+                      handleUpdate({
+                        assigned_role_slug: slug,
+                        assigned_position: entry ? entry.role_label : null,
+                      })
+                    }}
+                    className="ui-input rb-task-prop"
+                    data-empty={task.assigned_role_slug ? 'false' : 'true'}>
+                    <option value="">—</option>
+                    {roleEntries.map(r => (
+                      <option key={r.role_slug} value={r.role_slug}>
+                        {r.role_label}{r.day_rate != null ? ` ($${Number(r.day_rate).toLocaleString()}/day)` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </GatedAction>
               </Field>
             </PropertyGroup>
 
             <PropertyGroup title="Schedule and cost">
               <Field label="Bid days">
-                <input type="number" value={task.bid_days ?? ''} min={0} step={0.5}
-                  onChange={e => { const n = parseFloat(e.target.value); handleUpdate({ bid_days: isNaN(n) ? null : n }) }}
-                  className="ui-input rb-task-prop rb-task-prop-number"
-                  data-empty={task.bid_days != null ? 'false' : 'true'}
-                  placeholder="—" />
+                <GatedAction allowed={canEditTask} reason={editReason} display="block">
+                  <input type="number" value={task.bid_days ?? ''} min={0} step={0.5}
+                    onChange={e => { const n = parseFloat(e.target.value); handleUpdate({ bid_days: isNaN(n) ? null : n }) }}
+                    className="ui-input rb-task-prop rb-task-prop-number"
+                    data-empty={task.bid_days != null ? 'false' : 'true'}
+                    placeholder="—" />
+                </GatedAction>
               </Field>
               <Field
                 label="Bid total"
@@ -622,21 +694,33 @@ export default function TaskDetailPopup({ taskId, ctx, onClose }) {
                 </div>
               </Field>
               <Field label="Start date">
-                <input type="date" value={task.start_date || ''} onChange={e => handleUpdate({ start_date: e.target.value || null })}
-                  className="ui-input rb-task-prop rb-task-prop-date"
-                  data-empty={task.start_date ? 'false' : 'true'} />
+                <GatedAction allowed={canEditTask} reason={editReason} display="block">
+                  <input type="date" value={task.start_date || ''} onChange={e => handleUpdate({ start_date: e.target.value || null })}
+                    className="ui-input rb-task-prop rb-task-prop-date"
+                    data-empty={task.start_date ? 'false' : 'true'} />
+                </GatedAction>
               </Field>
               <Field label="End date">
-                <input type="date" value={task.end_date || ''} onChange={e => handleUpdate({ end_date: e.target.value || null })}
-                  className="ui-input rb-task-prop rb-task-prop-date"
-                  data-empty={task.end_date ? 'false' : 'true'} />
+                <GatedAction allowed={canEditTask} reason={editReason} display="block">
+                  <input type="date" value={task.end_date || ''} onChange={e => handleUpdate({ end_date: e.target.value || null })}
+                    className="ui-input rb-task-prop rb-task-prop-date"
+                    data-empty={task.end_date ? 'false' : 'true'} />
+                </GatedAction>
               </Field>
             </PropertyGroup>
 
             {/* Description */}
             <ItemTags ref={tagsRef} getAdapter={getAdapter} kind="task" id={task.id} canChange={canWrite} />
+            {/* Build 6: where canWorkOnTask refuses, the words alone (no
+                editor to open), the reason as their title. */}
             <TextField label="Description">
-              {editingDesc ? (
+              {!canEditTask ? (
+                <div className="rb-task-textblock" data-size="lg" data-empty={task.description ? 'false' : 'true'} title={fieldTitle}>
+                  {task.description
+                    ? <MentionText text={task.description} links={linkKeys} interactive={false} />
+                    : 'No description'}
+                </div>
+              ) : editingDesc ? (
                 <MentionTextArea
                   autoFocus
                   value={descDraft}
@@ -669,7 +753,13 @@ export default function TaskDetailPopup({ taskId, ctx, onClose }) {
 
             {/* Notes */}
             <TextField label="Notes">
-              {editingNotes ? (
+              {!canEditTask ? (
+                <div className="rb-task-textblock" data-size="md" data-empty={task.notes ? 'false' : 'true'} title={fieldTitle}>
+                  {task.notes
+                    ? <MentionText text={task.notes} links={linkKeys} interactive={false} />
+                    : 'No notes'}
+                </div>
+              ) : editingNotes ? (
                 <MentionTextArea
                   autoFocus
                   value={notesDraft}
@@ -697,6 +787,22 @@ export default function TaskDetailPopup({ taskId, ctx, onClose }) {
                 </button>
               )}
             </TextField>
+            {/* Build 6: the task's web links (task_links: a label and an
+                address each), which nothing showed. Named so they are not
+                taken for the "Links" under them, M.O.T.H.'s links between
+                things. Adding and removing one is working on the task:
+                canWorkOnTask, so a reviewer's own task takes them too. */}
+            {linksHere && (
+              <PropertyGroup title="Web links" grid={false}>
+                <TaskLinksList
+                  links={webLinks}
+                  canChange={canEditTask}
+                  reason={editReason}
+                  onAdd={(link) => ctx.addTaskLink({ task_id: task.id, ...link })}
+                  onRemove={(id) => ctx.removeTaskLink(id)}
+                />
+              </PropertyGroup>
+            )}
             <MentionedIn links={itemLinks.out} title="Links" />
             <MentionedIn links={itemLinks.in} />
           </div>
@@ -708,11 +814,13 @@ export default function TaskDetailPopup({ taskId, ctx, onClose }) {
 
 
 // ─── A group of properties: a hairline, a Label-step heading, a grid ───
-function PropertyGroup({ title, children }) {
+// `grid` false: the group's parts stacked at full width (the web links'
+// list and form), not in the two-column grid of fields.
+function PropertyGroup({ title, grid = true, children }) {
   return (
     <section className="rb-task-prop-group" aria-label={title}>
       <h3 className="rb-task-prop-group-title">{title}</h3>
-      <div className="rb-task-prop-grid">{children}</div>
+      {grid ? <div className="rb-task-prop-grid">{children}</div> : children}
     </section>
   )
 }
@@ -793,11 +901,14 @@ function FileNameEditor({ fileNameOverride, editingFileName, fileNameDraft, setE
 
 // ── Inline text editor: the title, the kit's useInlineText (F10: the trimmed
 // draft on Enter and blur, Escape reverts and stays inside the popup, focus
-// back to the words, P1-06) on this lane's elements. ──
-function PopupInlineText({ value, placeholder, onCommit }) {
+// back to the words, P1-06) on this lane's elements. Build 6: `readOnly` (the
+// task is not the reader's to change) draws the words as a read-only value,
+// the reason as its title. ──
+function PopupInlineText({ value, placeholder, onCommit, readOnly = false, reason }) {
   return useInlineText({
-    value, placeholder, label: 'Title', onCommit,
+    value, placeholder, label: 'Title', onCommit, readOnly,
     words: <button type="button" className="rb-task-textblock" data-size="line" data-empty={value ? 'false' : 'true'} />,
+    still: <span className="rb-task-readout" title={reason} />,
     field: <input className="ui-input rb-task-title-input" />,
   })
 }

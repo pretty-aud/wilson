@@ -32,7 +32,7 @@
 
 BEGIN;
 
-SELECT plan(24);
+SELECT plan(25);
 
 SELECT * FROM tests.rls_setup();
 
@@ -161,9 +161,9 @@ SELECT is(
   public.can_presign_project_write('99999999-9999-9999-9999-999999999999'),
   false, 'refused for a project that does not exist — false, never NULL');
 
--- A plain member of workspace A, against an UNSTAFFED project: writable —
--- the unstaffed arm is can_write_project's own rule (0013), evaluated here
--- rather than re-implemented.
+-- A plain member of workspace A, against an UNSTAFFED project: since 0151 not
+-- writable (a project with no team is the admins' and company managers'),
+-- can_write_project's own rule, evaluated here rather than re-implemented.
 SELECT set_config('request.jwt.claims', jsonb_build_object(
   'sub','bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','role','authenticated',
   'app_metadata', jsonb_build_object(
@@ -171,8 +171,8 @@ SELECT set_config('request.jwt.claims', jsonb_build_object(
 )::text, true);
 
 SELECT is(
-  public.can_presign_project_write('aaaa1111-0000-0000-0000-000000000001'),
-  true, 'a member may presign writes for an UNSTAFFED project (0013''s arm, evaluated)');
+  COALESCE(public.can_presign_project_write('aaaa1111-0000-0000-0000-000000000001'), false),
+  false, '0151: a company user may NOT presign writes for an UNSTAFFED project (the no-team rule)');
 
 -- Staff the project with someone else, and the same member is refused: the
 -- brief's "refused for a project the caller cannot write". The staffing
@@ -188,6 +188,21 @@ SELECT set_config('role', 'authenticated', true);
 SELECT is(
   public.can_presign_project_write('aaaa1111-0000-0000-0000-000000000001'),
   false, 'once staffed, a non-roster member cannot presign writes');
+
+-- 0151 made both answers above false, so the contrast is a seat: the same
+-- person seated as a member may presign; the seat is then taken away again so
+-- nothing below sees it.
+SELECT set_config('role', 'postgres', true);
+INSERT INTO public.project_members (project_id, user_id, project_role)
+VALUES ('aaaa1111-0000-0000-0000-000000000001', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'member');
+SELECT set_config('role', 'authenticated', true);
+SELECT is(
+  public.can_presign_project_write('aaaa1111-0000-0000-0000-000000000001'),
+  true, 'CONTROL: the same person seated as a member may presign writes');
+SELECT set_config('role', 'postgres', true);
+DELETE FROM public.project_members
+ WHERE project_id = 'aaaa1111-0000-0000-0000-000000000001' AND user_id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+SELECT set_config('role', 'authenticated', true);
 
 SELECT is(
   public.can_presign_project_read('aaaa1111-0000-0000-0000-000000000001'),

@@ -480,7 +480,12 @@ describe('a data hook that loads again when the adapter comes back (useExpenses)
 describe('what remains: a write to the open project is a new value for every reader', () => {
   // Measured 2026-11-13 with the eight out of the value: one commit, all seven
   // readers, 574 component renders (the number a heartbeat was before F4).
-  const REMAINS = { commits: 1, readerRenders: 7, total: 574 }
+  // Build 6 (2026-12-09): 635, the same commit and the same seven readers.
+  // The 61 more are what the Assets table now draws, not a new reader: per
+  // row (15) the Assigned to cell and its picker (0150) and the two gated
+  // controls (0151: Delete and the picture, each in GatedAction), and the
+  // column's header cell.
+  const REMAINS = { commits: 1, readerRenders: 7, total: 635 }
   it('one task renamed on the Assets tab', async () => {
     await mount()
     const mark = renderSpy.mark()

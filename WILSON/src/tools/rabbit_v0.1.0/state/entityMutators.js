@@ -129,6 +129,17 @@ export function makeEntityMutators(spec, env) {
     return finalRow
   }
 
+  // Build 6 (0150): the update re-sends the whole stored row, and these kinds
+  // have no live merge, so this copy may be stale. "Assigned to" rides only
+  // when this patch sets it: a stale copy then neither clears someone else's
+  // assignment nor names a person who has since left (which the database
+  // refuses). Every other field is sent as before.
+  function resendRow(row, patch, id) {
+    const out = { ...row, ...patch, id }
+    if (!Object.prototype.hasOwnProperty.call(patch || {}, 'assignee_id')) delete out.assignee_id
+    return out
+  }
+
   async function update(id, patch) {
     const { adapterRef, bundleRef } = env
     const old = bundleRef.current[col].find(s => s.id === id)
@@ -138,7 +149,7 @@ export function makeEntityMutators(spec, env) {
     }
     const result = await env.optimistic(
       prev => ({ ...prev, [col]: prev[col].map(s => (s.id === id ? { ...s, ...patch } : s)) }),
-      () => adapterRef.current[spec.upsert]({ ...bundleRef.current[col].find(s => s.id === id), ...patch, id }),
+      () => adapterRef.current[spec.upsert](resendRow(bundleRef.current[col].find(s => s.id === id), patch, id)),
     )
     // Session 26: a rename MOVES the folder (folderPaths.js records why).
     // Only when the name rides in the patch; every other edit leaves the tree.

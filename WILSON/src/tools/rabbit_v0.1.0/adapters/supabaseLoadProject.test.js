@@ -184,9 +184,10 @@ describe('R2-4: assets and tasks are read page by page', () => {
     expect(bundle.tasks).toHaveLength(1001)
     expect(bundle.tasks.map(t => t.id)).toContain('t1000')
     // Two pages each: the second short, which ends the read. VW1e (0099):
-    // assets also answer the load's one-row probe of the level links.
+    // assets also answer the load's one-row probe of the level links, and
+    // (0150, build 6) its one-row probe of "assigned to".
     expect(calls.assets.filter(([f, t]) => !(f === 0 && t === 0))).toEqual([[0, 999], [1000, 1999]])
-    expect(calls.assets.filter(([f, t]) => f === 0 && t === 0)).toHaveLength(1)
+    expect(calls.assets.filter(([f, t]) => f === 0 && t === 0)).toHaveLength(2)
     expect(calls.tasks).toEqual([[0, 999], [1000, 1999]])
   })
 
@@ -1041,6 +1042,88 @@ describe('a database WITHOUT 0099 — the load\'s probe of the asset level links
     const said = warn.mock.calls.map(c => String(c[0]))
     expect(said.some(s => s.includes('migration 0084') && s.includes('scene_ids'))).toBe(true)
     expect(said.some(s => s.includes('migration 0099') && s.includes('level_ids'))).toBe(true)
+  })
+})
+
+// 0150 (build 6): "assigned to" joins the five allowlists, and a client ahead
+// of a database without 0150 must not have every write of the five kinds
+// refused (PGRST204): the entity mutators re-send whole rows. The load's own
+// one-row read of assets.assignee_id is the probe; 0150 adds the column to
+// all five tables at once.
+describe('a database WITHOUT 0150: the probe of assigned-to in the load', () => {
+  let warn
+  beforeEach(() => { warn = vi.spyOn(console, 'warn').mockImplementation(() => {}) })
+
+  const PROBE = 'assignee_id'
+  const assetsAnswering = (probe) => (q) => (q.select === PROBE ? probe : { data: [], error: null })
+  const MISSING_COLUMN = { data: null, error: { code: '42703', message: 'column assets.assignee_id does not exist' } }
+  async function writeFive(adapter) {
+    await adapter.upsertAsset({ id: 'a1', project_id: 'p1', name: 'Hero', assignee_id: 'u1' })
+    await adapter.upsertScene({ id: 's1', project_id: 'p1', name: 'Open', assignee_id: 'u1' })
+    await adapter.upsertShot({ id: 'h1', project_id: 'p1', name: 'Wide', assignee_id: 'u1' })
+    await adapter.upsertLevel({ id: 'l1', project_id: 'p1', name: 'Dock', assignee_id: 'u1' })
+    await adapter.upsertExperience({ id: 'x1', project_id: 'p1', name: 'Lobby', assignee_id: 'u1' })
+  }
+  const FIVE = ['assets', 'scenes', 'shots', 'levels', 'experiences']
+  const assigneeKeys = (writes) => writes.filter(w => FIVE.includes(w.table)).map(w => 'assignee_id' in w.row)
+
+  it('the probe reads exactly the one column, of this project, one row', async () => {
+    const rec = recordingClient({ projects: PROJECT_ROW, shot_lists: { data: [], error: null } })
+    const adapter = install(rec)
+    await adapter.loadProject('p1')
+    const probes = rec.readQueries.filter(q => q.table === 'assets' && q.select === PROBE)
+    expect(probes).toHaveLength(1)
+    expect(probes[0].filters).toEqual([['eq', 'project_id', 'p1']])
+  })
+
+  it('after a load whose probe finds the column MISSING (42703), no write of the five sends it, said once per write', async () => {
+    const rec = recordingClient({ projects: PROJECT_ROW, shot_lists: { data: [], error: null }, assets: assetsAnswering(MISSING_COLUMN) })
+    const adapter = install(rec)
+    await adapter.loadProject('p1')
+    await writeFive(adapter)
+    expect(assigneeKeys(rec.writes)).toEqual([false, false, false, false, false])
+    expect(warn.mock.calls.filter(c => String(c[0]).includes('migration 0150'))).toHaveLength(5)
+    expect(adapter.assigneesAvailable()).toBe(false)
+  })
+
+  it('CONTROL: after a load whose probe answers, every write of the five carries it and nothing is said', async () => {
+    const rec = recordingClient({ projects: PROJECT_ROW, shot_lists: { data: [], error: null }, assets: assetsAnswering({ data: [], error: null }) })
+    const adapter = install(rec)
+    await adapter.loadProject('p1')
+    await writeFive(adapter)
+    expect(assigneeKeys(rec.writes)).toEqual([true, true, true, true, true])
+    expect(warn).not.toHaveBeenCalled()
+    expect(adapter.assigneesAvailable()).toBe(true)
+  })
+
+  it('CONTROL: a probe REFUSED another way (42501) marks nothing absent', async () => {
+    const rec = recordingClient({ projects: PROJECT_ROW, shot_lists: { data: [], error: null }, assets: assetsAnswering({ data: null, error: { code: '42501', message: 'permission denied' } }) })
+    const adapter = install(rec)
+    await adapter.loadProject('p1')
+    await writeFive(adapter)
+    expect(assigneeKeys(rec.writes)).toEqual([true, true, true, true, true])
+    expect(adapter.assigneesAvailable()).toBe(true)
+  })
+})
+
+// 0150 (build 6): the admins' list of projects with no team.
+describe('projects_without_team (0150): the admins list', () => {
+  it('calls the function by its exact name, with no parameters, and answers its rows', async () => {
+    const rows = [{ id: 'p9', title: 'Acme launch', status: 'active', is_private: false }]
+    const rec = recordingClient({ projects: PROJECT_ROW }, { rpc: () => ({ data: rows, error: null }) })
+    const adapter = install(rec)
+    expect(await adapter.listProjectsWithoutTeam()).toEqual(rows)
+    expect(rec.rpcs).toHaveLength(1)
+    expect(rec.rpcs[0].name).toBe('projects_without_team')
+    expect(rec.rpcs[0].args).toBeUndefined()
+  })
+
+  it('a refusal (42501, not an admin) is thrown, never answered as an empty list', async () => {
+    const rec = recordingClient({ projects: PROJECT_ROW }, { rpc: () => ({ data: null, error: { code: '42501', message: 'Only an admin of this company can list its projects with no team.' } }) })
+    const adapter = install(rec)
+    const err = await adapter.listProjectsWithoutTeam().then(() => null, e => e)
+    expect(err).toBeInstanceOf(Error)
+    expect(err.message).toMatch(/Only an admin/)
   })
 })
 

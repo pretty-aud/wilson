@@ -169,17 +169,16 @@ SELECT is(
     WHERE project_id = 'aaaa1111-0000-0000-0000-000000000001'),
   2, 'a project reviewer can READ scenes');
 
-SELECT throws_ok(
+SELECT lives_ok(
   $$INSERT INTO public.scenes (project_id, name, scene_number)
-    VALUES ('aaaa1111-0000-0000-0000-000000000001', 'sneaky', 99)$$,
-  'new row violates row-level security policy for table "scenes"',
-  'a project reviewer cannot create a scene');
+    VALUES ('aaaa1111-0000-0000-0000-000000000001', 'reviewer scene', 99)$$,
+  'since 0151 a project reviewer creates a scene (can_write_production_items)');
 
--- The silent-zero-rows hazard: an RLS-refused UPDATE raises nothing and
+-- The silent-zero-rows hazard: an RLS-refused DELETE raises nothing and
 -- affects no rows, so a client checking only for an error concludes the write
--- landed. Prove the row is untouched rather than trusting the missing error.
-UPDATE public.scenes SET name = 'hijacked'
- WHERE id = '55550000-0000-0000-0000-0000000000c1';
+-- landed. Prove the row is still there rather than trusting the missing error.
+-- (Since 0151 a reviewer changes scenes but never deletes them.)
+DELETE FROM public.scenes WHERE id = '55550000-0000-0000-0000-0000000000c1';
 
 SELECT set_config('request.jwt.claims', '{}', true);
 RESET ROLE;
@@ -188,7 +187,7 @@ SELECT is(
   (SELECT name FROM public.scenes
     WHERE id = '55550000-0000-0000-0000-0000000000c1'),
   'WLSN_SC001',
-  'a reviewer''s UPDATE raises no error and changes nothing (the silent-zero-rows hazard)');
+  'a reviewer''s DELETE raises no error and removes nothing (the silent-zero-rows hazard)');
 
 
 -- ── 12-13: an admin of ANOTHER workspace is denied, read and write ───────

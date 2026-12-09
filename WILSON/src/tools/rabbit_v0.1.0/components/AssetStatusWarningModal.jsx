@@ -39,8 +39,14 @@ import { useRabbit } from '../state/RabbitProvider'
 // used to sit at the bottom of this file is gone on purpose.
 import { isDone } from '../state/dependencyStatus'
 import { tasksAbout } from '../state/taskItemsModel'
+import GatedAction from '../../../permissions/GatedAction'
 
-export default function AssetStatusWarningModal({ asset, onClose }) {
+// Build 6 (0151): "Bump to in-progress" changes the asset, so it is the items
+// gate's (project.items.write: a reviewer has it, a person with no seat does
+// not). The Assets tab hands its gate and sentence; a press the gate refuses
+// is greyed with the sentence and writes nothing. Defaults closed, as the
+// tab's own parts do.
+export default function AssetStatusWarningModal({ asset, onClose, canItems = false, itemsReason = null }) {
   const ctx = useRabbit()
   const tasks = ctx?.tasks || []
   if (!asset) return null
@@ -51,6 +57,7 @@ export default function AssetStatusWarningModal({ asset, onClose }) {
   const pending = childTasks.filter(t => !isDone(t))
 
   async function handleBumpBack() {
+    if (!canItems) return
     try {
       await ctx.updateAsset(asset.id, { status: 'in_progress' })
     } catch (err) {
@@ -82,9 +89,11 @@ export default function AssetStatusWarningModal({ asset, onClose }) {
           <Button Icon={Check} onClick={onClose}>
             Keep as-is
           </Button>
-          <Button variant="primary" Icon={ArrowDownCircle} onClick={handleBumpBack}>
-            Bump to in-progress
-          </Button>
+          <GatedAction allowed={canItems} reason={itemsReason}>
+            <Button variant="primary" Icon={ArrowDownCircle} onClick={handleBumpBack}>
+              Bump to in-progress
+            </Button>
+          </GatedAction>
         </>
       )}
     >
