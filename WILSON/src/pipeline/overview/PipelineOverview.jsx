@@ -282,7 +282,7 @@ function BidPipeline({ overview, open }) {
       {!overview ? <Loading rows={3} columns={3} label="Loading the open bids" /> : overview.bids.length === 0 ? (
         <EmptyState compact title="No open bids" body="Projects in Discovery or Bidding show here with their award chance." />
       ) : (
-        <ul className="plo-list" aria-label="Open bids: project, bid budget, award chance">
+        <ul className="plo-list plo-bids" aria-label="Open bids: project, bid budget, award chance">
           <li className="plo-row plo-head" aria-hidden="true"><span>Project</span><span>Bid budget</span><span>Chance</span></li>
           {overview.bids.map((r) => (
             <li key={r.project_id} className="plo-row">
@@ -363,7 +363,7 @@ function NeedsAttention({ overview, nextSteps, lastChangesKnown, lastChangesFail
             {!lastChangesKnown ? (
               <EmptyState compact title={lastChangesFailed ? 'Could not tell which projects went quiet.' : 'Quiet projects are not on this server yet.'} />
             ) : quiet.length === 0 ? <EmptyState compact title="Nothing has gone quiet." /> : (
-              <ul className="plo-list plo-list-fill">
+              <ul className="plo-list plo-list-fill plo-quiet">
                 {quiet.map((q) => (
                   <li key={q.project_id} className="plo-row">
                     <span className="plo-row-main">
