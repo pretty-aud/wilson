@@ -19,7 +19,7 @@
 // Pure: no imports but pipelineCompute, no clock (the caller passes `now`).
 // =============================================================================
 
-import { pipelineOverview, STAGE_LABELS, type MoneyTotal, type PipelineOverview } from '../pipelineCompute.ts'
+import { pipelineOverview, STAGE_LABELS, type LastChangeRow, type MoneyTotal, type PaymentRow, type PipelineOverview } from '../pipelineCompute.ts'
 
 export type BriefSettings = {
   brief_daily?: boolean | null
@@ -132,7 +132,14 @@ export type Brief = { kind: BriefKind; day: string; text: string; figures: Pipel
  */
 export function buildBrief(data: BriefData, due: Extract<BriefDue, { due: true }>, now: Date, quietDays: unknown, money: boolean): Brief {
   const o = pipelineOverview(
-    { deals: data.deals, payments: data.payments, lastChanges: data.lastChanges, reminders: [], quietDays },
+    {
+      deals: data.deals,
+      // The rows come straight from the database's reads; the maths reads each field defensively.
+      payments: data.payments as PaymentRow[],
+      lastChanges: data.lastChanges as LastChangeRow[],
+      reminders: [],
+      quietDays,
+    },
     { now, timeZone: due.timeZone },
   )
   const h = o.headline

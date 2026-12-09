@@ -36,6 +36,16 @@ const ABSENT_CODES = new Set(['42P01', 'PGRST205', 'PGRST202', '42883', '42703',
 
 // project_last_activity takes at most 500 projects a call.
 export const LAST_ACTIVITY_BATCH = 500
+// A list of ids rides in the address of a read: 200 keep it well under what a gateway takes.
+export const IDS_PER_READ = 200
+
+/** The distinct ids, in batches of at most `size`. */
+function batchesOf(ids, size) {
+  const unique = [...new Set((ids || []).filter(Boolean))]
+  const out = []
+  for (let i = 0; i < unique.length; i += size) out.push(unique.slice(i, i + size))
+  return out
+}
 
 /** The methods that are asked only of a person in some project's money audience. */
 export const OVERVIEW_MONEY_READS = Object.freeze(['lastActivity', 'nextStepsFor', 'latestBrief'])
@@ -49,10 +59,11 @@ export class OverviewReadError extends Error {
   }
 }
 
+// The database's own message is not for people: the words name what failed.
 function readError(error, what, verb = 'read') {
   const code = error?.code ?? null
   if (ABSENT_CODES.has(code)) return new OverviewReadError(`${what} is not on this server yet.`, { absent: true, code })
-  return new OverviewReadError(`${what} could not be ${verb}: ${error?.message || 'no answer'}.`, { code })
+  return new OverviewReadError(`${what} could not be ${verb}.`, { code })
 }
 
 async function answer(query, what, verb = 'read') {
@@ -63,32 +74,29 @@ async function answer(query, what, verb = 'read') {
 
 export function createOverviewReads(getClient = () => supabase, settings = { loadAssistantSettings, saveAssistantSettings }) {
   return {
+    // A personal space is never a project of the Pipeline, though its owner
+    // holds its manager seat (can_open_pipeline leaves it out the same way).
     async managesAnyProject(userId) {
       if (!userId) return false
       const rows = await answer(
-        getClient().from('project_members').select('project_id').eq('user_id', userId).eq('project_role', 'manager').limit(1),
+        getClient().from('project_members').select('project_id, projects!inner(id)')
+          .eq('user_id', userId).eq('project_role', 'manager').is('projects.personal_owner_id', null).limit(1),
         'Your projects',
       )
       return Array.isArray(rows) && rows.length > 0
     },
 
     async lastActivity(projectIds) {
-      const ids = [...new Set((projectIds || []).filter(Boolean))]
-      const batches = []
-      for (let i = 0; i < ids.length; i += LAST_ACTIVITY_BATCH) batches.push(ids.slice(i, i + LAST_ACTIVITY_BATCH))
-      const answers = await Promise.all(batches.map((p_projects) =>
+      const answers = await Promise.all(batchesOf(projectIds, LAST_ACTIVITY_BATCH).map((p_projects) =>
         answer(getClient().rpc('project_last_activity', { p_projects }), 'When projects last changed')))
       return answers.flatMap((rows) => (Array.isArray(rows) ? rows : []))
     },
 
     async nextStepsFor(projectIds) {
-      const ids = [...new Set((projectIds || []).filter(Boolean))]
-      if (ids.length === 0) return []
-      const rows = await answer(
-        getClient().from('project_next_steps').select('project_id, items, written_at').in('project_id', ids),
-        "The assistant's next steps",
-      )
-      return Array.isArray(rows) ? rows : []
+      const batches = batchesOf(projectIds, IDS_PER_READ)
+      const answers = await Promise.all(batches.map((ids) =>
+        answer(getClient().from('project_next_steps').select('project_id, items, written_at').in('project_id', ids), "The assistant's next steps")))
+      return answers.flatMap((rows) => (Array.isArray(rows) ? rows : []))
     },
 
     async latestBrief(workspaceId) {

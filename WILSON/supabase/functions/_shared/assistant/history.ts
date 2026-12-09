@@ -13,12 +13,16 @@
 import { KINDS, type Kind, type KindName } from './fields.ts'
 import type { Row } from './door.ts'
 import { DbRefused } from './door.ts'
-import { hears, mayChange, mayRemove, maySet } from './rules.ts'
+import { hears, hearsProjectNotes, mayChange, mayRemove, maySet } from './rules.ts'
 import {
   inScope, kindByTable, marksArrive, noteRead, recordChange, refuse, refuseDb, rulesCtx, verdictFor,
   type ExecCtx, type ToolResult,
 } from './state.ts'
-import { isUuid } from './who.ts'
+import { isUuid, salesHidden } from './who.ts'
+import { available, labelOf, writeDeal } from './items.ts'
+
+/** Kinds that are all sales: nothing of them is shown in a leads channel that is not open. */
+const SALES_TABLES = new Set(['clients', 'client_links', 'project_payments', 'project_deals'])
 
 type HistoryRow = {
   id: number; entity_type: string; entity_id: string; action: string
@@ -34,9 +38,11 @@ async function visibleDiff(ctx: ExecCtx, kind: Kind, row: HistoryRow): Promise<R
   const rc = rulesCtx(ctx, verdict)
   const out: Record<string, unknown> = {}
   const d = row.diff ?? {}
+  if (SALES_TABLES.has(kind.table) && salesHidden(ctx.who.place)) return {}
   const pick = (col: string, value: unknown) => {
     const fd = Object.values(kind.fields).find((f) => f.column === col && !f.side)
     if (!fd || !hears(fd.class, rc, false)) return
+    if (fd.sales && salesHidden(ctx.who.place)) return
     out[col] = typeof value === 'string' && value.length > 300 ? `${value.slice(0, 300)} ...` : value
   }
   if (row.action === 'create' && d.new && typeof d.new === 'object') {
@@ -87,6 +93,8 @@ export async function history(ctx: ExecCtx, input: Record<string, unknown>): Pro
     kind = KINDS[input.kind as KindName] ?? null
     if (!kind || !kind.history) return refuse(ctx, 'bad_value', { detail: 'That kind keeps no history.' })
     if (!isUuid(input.id)) return refuse(ctx, 'not_found', { kind: kind.name })
+    if (SALES_TABLES.has(kind.table) && salesHidden(ctx.who.place)) return refuse(ctx, 'not_here', { kind: kind.name })
+    if (!(await reachable(ctx, kind, input.id))) return refuse(ctx, 'not_found', { kind: kind.name, id: input.id })
     where = [['entity_type', 'eq', kind.table], ['entity_id', 'eq', input.id]]
   } else {
     if (!isUuid(input.project)) return refuse(ctx, 'not_found', { kind: 'projects' })
@@ -113,10 +121,31 @@ export async function history(ctx: ExecCtx, input: Record<string, unknown>): Pro
     const k = kind ?? kindByTable(r.entity_type)
     if (!k) continue
     if (r.project_id && !(await inScope(ctx, r.project_id))) continue
+    if (r.project_id && !(await verdictFor(ctx, r.project_id))) continue
+    if (!r.project_id && ctx.who.place.kind !== 'app' && ctx.who.place.kind !== 'dm') {
+      // A change with no project (a client, its links): only inside a channel's own clients.
+      const clientId = k.name === 'clients' ? r.entity_id : null
+      if (!(ctx.who.place.kind === 'channel' && clientId && ctx.who.place.clients.includes(clientId))) continue
+    }
+    if (SALES_TABLES.has(k.table) && salesHidden(ctx.who.place)) continue
     out.push({ kind: k.name, id: r.entity_id, action: r.action, at: r.created_at, by: (r as Row).actor_label ?? null, changed: await visibleDiff(ctx, k, r) })
   }
   noteRead(ctx, ['facts'], out.map((o) => String(o.id)))
   return { changes: out }
+}
+
+/** May the person reach this thing in this place? (The project's verdict, privacy and the channel's scope.) */
+async function reachable(ctx: ExecCtx, kind: Kind, id: string): Promise<boolean> {
+  if (kind.projectColumn === null && !kind.parent) {
+    // A company-level thing: in a channel only the linked clients.
+    return ctx.who.place.kind !== 'channel' || ctx.who.place.clients.includes(id)
+  }
+  const col = kind.name === 'projects' ? 'id' : kind.projectColumn
+  if (!col) return true
+  const rows = await ctx.db.select(kind.table, { columns: ['id', ...(col === 'id' ? [] : [col])], where: [['id', 'eq', id]], limit: 1 })
+  const project = rows[0] ? String(col === 'id' ? rows[0].id : rows[0][col]) : null
+  if (!project) return false
+  return !!(await verdictFor(ctx, project)) && (await inScope(ctx, project))
 }
 
 // ── undo ───────────────────────────────────────────────────────────────────
@@ -150,69 +179,83 @@ export async function undoTurn(ctx: ExecCtx, turnId: string): Promise<UndoResult
   const kept: Row[] = []
   let alreadyCount = 0
   for (const r of [...rows].reverse()) {
-    const kind = kindByTable(r.entity_type)
-    if (r.entity_type === 'project_deals') { await undoDeal(ctx, r, undone, kept); continue }
-    if (NOTE_PAGES[r.entity_type]) {
-      const outcome = await undoNote(ctx, r)
-      if (outcome === 'done') undone.push({ kind: r.entity_type, id: r.entity_id, project: r.project_id, action: 'rewrote' })
-      else if (outcome === 'already') alreadyCount++
-      else kept.push({ kind: r.entity_type, id: r.entity_id, reason: outcome })
-      continue
+    try {
+      const kind = kindByTable(r.entity_type)
+      if (r.entity_type === 'project_deals') { if ((await undoDeal(ctx, r, undone, kept)) === 'already') alreadyCount++; continue }
+      if (NOTE_PAGES[r.entity_type]) {
+        const outcome = await undoNote(ctx, r)
+        if (outcome === 'done') undone.push({ kind: r.entity_type, id: r.entity_id, project: r.project_id, action: 'rewrote' })
+        else if (outcome === 'already') alreadyCount++
+        else kept.push({ kind: r.entity_type, id: r.entity_id, reason: outcome })
+        continue
+      }
+      if (!kind) { kept.push({ table: r.entity_type, id: r.entity_id, reason: 'not_supported' }); continue }
+      const verdict = r.project_id ? await verdictFor(ctx, r.project_id) : null
+      if (r.project_id && !verdict) { kept.push({ kind: kind.name, id: r.entity_id, reason: 'not_found' }); continue }
+      const rc = rulesCtx(ctx, verdict)
+      const base = { kind: kind.name, id: r.entity_id, project: r.project_id }
+      if (r.action === 'create') {
+        const outcome = await undoCreate(ctx, kind, r, rc)
+        if (outcome === 'done') undone.push({ ...base, action: kind.remove === 'delete' ? 'removed' : 'trashed', label: labelOf(kind, r.diff?.new as Row, ctx, verdict) })
+        else if (outcome === 'already') alreadyCount++
+        else kept.push({ ...base, reason: outcome })
+        continue
+      }
+      if (r.action === 'delete') {
+        const outcome = await undoRemoval(ctx, kind, r)
+        if (outcome === 'done') undone.push({ ...base, action: 'restored', label: labelOf(kind, r.diff?.old as Row, ctx, verdict) })
+        else if (outcome === 'already') alreadyCount++
+        else kept.push({ ...base, reason: outcome })
+        continue
+      }
+      // An update: each column goes back only while it still holds what the assistant wrote.
+      const diff = r.diff ?? {}
+      if (diff.deleted_at && typeof diff.deleted_at === 'object' && (diff.deleted_at as Row).new && !(diff.deleted_at as Row).old) {
+        const outcome = await restoreTrashed(ctx, kind, r.entity_id, r.project_id)
+        if (outcome === 'done') undone.push({ ...base, action: 'restored', label: kind.label })
+        else if (outcome === 'already') alreadyCount++
+        else kept.push({ ...base, reason: outcome })
+        continue
+      }
+      const cols = Object.keys(diff).filter((c) => !STAMP_COLUMNS.has(c) && Object.values(kind.fields).some((f) => f.column === c && !f.side))
+      if (!cols.length) continue
+      const ownCol = kind.ownColumn && (await available(ctx.db, kind.table, kind.ownColumn)) ? kind.ownColumn : null
+      const parentCol = kind.parent?.kind === 'tasks' ? kind.parent.column : null
+      const current = await ctx.db.select(kind.table, { columns: ['id', ...cols, ...(ownCol ? [ownCol] : []), ...(parentCol ? [parentCol] : [])], where: [['id', 'eq', r.entity_id]], limit: 1 })
+      if (!current[0]) { kept.push({ ...base, reason: 'not_found' }); continue }
+      const own = ownCol ? current[0][ownCol] === ctx.who.userId : parentCol ? await ownTask(ctx, current[0][parentCol]) : false
+      const may = mayChange(kind, rc, own)
+      if (!may.ok) { kept.push({ ...base, reason: may.code }); continue }
+      const patch: Row = {}
+      const back: string[] = []
+      let atOld = 0
+      for (const c of cols) {
+        const d = diff[c] as Row
+        const fd = Object.values(kind.fields).find((f) => f.column === c)!
+        if (same(current[0][c], d.old)) { atOld++; continue }
+        if (!same(current[0][c], d.new)) { kept.push({ ...base, field: c, reason: 'changed_since' }); continue }
+        if (!maySet(fd, kind, rc).ok) { kept.push({ ...base, field: c, reason: 'not_allowed' }); continue }
+        patch[c] = d.old
+        back.push(c)
+      }
+      if (atOld === cols.length) { alreadyCount++; continue }
+      if (!back.length) continue
+      const after = await ctx.db.update(kind.table, r.entity_id, patch, ['id', kind.nameColumn]).catch(() => null)
+      if (!after) { kept.push({ ...base, reason: 'db_refused' }); continue }
+      const label = labelOf(kind, after, ctx, verdict)
+      undone.push({ ...base, action: 'updated', fields: back, label })
+      recordChange(ctx, { kind: kind.name, id: r.entity_id, project: r.project_id, action: 'updated', fields: back, label, undoable: kind.history })
+    } catch (err) {
+      // One row that fails is kept and named; the rest of the turn is still taken back.
+      console.error('assistant undo: a change could not be taken back', { name: (err as Error)?.name })
+      kept.push({ table: r.entity_type, id: r.entity_id, reason: 'db_refused' })
     }
-    if (!kind) { kept.push({ table: r.entity_type, id: r.entity_id, reason: 'not_supported' }); continue }
-    const verdict = r.project_id ? await verdictFor(ctx, r.project_id) : null
-    if (r.project_id && !verdict) { kept.push({ kind: kind.name, id: r.entity_id, reason: 'not_found' }); continue }
-    const rc = rulesCtx(ctx, verdict)
-    const base = { kind: kind.name, id: r.entity_id, project: r.project_id }
-    if (r.action === 'create') {
-      const outcome = await undoCreate(ctx, kind, r, rc)
-      if (outcome === 'done') undone.push({ ...base, action: kind.remove === 'delete' ? 'removed' : 'trashed' })
-      else if (outcome === 'already') alreadyCount++
-      else kept.push({ ...base, reason: outcome })
-      continue
-    }
-    if (r.action === 'delete') {
-      const outcome = await undoRemoval(ctx, kind, r)
-      if (outcome === 'done') undone.push({ ...base, action: 'restored' })
-      else if (outcome === 'already') alreadyCount++
-      else kept.push({ ...base, reason: outcome })
-      continue
-    }
-    // An update: each column goes back only while it still holds what the assistant wrote.
-    const diff = r.diff ?? {}
-    if (diff.deleted_at && typeof diff.deleted_at === 'object' && (diff.deleted_at as Row).new && !(diff.deleted_at as Row).old) {
-      const outcome = await restoreTrashed(ctx, kind, r.entity_id)
-      if (outcome === 'done') undone.push({ ...base, action: 'restored' })
-      else if (outcome === 'already') alreadyCount++
-      else kept.push({ ...base, reason: outcome })
-      continue
-    }
-    const cols = Object.keys(diff).filter((c) => !STAMP_COLUMNS.has(c) && Object.values(kind.fields).some((f) => f.column === c && !f.side))
-    if (!cols.length) continue
-    const current = await ctx.db.select(kind.table, { columns: ['id', ...cols, ...(kind.ownColumn ? [kind.ownColumn] : [])], where: [['id', 'eq', r.entity_id]], limit: 1 })
-    if (!current[0]) { kept.push({ ...base, reason: 'not_found' }); continue }
-    const may = mayChange(kind, rc, kind.ownColumn ? current[0][kind.ownColumn] === ctx.who.userId : false)
-    if (!may.ok) { kept.push({ ...base, reason: may.code }); continue }
-    const patch: Row = {}
-    const back: string[] = []
-    let atOld = 0
-    for (const c of cols) {
-      const d = diff[c] as Row
-      const fd = Object.values(kind.fields).find((f) => f.column === c)!
-      if (same(current[0][c], d.old)) { atOld++; continue }
-      if (!same(current[0][c], d.new)) { kept.push({ ...base, field: c, reason: 'changed_since' }); continue }
-      if (!maySet(fd, kind, rc).ok) { kept.push({ ...base, field: c, reason: 'not_allowed' }); continue }
-      patch[c] = d.old
-      back.push(c)
-    }
-    if (atOld === cols.length) { alreadyCount++; continue }
-    if (!back.length) continue
-    const after = await ctx.db.update(kind.table, r.entity_id, patch, ['id', kind.nameColumn]).catch(() => null)
-    if (!after) { kept.push({ ...base, reason: 'db_refused' }); continue }
-    undone.push({ ...base, action: 'updated', fields: back })
-    recordChange(ctx, { kind: kind.name, id: r.entity_id, project: r.project_id, action: 'updated', fields: back, label: typeof after[kind.nameColumn] === 'string' ? String(after[kind.nameColumn]).slice(0, 80) : kind.label, undoable: kind.history })
   }
-  return { ok: true, undone, kept, already: undone.length === 0 && kept.length === 0 && alreadyCount > 0 }
+  // Nothing taken back now, something already back where it was, and the rest gone or changed
+  // since: that turn was already taken back (409), not a fresh partial Undo.
+  const onlyGone = kept.every((k) => k.reason === 'not_found' || k.reason === 'changed_since')
+  for (const k of kept) if (k.reason === 'ask_manager') k.sentence = "Ask the project's manager to remove it."
+  return { ok: true, undone, kept, already: undone.length === 0 && alreadyCount > 0 && onlyGone }
 }
 
 /** An undone create: the Trash, or a plain removal for payments and links; never for a reviewer or a basic user. */
@@ -221,8 +264,12 @@ async function undoCreate(ctx: ExecCtx, kind: Kind, r: HistoryRow, rc: ReturnTyp
   const own = kind.parent?.kind === 'tasks' ? await ownTaskLink(ctx, r) : false
   const may = mayRemove(kind, rc, own)
   if (!may.ok) return may.code === 'not_allowed' ? 'ask_manager' : may.code
-  const exists = await ctx.db.select(kind.table, { columns: ['id'], where: [['id', 'eq', r.entity_id]], limit: 1 })
+  const made = (r.diff?.new ?? {}) as Row
+  const cols = Object.values(kind.fields).filter((f) => !f.side && made[f.column] !== undefined).map((f) => f.column)
+  const exists = await ctx.db.select(kind.table, { columns: ['id', ...cols], where: [['id', 'eq', r.entity_id]], limit: 1 })
   if (!exists[0]) return 'already'
+  // Changed by anyone since it was made: kept, and named, never removed with their work in it.
+  if (cols.some((c) => !same(exists[0][c], made[c]))) return 'changed_since'
   try {
     if (kind.remove === 'trash') await ctx.db.rpc('soft_delete_row', { p_table: kind.table, p_id: r.entity_id })
     else if (kind.remove === 'client_trash') await ctx.db.rpc('client_trash', { p_client: r.entity_id })
@@ -235,7 +282,11 @@ async function undoCreate(ctx: ExecCtx, kind: Kind, r: HistoryRow, rc: ReturnTyp
 }
 
 async function ownTaskLink(ctx: ExecCtx, r: HistoryRow): Promise<boolean> {
-  const taskId = (r.diff?.new as Row | undefined)?.task_id ?? (r.diff?.old as Row | undefined)?.task_id
+  return ownTask(ctx, (r.diff?.new as Row | undefined)?.task_id ?? (r.diff?.old as Row | undefined)?.task_id)
+}
+
+/** Is this task the asker's own (assigned to them)? */
+async function ownTask(ctx: ExecCtx, taskId: unknown): Promise<boolean> {
   if (!isUuid(taskId)) return false
   try {
     return (await ctx.db.rpc('is_own_item', { p_kind: 'task', p_id: taskId })) === true
@@ -248,6 +299,12 @@ async function ownTaskLink(ctx: ExecCtx, r: HistoryRow): Promise<boolean> {
 /** An undone removal of a payment or a link: the row comes back under its old id. */
 async function undoRemoval(ctx: ExecCtx, kind: Kind, r: HistoryRow): Promise<'done' | 'already' | string> {
   if (kind.remove !== 'delete') return 'not_supported'
+  if (kind.name === 'payments' && !ctx.switches.allow_money) return 'switched_off'
+  const verdict = r.project_id ? await verdictFor(ctx, r.project_id) : null
+  if (r.project_id && !verdict) return 'not_found'
+  const own = kind.parent?.kind === 'tasks' ? await ownTaskLink(ctx, r) : false
+  const may = mayRemove(kind, rulesCtx(ctx, verdict), own)
+  if (!may.ok) return may.code === 'not_allowed' ? 'ask_manager' : may.code
   const old = (r.diff?.old ?? {}) as Row
   const exists = await ctx.db.select(kind.table, { columns: ['id'], where: [['id', 'eq', r.entity_id]], limit: 1 })
   if (exists[0]) return 'already'
@@ -264,7 +321,11 @@ async function undoRemoval(ctx: ExecCtx, kind: Kind, r: HistoryRow): Promise<'do
   return 'done'
 }
 
-async function restoreTrashed(ctx: ExecCtx, kind: Kind, id: string): Promise<'done' | 'already' | string> {
+async function restoreTrashed(ctx: ExecCtx, kind: Kind, id: string, project: string | null): Promise<'done' | 'already' | string> {
+  const verdict = project ? await verdictFor(ctx, project) : null
+  if (project && !verdict) return 'not_found'
+  const may = mayRemove(kind, rulesCtx(ctx, verdict), false)
+  if (!may.ok) return may.code === 'not_allowed' ? 'ask_manager' : may.code
   const visible = await ctx.db.select(kind.table, { columns: ['id'], where: [['id', 'eq', id]], limit: 1 })
   if (visible[0]) return 'already'
   try {
@@ -273,7 +334,7 @@ async function restoreTrashed(ctx: ExecCtx, kind: Kind, id: string): Promise<'do
   } catch {
     return 'db_refused'
   }
-  recordChange(ctx, { kind: kind.name, id, project: null, action: 'restored', undoable: kind.history })
+  recordChange(ctx, { kind: kind.name, id, project, action: 'restored', undoable: kind.history })
   return 'done'
 }
 
@@ -287,6 +348,11 @@ const NOTE_PAGES: Record<string, { page: 'project' | 'client' | 'company'; paren
 /** A notes page goes back through the same save-if-unchanged function, only while it still holds what the assistant wrote. */
 async function undoNote(ctx: ExecCtx, r: HistoryRow): Promise<'done' | 'already' | string> {
   const spec = NOTE_PAGES[r.entity_type]
+  if (!ctx.switches.allow_notes) return 'switched_off'
+  if (spec.page === 'project') {
+    const verdict = r.project_id ? await verdictFor(ctx, r.project_id) : null
+    if (!hearsProjectNotes(rulesCtx(ctx, verdict))) return 'not_allowed'
+  }
   const d = (r.diff?.body ?? null) as Row | null
   if (!d || typeof d !== 'object' || !('new' in d)) return 'not_supported'
   const cols = ['id', 'body', 'revision', ...(spec.page === 'company' ? [] : ['kind']), spec.parent]
@@ -314,20 +380,26 @@ async function undoNote(ctx: ExecCtx, r: HistoryRow): Promise<'done' | 'already'
   return 'done'
 }
 
-/** A project's deal (bid budget, actual budget, award chance): written back with the same upsert, money rules apply. */
-async function undoDeal(ctx: ExecCtx, r: HistoryRow, undone: Row[], kept: Row[]): Promise<void> {
+/** A project's deal (bid budget, actual budget, award chance): written back as the tools write it (update, else insert), money rules apply. */
+async function undoDeal(ctx: ExecCtx, r: HistoryRow, undone: Row[], kept: Row[]): Promise<'already' | void> {
   const project = r.project_id
   if (!project) return
   const verdict = await verdictFor(ctx, project)
   const rc = rulesCtx(ctx, verdict)
   const kind = KINDS.projects
   const deal = Object.values(kind.fields).filter((f) => f.side === 'project_deals')
-  const diff = r.diff ?? {}
-  const cols = deal.map((f) => f.column).filter((c) => diff[c] && typeof diff[c] === 'object')
+  // A deal row the turn created has no "old": each figure it set goes back to empty.
+  const raw = r.diff ?? {}
+  const diff: Row = r.action === 'create' && raw.new && typeof raw.new === 'object'
+    ? Object.fromEntries(Object.entries(raw.new as Row).map(([c, v]) => [c, { old: null, new: v }]))
+    : raw
+  const cols = deal.map((f) => f.column)
+    .filter((c) => diff[c] && typeof diff[c] === 'object' && !same((diff[c] as Row).old, (diff[c] as Row).new))
   if (!cols.length) return
   if (!verdict || !maySet(deal[0], kind, rc).ok) { kept.push({ kind: 'projects', id: project, reason: 'not_allowed' }); return }
   const current = await ctx.db.select('project_deals', { columns: cols, where: [['project_id', 'eq', project]], limit: 1 })
-  const patch: Row = { project_id: project }
+  if (cols.every((c) => same(current[0]?.[c] ?? null, (diff[c] as Row).old))) return 'already'
+  const patch: Row = {}
   const back: string[] = []
   for (const c of cols) {
     const d = diff[c] as Row
@@ -337,7 +409,7 @@ async function undoDeal(ctx: ExecCtx, r: HistoryRow, undone: Row[], kept: Row[])
   }
   if (!back.length) return
   try {
-    await ctx.db.upsert('project_deals', patch, 'project_id', ['id'])
+    await writeDeal(ctx.db, project, patch)
   } catch {
     kept.push({ kind: 'projects', id: project, reason: 'db_refused' })
     return
@@ -348,6 +420,7 @@ async function undoDeal(ctx: ExecCtx, r: HistoryRow, undone: Row[], kept: Row[])
 
 /** The `undo` tool: one turn, by its id or "the last one" of this conversation. */
 export async function undoTool(ctx: ExecCtx, input: Record<string, unknown>): Promise<ToolResult> {
+  if (ctx.who.hasFiles) return refuse(ctx, 'needs_yes', { detail: 'Undo goes ahead on a message with no files attached.' })
   const turn = isUuid(input.turn) ? input.turn : ctx.state.historyTurns[ctx.state.historyTurns.length - 1]
   if (!turn) return refuse(ctx, 'not_found', { detail: 'There is no earlier reply of mine to take back in this conversation.' })
   const r = await undoTurn(ctx, turn)

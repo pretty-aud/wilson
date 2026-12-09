@@ -128,6 +128,10 @@ export default function PetCompanion({
     return parts
   }
 
+  // On the assistant's road a reply may come from a file's words: no picture in
+  // it is loaded, since a picture's address can carry what the reply says.
+  const noPictures = road ? { disallowedElements: ['img'], unwrapDisallowed: true } : {}
+
   const mdComponents = {
     // D3: on the web a link in an answer opens in a new tab, and WILSON's tab
     // stays (AnswerLink; the desktop's window guard decides there, unchanged).
@@ -152,7 +156,12 @@ export default function PetCompanion({
   // as handled here, so the window's drop guard (lib/dropGuard.js) leaves it;
   // a file dropped anywhere else still does nothing.
   const panelFileHandlers = road ? {
-    onDragOver: (e) => { if (!carriesFiles(e)) return; e.preventDefault(); if (!dragging) setDragging(true) },
+    onDragOver: (e) => {
+      if (!carriesFiles(e)) return
+      e.preventDefault()
+      if (road.attachBlocked) { try { e.dataTransfer.dropEffect = 'none' } catch { /* not settable */ } return }
+      if (!dragging) setDragging(true)
+    },
     onDragLeave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false) },
     onDrop: (e) => {
       if (!carriesFiles(e)) return
@@ -163,11 +172,19 @@ export default function PetCompanion({
     onPaste: (e) => {
       const pasted = e.clipboardData?.files
       if (!pasted?.length) return
+      // Word, Excel and PowerPoint put a picture of the selection beside its
+      // text: when there is text, the text is what was pasted.
+      if (Array.from(e.clipboardData?.types || []).includes('text/plain')) return
       e.preventDefault()
       if (!road.attachBlocked) road.files.add(pasted)
     },
   } : {}
   const hasExtras = (m) => !!(m.turn || m.changes?.length || m.warnings?.length || m.pending || m.actions?.length || m.more || m.errorText || m.undoState || m.undoError || m.checkChanges)
+  // A reply's Yes, No, Continue and What changed? answer it only while the
+  // person has sent nothing since: the server holds a question for the very
+  // next message only. A note of the box's own below it changes nothing.
+  let lastAsked = -1
+  activeMessages.forEach((m, j) => { if (m.role === 'user') lastAsked = j })
   const canSend = road
     ? !road.files.busy && (!!activeInput?.trim() || road.files.ready)
     : !!activeInput?.trim()
@@ -228,7 +245,7 @@ export default function PetCompanion({
                     const navParts = renderChatContent(msg.content)
                     const extras = road && hasExtras(msg) && (
                       <ReplyExtras
-                        msg={msg} last={i === activeMessages.length - 1} busy={activeLoading}
+                        msg={msg} live={i > lastAsked} busy={activeLoading}
                         onUndo={road.onUndo} onReply={road.onReply} onContinue={road.onContinue} onOpenDog={road.onOpenDog}
                         theme={theme}
                       />
@@ -236,7 +253,7 @@ export default function PetCompanion({
                     if (!navParts) {
                       return (
                         <div className="companion-chat-md">
-                          <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{msg.content}</ReactMarkdown>
+                          <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents} {...noPictures}>{msg.content}</ReactMarkdown>
                           {extras}
                         </div>
                       )
@@ -247,7 +264,7 @@ export default function PetCompanion({
                           part.type === 'link' ? (
                             <span key={pi}>{' '}<button onClick={() => onNavigateLink?.(part.nav)} className="underline underline-offset-2 hover:opacity-70 transition-colors font-bold cursor-pointer inline" style={{ color: isDarkPage ? '#fb923c' : '#7c2d12' }}>{part.label}</button>{' '}</span>
                           ) : (
-                            <ReactMarkdown key={pi} remarkPlugins={[remarkGfm]} components={{ ...mdComponents, p: ({ children }) => <span>{children}</span> }}>{part.value}</ReactMarkdown>
+                            <ReactMarkdown key={pi} remarkPlugins={[remarkGfm]} components={{ ...mdComponents, p: ({ children }) => <span>{children}</span> }} {...noPictures}>{part.value}</ReactMarkdown>
                           )
                         )}
                         {extras}
@@ -271,6 +288,10 @@ export default function PetCompanion({
           {/* The files waiting to go (the assistant's road) */}
           {canChat && road && (
             <FileChips chips={road.files.chips} onRemove={road.files.remove} onRetry={road.files.retry} theme={theme} />
+          )}
+          {/* Why the paperclip is off, where a keyboard reaches it too (signed out has its own banner above) */}
+          {canChat && road?.attachBlocked && !aiUnavailable && (
+            <div className="px-2 pt-1 text-caption shrink-0" style={{ color: accent }} data-attach-blocked="">{road.attachBlocked}</div>
           )}
           {/* Input bar */}
           {canChat && (
