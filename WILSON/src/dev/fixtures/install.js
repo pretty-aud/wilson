@@ -56,6 +56,8 @@ export function buildDevFixtures({ variant = null, bins = null, connection = nul
   const adapterOptions = { browser: bins === 'browser', connection }
   let rabbitAdapter = null
   const gatewayDoors = createGatewayDoorsStub(store, identity)
+  // The Pipeline's stand-in (build 3) before the notes' (build 5): the notes read its rules.
+  const pipeline = createPipelineFixtures({ store, userId, appRole, workspaceId: WORKSPACE_ID, saltHoursId: PROJECT.id })
 
   return {
     label: PROJECT.title,
@@ -147,13 +149,13 @@ export function buildDevFixtures({ variant = null, bins = null, connection = nul
      */
     assistantAdmin: createAssistantAdminFixtures({ userId, appRole, members: store.members }),
 
-    /** The assistant's track, build 5: the notes pages (src/pipeline/notes/notesApi.js reads `notes.api`). */
     /** The assistant's track, build 3: the Pipeline's data (src/pipeline/data/cloudPipelineData.js reads `pipeline.api`). */
-    pipeline: createPipelineFixtures({ store, userId, appRole, workspaceId: WORKSPACE_ID, saltHoursId: PROJECT.id }),
+    pipeline,
 
+    /** The assistant's track, build 5: the notes pages (src/pipeline/notes/notesApi.js reads `notes.api`), by the Pipeline's rules. */
     notes: createNotesFixtures({
       userId, appRole, projectId: PROJECT.id, workspaceId: WORKSPACE_ID,
-      members: store.members, seats: store.projectMembers,
+      members: store.members, seats: store.projectMembers, projects: store.projects, pipeline,
     }),
 
     /**

@@ -17,6 +17,7 @@ import { Loading } from '../../ui/Loading'
 import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
 import { useRabbitProjects } from '../../tools/rabbit_v0.1.0/state/rabbitLive'
 import { usePermissions } from '../../permissions/usePermissions'
+import { useWorkspaceMembers } from '../../components/TeamMembers/useWorkspaceMembers'
 import { NotesPage } from './NotesPage'
 import { notesHere, NOTES_NEED_CLOUD } from './notesHere'
 import { notesApi } from './notesApi'
@@ -26,6 +27,9 @@ const ASKING = { ws: null, ready: false, ok: false, error: null }
 
 export function CompanyNotes({ api = notesApi, nameOf = null, describe = true }) {
   const perms = usePermissions()
+  // Who saved, by name: the caller's names (the Admin terminal's), else the company's team list.
+  const { members } = useWorkspaceMembers()
+  const names = nameOf ?? ((id) => members?.find((m) => m.user_id === id)?.display_name || null)
   // The store's mode only: not R.A.B.B.I.T.'s whole context, which changes with every edit there.
   const rabbit = useRabbitProjects(useRabbit)
   const ws = perms?.workspaceId ?? null
@@ -67,7 +71,7 @@ export function CompanyNotes({ api = notesApi, nameOf = null, describe = true })
         load={() => api.readPage({ page: 'company', id: ws })}
         save={(baseRevision, body) => api.savePage({ page: 'company', id: ws, kind: 'shared', baseRevision, body })}
         label="Company notes"
-        nameOf={nameOf}
+        nameOf={names}
       />
     </div>
   )

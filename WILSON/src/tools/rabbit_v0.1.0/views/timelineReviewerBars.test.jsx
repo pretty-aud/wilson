@@ -15,6 +15,10 @@
 //     the phase (a phase write) is greyed with the entity sentence;
 //   · CONTROL: a member seat moves another person's task, and may widen the
 //     phase.
+//   · grouped by phase, their own task drops on another phase's row, by its
+//     bar or its grip (its phase_id, one of its fields); another person's does
+//     not, nor their own on an asset's row (its items stay the entity gate's).
+//     CONTROL: a member drops either, on either.
 // Names are made up (Sam, Lee).
 // =============================================================================
 
@@ -49,11 +53,11 @@ const P1 = { id: 'P1', name: 'Build', start_date: '2026-10-01', end_date: '2026-
 const MINE = { id: 't1', title: 'Rig the storm lantern', phase_id: 'P1', assignee_id: 'u-sam', start_date: '2026-10-05', end_date: '2026-10-08' }
 const THEIRS = { id: 't2', title: 'Paint the harbour wall', phase_id: 'P1', assignee_id: 'u-lee', start_date: '2026-10-12', end_date: '2026-10-15' }
 
-function timeline({ seat = 'reviewer' } = {}) {
+function timeline({ seat = 'reviewer', phases = [P1], assets = [] } = {}) {
   perms.current = { role: 'user', ready: true, userId: 'u-sam', can: () => false }
   rabbit.current = {
     project: { id: 'p1' }, activeProjectId: 'p1',
-    phases: [P1], assets: [], tasks: [{ ...MINE }, { ...THEIRS }], dependencies: [],
+    phases, assets, tasks: [{ ...MINE }, { ...THEIRS }], dependencies: [],
     scenes: [], shots: [], levels: [], experiences: [], milestones: [],
     teamAssignments: [], taskItems: [], taskItemsAvailable: true,
     shotLists: [], shotListItems: [], edits: [], activeShotList: null, formatShotListLabel: () => '',
@@ -62,6 +66,7 @@ function timeline({ seat = 'reviewer' } = {}) {
     undo: vi.fn(), redo: vi.fn(), canUndo: false, canRedo: false,
     updateTask: vi.fn(async () => ({})),
     updatePhase: vi.fn(async () => ({})),
+    setTaskItemsOfKinds: vi.fn(async () => []),
     runBatch: vi.fn(async (fn) => fn()),
   }
   render(<TimelineView settings={loadRabbitSettings()} patchSettings={() => {}} holidays={new Map()} pageActive />)
@@ -124,5 +129,71 @@ describe('CONTROL: a member seat', () => {
     expect(extend.closest('[aria-disabled="true"]')).toBeNull()
     fireEvent.click(extend)
     expect(ctx.updatePhase).toHaveBeenCalledWith('P1', { start_date: '2026-10-01', end_date: '2026-11-07' })
+  })
+})
+
+// Build 6 (0150/0151): a drop on another row. Grouped by phase it writes the
+// task's phase_id alone, one of its own fields, which tasks_update's own-task
+// arm lets a reviewer change on their own task; grouped by an item kind it
+// writes the task's items, which stay the entity gate's (task_items' rules ask
+// can_write_project).
+const P2 = { id: 'P2', name: 'Shoot', start_date: '2026-11-01', end_date: '2026-11-30' }
+const LANTERN = { id: 'A1', name: 'Storm lantern', phase_id: 'P1', status: 'in_progress', start_date: '2026-10-01', due_date: '2026-10-20' }
+const rowOf = (target) => document.querySelector(`.rb-tl-row[data-phase-drop-target="${target}"]`)
+const labelRowOf = (title) => [...document.querySelectorAll('.rb-tl-row-label')].find(n => n.textContent === title)?.parentElement
+const groupBy = (name) => fireEvent.click(screen.getByRole('tab', { name }))
+/** The point resolves to `target`'s row (jsdom has no layout) while `gesture` runs. */
+async function over(target, gesture) {
+  const at = vi.spyOn(document, 'elementFromPoint').mockReturnValue(target)
+  await gesture()
+  at.mockRestore()
+}
+/** The grip in the label column: mousedown, a move past 3px, mouseup over the target row. */
+async function gripDrag(title) {
+  fireEvent.mouseDown(labelRowOf(title), { button: 0, clientX: 10, clientY: 10 })
+  fireEvent.mouseMove(window, { clientX: 40, clientY: 40 })
+  await act(async () => { fireEvent.mouseUp(window, { clientX: 40, clientY: 40 }) })
+}
+
+describe('grouped by phase, a reviewer drops their own task on another phase\'s row', () => {
+  it('by its bar and by its grip, its phase_id alone is written; another person\'s task is not', async () => {
+    const ctx = timeline({ phases: [P1, P2] })
+    expect(labelRowOf(MINE.title).getAttribute('data-grab')).toBe('true')
+    expect(labelRowOf(MINE.title).getAttribute('title')).toBe('Click to edit · drag to move to another row')
+    expect(labelRowOf(THEIRS.title).getAttribute('data-grab')).toBe('false')
+    expect(labelRowOf(THEIRS.title).getAttribute('title')).toBe('Click to view')
+    await over(rowOf('P2'), () => drag(barOf('task:t1'), 44))
+    expect(ctx.updateTask.mock.calls).toEqual([['t1', { phase_id: 'P2' }]])
+    ctx.updateTask.mockClear()
+    await over(rowOf('P2'), () => gripDrag(MINE.title))
+    expect(ctx.updateTask.mock.calls).toEqual([['t1', { phase_id: 'P2' }]])
+    ctx.updateTask.mockClear()
+    // Another person's task: its bar stays put, and its grip starts nothing.
+    await over(rowOf('P2'), () => drag(barOf('task:t2'), 44))
+    await over(rowOf('P2'), () => gripDrag(THEIRS.title))
+    expect(ctx.updateTask).not.toHaveBeenCalled()
+  })
+
+  it('grouped by asset, their own task\'s drop on an asset\'s row writes nothing (its items are the entity gate\'s)', async () => {
+    const ctx = timeline({ assets: [LANTERN] })
+    groupBy('Group by asset')
+    expect(labelRowOf(MINE.title).getAttribute('data-grab')).toBe('false')
+    await over(rowOf('A1'), () => gripDrag(MINE.title))
+    // Its bar still moves its own dates there; the drop takes no items.
+    await over(rowOf('A1'), () => drag(barOf('task:t1'), 44))
+    expect(ctx.setTaskItemsOfKinds).not.toHaveBeenCalled()
+    expect(ctx.updateTask.mock.calls).toEqual([['t1', { start_date: '2026-10-07', end_date: '2026-10-10' }]])
+  })
+})
+
+describe('CONTROL: a member seat drops any task on another row', () => {
+  it('grouped by phase, another person\'s task takes the phase; grouped by asset, a task takes the asset', async () => {
+    const ctx = timeline({ seat: 'member', phases: [P1, P2], assets: [LANTERN] })
+    expect(labelRowOf(THEIRS.title).getAttribute('data-grab')).toBe('true')
+    await over(rowOf('P2'), () => drag(barOf('task:t2'), 44))
+    expect(ctx.updateTask.mock.calls).toEqual([['t2', { phase_id: 'P2' }]])
+    groupBy('Group by asset')
+    await over(rowOf('A1'), () => gripDrag(MINE.title))
+    expect(ctx.setTaskItemsOfKinds).toHaveBeenCalledWith('t1', [['asset', ['A1']]])
   })
 })
