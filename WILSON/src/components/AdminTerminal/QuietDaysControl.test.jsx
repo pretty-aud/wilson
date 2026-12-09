@@ -54,4 +54,41 @@ describe('QuietDaysControl', () => {
     render(<QuietDaysControl value={21} onChange={() => {}} />)
     expect(screen.getByLabelText('Days').value).toBe('21')
   })
+
+  it('🚨 a number equal to a stale value but not to what the server last answered is sent', () => {
+    const onChange = vi.fn()
+    // The screen still shows 21; the server has 30 (changed from the Pipeline). The admin wants 21 back.
+    render(<QuietDaysControl value={21} saved={30} onChange={onChange} />)
+    typeDays('21')
+    fireEvent.change(screen.getByLabelText('Quiet after'), { target: { value: '7' } })
+    expect(onChange.mock.calls).toEqual([[21], [7]])
+    cleanup()
+    // With no `saved`, the value is the comparison, as before.
+    const quiet = vi.fn()
+    render(<QuietDaysControl value={21} onChange={quiet} />)
+    typeDays('21')
+    expect(quiet).not.toHaveBeenCalled()
+  })
+
+  it('🚨 inside a Popover, Escape in an edited field reverts the field and leaves the Popover open', async () => {
+    const { Popover } = await import('../../ui/Popover.jsx')
+    const onClose = vi.fn()
+    const anchor = document.createElement('button')
+    document.body.appendChild(anchor)
+    render(
+      <Popover anchor={anchor} label="Quiet after" onClose={onClose}>
+        <QuietDaysControl value={21} onChange={() => {}} />
+      </Popover>,
+    )
+    const box = screen.getByLabelText('Days')
+    fireEvent.focus(box)
+    fireEvent.change(box, { target: { value: '45' } })
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('Days').value).toBe('21')
+    // A field with nothing to revert lets Escape close the Popover.
+    fireEvent.keyDown(screen.getByLabelText('Days'), { key: 'Escape' })
+    expect(onClose).toHaveBeenCalled()
+    anchor.remove()
+  })
 })

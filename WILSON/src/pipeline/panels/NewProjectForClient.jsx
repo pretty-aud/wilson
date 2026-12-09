@@ -10,9 +10,9 @@
 // again when that changes.
 // =============================================================================
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Plus } from 'lucide-react'
-import { Button, Input } from '../../ui'
+import { Button, Input, useFocusBack } from '../../ui'
 import GatedAction from '../../permissions/GatedAction'
 import { usePermissions } from '../../permissions/usePermissions'
 import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
@@ -30,6 +30,12 @@ export function NewProjectForClient({ clientId, clientName, onCreated }) {
   const [title, setTitle] = useState('')
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState(null)
+  // One project per Create: a second Enter while the first is on its way is
+  // not a second project.
+  const busyRef = useRef(false)
+  // Cancel, Escape or a project made: focus goes back to the button, never
+  // to the page (the kit's focus-back).
+  const backRef = useFocusBack(naming)
 
   if (!perms.ready) return null
   const mayCreate = typeof perms.can === 'function' && perms.can('project.create')
@@ -38,22 +44,26 @@ export function NewProjectForClient({ clientId, clientName, onCreated }) {
 
   async function create() {
     const t = title.trim()
-    if (!t || reason) return
+    if (!t || reason || busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     setFailure(null)
     try {
       const created = await rabbit.createProject({ title: t, description: '', status: 'active', documents: [], visualAssets: [] })
+      setTitle('')
+      setNaming(false)
       try {
         await data.setProjectClient(created.id, clientId)
       } catch (err) {
+        // Said here, in the client's panel, which stays open to say it.
         setFailure(`Made the project ${t}, but it was not linked to ${clientName}: ${wordsOf(err)}`)
+        return
       }
-      setTitle('')
-      setNaming(false)
       onCreated?.(created.id)
     } catch (err) {
       setFailure(`The project was not made: ${wordsOf(err)}`)
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
@@ -69,7 +79,7 @@ export function NewProjectForClient({ clientId, clientName, onCreated }) {
         </div>
       ) : (
         <GatedAction allowed={!reason} reason={reason}>
-          <Button size="sm" variant="ghost" Icon={Plus} onClick={() => setNaming(true)}>New project for {clientName}</Button>
+          <Button ref={backRef} size="sm" variant="ghost" Icon={Plus} onClick={() => setNaming(true)}>New project for {clientName}</Button>
         </GatedAction>
       )}
       {failure && <p className="pipe-field-error" role="alert">{failure}</p>}

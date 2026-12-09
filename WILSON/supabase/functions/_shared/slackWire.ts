@@ -212,8 +212,8 @@ export function classifySlackEvent(payload: Record<string, unknown>, botUserId: 
   if (!/^[0-9]{1,12}\.[0-9]{1,12}$/.test(ts)) return { kind: 'ignore', reason: 'no_ts' }
   let where: 'dm' | 'channel'
   if (type === 'message') {
-    // Direct messages only: channel messages reach WILSON as app_mention.
-    if (ev.channel_type !== 'im') return { kind: 'ignore', reason: 'channel_message' }
+    // Direct messages only (a D conversation): channel messages reach WILSON as app_mention.
+    if (ev.channel_type !== 'im' || !channel.startsWith('D')) return { kind: 'ignore', reason: 'channel_message' }
     where = 'dm'
   } else {
     if (ev.channel_type === 'im' || channel.startsWith('D')) return { kind: 'ignore', reason: 'mention_in_dm' }
@@ -249,21 +249,41 @@ export function splitForSlack(text: string, max: number = SLACK_REPLY_MAX_CHARS)
   return out
 }
 
-const CURRENCY_SIGNS = '$€£¥₹₩₽₺₪₫₱฿₴₦₡₲₵₸₼₾'
-const CURRENCY_CODES = 'USD|EUR|GBP|JPY|CAD|AUD|NZD|CHF|CNY|RMB|HKD|SGD|INR|KRW|SEK|NOK|DKK|PLN|CZK|HUF|MXN|BRL|ARS|CLP|COP|ZAR|AED|SAR|QAR|ILS|TRY|RUB|THB|IDR|MYR|PHP|TWD|VND|EGP|NGN|KES|ISK|RON|BGN'
-const CURRENCY_WORDS = 'dollars?|euros?|pounds?|yen|yuan|rupees?|francs?|kronor|kroner|krona|zloty|pesos?|reais|real|rand|dirhams?|shekels?|lira'
-const MONEY_RE = new RegExp(
-  `[${CURRENCY_SIGNS}]\\s?-?\\d` +
-  `|\\b(?:${CURRENCY_CODES})\\s?-?\\d` +
-  `|\\d[\\d.,\\s]*(?:k|m|bn)?\\s?(?:[${CURRENCY_SIGNS}]|\\b(?:${CURRENCY_CODES})\\b|\\b(?:${CURRENCY_WORDS})\\b)`,
-  'iu',
-)
+const CURRENCY_SIGNS = '$€£¥₹₩₽₺₪₫₱฿₴₦₡₲₵₸₼₾円元'
+// Upper case only, so "Try", "Ron" and a "CAD model" stay words; digits may follow ("USD80000").
+const CURRENCY_CODES = 'USD|EUR|GBP|JPY|CAD|AUD|NZD|CHF|CNY|RMB|HKD|SGD|INR|KRW|SEK|NOK|DKK|PLN|CZK|HUF|MXN|BRL|ARS|CLP|COP|ZAR|AED|SAR|QAR|ILS|TRY|RUB|THB|IDR|MYR|PHP|TWD|VND|EGP|NGN|KES|ISK|RON|BGN|Rs|RM'
+const CURRENCY_WORDS = 'dollars?|bucks|euros?|quid|yen|yuan|rupees?|francs?|kronor|kroner|krona|kr|zloty|pesos?|reais|rand|dirhams?|shekels?|lira'
+// Words that only money uses (not "total", "rate", "spent", "worth" or "outstanding": those count shots and days too).
+const MONEY_WORDS = 'budget|budgets|cost|costs|price|priced|fee|fees|paid|payment|payments|invoice|invoices|invoiced|bid|bids|revenue|owed|owes|margin'
+const SIGN = `(?:[${CURRENCY_SIGNS}]|zł)`
+const CODE = String.raw`(?<![A-Za-z])(?:${CURRENCY_CODES})(?![A-Za-z])`
+const WORD = String.raw`\b(?:${CURRENCY_WORDS})\b`
+/** A number that reads as an amount: a thousands group, four digits or more, two decimals, or k / m / bn after it. */
+const AMOUNT = String.raw`\d{1,3}(?:[.,' ]\d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?|\d+[.,]\d{2}\b|\d+(?:[.,]\d+)?\s?(?:k|m|bn|mn|million|thousand)\b`
+const SIGN_NEAR = new RegExp(String.raw`${SIGN}\s?-?\d|\d[\d.,' ]*\s?${SIGN}|${CODE}\s?[:=]?\s?-?\d|\d[\d.,' ]*\s?${CODE}`, 'u')
+const WORD_NEAR = new RegExp(String.raw`\d[\d.,' ]*\s?${WORD}`, 'iu')
+const CURRENCY_ANYWHERE = new RegExp(String.raw`${SIGN}|${CODE}`, 'u')
+const WORD_ANYWHERE = new RegExp(WORD, 'iu')
+const MONEY_WORD = new RegExp(String.raw`\b(?:${MONEY_WORDS})\b`, 'iu')
+const AMOUNT_RE = new RegExp(AMOUNT, 'iu')
+
+/** The text as a reader sees it: compatibility forms folded (full-width signs), invisible and markdown marks gone. */
+function plainText(text: string): string {
+  return text.normalize('NFKC').replace(/[\u200B-\u200D\u2060\uFEFF\u00AD]/g, '').replace(/[*_~`]/g, '')
+}
 
 /**
  * The last check before a post where money may not be shown: true when the
- * text carries an amount of money, a currency sign or code (or word) beside a
- * number. A bare number ("80,000 frames") is not money to this check.
+ * text carries an amount of money. A currency sign, code or word beside a
+ * number; or, anywhere in the text, a currency or a money word ("budget",
+ * "paid", "invoice") together with a number that reads as an amount (a
+ * thousands group, four digits or more, two decimals, "80k"). A count
+ * ("40 shots", "24 fps", "10 days") is not money to this check, and a bare
+ * "80k" or "80,000" with no currency and no money word is missed: it is the
+ * backstop, the assistant itself keeps money out of a channel.
  */
 export function carriesMoney(text: string): boolean {
-  return MONEY_RE.test(text)
+  const t = plainText(text)
+  if (SIGN_NEAR.test(t) || WORD_NEAR.test(t)) return true
+  return (CURRENCY_ANYWHERE.test(t) || WORD_ANYWHERE.test(t) || MONEY_WORD.test(t)) && AMOUNT_RE.test(t)
 }

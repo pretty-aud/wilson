@@ -22,7 +22,7 @@ import { usePipelineData } from '../data/PipelineDataContext'
 import { wordsOf } from '../data/errors'
 import { openPipeline } from '../openPipeline'
 import { Pill } from '../ui/Pill'
-import { CLIENT_STAGE_REASON } from './useMoneyAccess'
+import { CLIENT_STAGE_REASON, moneyReason } from './useMoneyAccess'
 import { useProjectSales } from './useProjectSales'
 
 export const NOT_LISTED_WORDS = 'Not here? Ask an admin of your company to link the client.'
@@ -38,7 +38,7 @@ export function ClientField({ projectId, money, fallback = null, onChanged }) {
   const data = usePipelineData()
   const perms = usePermissions()
   const toast = useOptionalToast()
-  const { status, sales, setSales } = useProjectSales(projectId)
+  const { status, sales, setSales, error } = useProjectSales(projectId)
   const [clients, setClients] = useState({ status: 'idle', rows: [], error: null })
   const [failure, setFailure] = useState(null)
   const isAdmin = perms.ready && perms.role === 'admin'
@@ -90,6 +90,8 @@ export function ClientField({ projectId, money, fallback = null, onChanged }) {
   }
 
   if (status === 'unavailable') return fallback
+  // A read that failed is said, never drawn as "No client".
+  if (status === 'failed') return <span className="pipe-field-error" role="alert">The client could not be read: {error}</span>
   const clientId = sales?.client_id || null
   const typedName = sales?.client_name || null
   const options = clients.rows.map(c => ({ value: c.id, label: c.name }))
@@ -104,7 +106,7 @@ export function ClientField({ projectId, money, fallback = null, onChanged }) {
         placeholder="No client"
         readOnly={!money.ready || status !== 'ready'}
         allowed={money.allowed}
-        reason={CLIENT_STAGE_REASON}
+        reason={moneyReason(money, CLIENT_STAGE_REASON)}
         clearLabel={clientId ? 'No client' : null}
         loading={clients.status === 'loading' || clients.status === 'idle'}
         error={clients.error}

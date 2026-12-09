@@ -27,7 +27,7 @@
 -- =============================================================================
 
 BEGIN;
-SELECT plan(66);
+SELECT plan(67);
 
 SELECT * FROM tests.rls_setup();
 
@@ -280,6 +280,11 @@ VALUES ('11111111-1111-1111-1111-111111111111', 'T0ACME', 'U0RAE', 'a7173000-000
 SELECT public.slack_identity_link('11111111-1111-1111-1111-111111111111', 'T0ACME', 'U0RAE', 'a7173000-0000-0000-0000-00000000000e', NULL);
 SELECT is((SELECT CASE WHEN confirmed_at IS NOT NULL THEN 'confirmed' ELSE 'waiting' END FROM public.slack_identities WHERE slack_user_id = 'U0RAE'),
   'confirmed', 'the same person''s waiting proposal is confirmed by the admin''s link');
+INSERT INTO public.slack_identities (workspace_id, team_id, slack_user_id, user_id, via, declined_at)
+VALUES ('11111111-1111-1111-1111-111111111111', 'T0ACME', 'U0ADA', 'a7173000-0000-0000-0000-00000000000d', 'email', now());
+SELECT public.slack_identity_link('11111111-1111-1111-1111-111111111111', 'T0ACME', 'U0ADA', 'a7173000-0000-0000-0000-00000000000d', NULL);
+SELECT ok((SELECT confirmed_at IS NOT NULL AND declined_at IS NULL AND via = 'admin' FROM public.slack_identities WHERE slack_user_id = 'U0ADA'),
+  'a person who once said no can still be linked by an admin, by hand');
 
 -- ── E. A person's own proposals ─────────────────────────────────────────────
 

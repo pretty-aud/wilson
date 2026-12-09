@@ -19,10 +19,10 @@
 // revenue column, no sum and no request.
 // =============================================================================
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Filter, Plus, Search, Trash2, X } from 'lucide-react'
 import {
-  Banner, Button, CellSelect, EmptyState, IconButton, Loading, Row, Switch, Table, Td, Th, Toolbar, useInlineText,
+  Banner, Button, EmptyState, IconButton, Loading, Row, Switch, Table, Td, Th, Toolbar, useInlineText,
 } from '../../ui'
 import GatedAction from '../../permissions/GatedAction'
 import { usePermissions } from '../../permissions/usePermissions'
@@ -160,14 +160,32 @@ export default function ClientsView({ shown = true }) {
     }
   }, [data, setRow, setDropFailure, announce])
 
+  // One client per press: a second click while the first is on its way adds
+  // nothing. A name this person cannot see may be taken (a company manager
+  // sees only their own clients; names are unique in the company): the next
+  // number is tried, a few times.
+  const creating = useRef(false)
   async function newClient() {
-    if (!mayCreate) return
+    if (!mayCreate || creating.current) return
+    creating.current = true
     try {
-      const stored = await data.createClient({ name: untitledName(rows) })
+      const taken = [...rows]
+      let stored = null
+      for (let tries = 1; !stored; tries++) {
+        const name = untitledName(taken)
+        try {
+          stored = await data.createClient({ name })
+        } catch (err) {
+          if (err?.code !== '23505' || tries >= 10) throw err
+          taken.push({ name })
+        }
+      }
       setState(s => ({ ...s, rows: [...s.rows, stored] }))
       openClient(stored.id, { focusName: true })
     } catch (err) {
       setDropFailure(`The client was not added: ${wordsOf(err)}`)
+    } finally {
+      creating.current = false
     }
   }
 
@@ -180,9 +198,26 @@ export default function ClientsView({ shown = true }) {
     }
   }
 
+  // After a trash, focus goes to the next client's name (the row that held
+  // the focused button is gone), never to the page.
+  const tableRef = useRef(null)
+  const focusNext = useRef(null)
+  useEffect(() => {
+    const id = focusNext.current
+    if (!id) return
+    focusNext.current = null
+    const active = document.activeElement
+    if (active && active !== document.body) return
+    const names = [...(tableRef.current?.querySelectorAll('.pipe-client-name') || [])]
+    ;(names.find(b => b.dataset.clientId === id) || names[names.length - 1])?.focus()
+  }, [state.rows])
+
   async function trash(row) {
     if (!isAdmin) return
-    const n = projectsOf(row)
+    // The count read now: a project linked since the table loaded (from a
+    // panel, or by a teammate: a link is not on the live topic) is counted.
+    let n = projectsOf(row)
+    try { n = (await data.listClientProjects(row.id)).length } catch { /* the table's count */ }
     if (n > 0) {
       const yes = await ask({
         title: `Move ${row.name} to the trash?`,
@@ -194,11 +229,14 @@ export default function ClientsView({ shown = true }) {
     }
     try {
       await data.trashClient(row.id)
+      const at = shownRows.findIndex(r => r.id === row.id)
+      focusNext.current = (shownRows[at + 1] || shownRows[at - 1])?.id || null
       setState(s => ({ ...s, rows: s.rows.filter(r => r.id !== row.id) }))
-      toast?.push({
+      // Undo is used once: the toast goes with the press.
+      const toastId = toast?.push({
         tone: 'info',
         title: `Moved ${row.name} to the trash.`,
-        action: <Button size="sm" variant="ghost" onClick={() => restore(row)}>Undo</Button>,
+        action: <Button size="sm" variant="ghost" onClick={() => { toast.dismiss(toastId); restore(row) }}>Undo</Button>,
       })
     } catch (err) {
       setDropFailure(`${row.name} was not moved to the trash: ${wordsOf(err)}`)
@@ -236,7 +274,7 @@ export default function ClientsView({ shown = true }) {
     switch (key) {
       case 'name':
         return (
-          <button type="button" className="pipe-client-name" onClick={() => openClient(row.id)} title={`Open ${row.name}`}>
+          <button type="button" className="pipe-client-name" data-client-id={row.id} onClick={() => openClient(row.id)} title={`Open ${row.name}`}>
             {row.name}
           </button>
         )
@@ -254,14 +292,17 @@ export default function ClientsView({ shown = true }) {
           />
         )
       case 'timezone': {
+        // The pill draws its 400-odd zones only when opened, with a search;
+        // a select per row drew them all, on every row, at every keystroke.
         const known = zones.some(z => z.value === row.timezone)
         const options = known || !row.timezone ? zones : [{ value: row.timezone, label: row.timezone }, ...zones]
         return (
-          <CellSelect
-            value={row.timezone || ''}
+          <Pill
+            value={row.timezone || null}
             options={options}
+            label={`Time zone of ${row.name}`}
             placeholder="—"
-            aria-label={`Time zone of ${row.name}`}
+            clearLabel={row.timezone ? 'No time zone' : null}
             onChange={(v) => saveField(row, 'timezone', v)}
           />
         )
@@ -378,7 +419,7 @@ export default function ClientsView({ shown = true }) {
   }
 
   return (
-    <div className="pipe-clients">
+    <div className="pipe-clients" ref={tableRef}>
       <Toolbar className="pipe-clients-toolbar" wrap>
         <GatedAction allowed={mayCreate} reason={NO_CREATE_REASON}>
           <Button size="sm" variant="primary" Icon={Plus} onClick={newClient}>New client</Button>

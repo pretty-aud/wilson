@@ -48,7 +48,7 @@ export function ItemNotesTabs({ kind = 'project', id, initialTab = null, live = 
   // The store's mode only: not R.A.B.B.I.T.'s whole context, which changes
   // with every edit there and would redraw these tabs, on screen or off.
   const rabbit = useRabbitProjects(useRabbit)
-  const { members, loading: membersLoading } = useWorkspaceMembers()
+  const { members, loading: membersLoading, error: membersError } = useWorkspaceMembers()
   const panelId = useId()
   const isProject = kind === 'project'
   const here = notesHere(rabbit, perms)
@@ -124,7 +124,7 @@ export function ItemNotesTabs({ kind = 'project', id, initialTab = null, live = 
       />
     )
   } else if (active === 'mine') {
-    body = <MyNotesTab key={`mine:${id}`} projectId={id} perms={perms} nameOf={nameOf} namesReady={!membersLoading} api={api} />
+    body = <MyNotesTab key={`mine:${id}`} projectId={id} perms={perms} nameOf={nameOf} namesReady={!membersLoading && !membersError} api={api} />
   } else {
     body = (
       <HistoryTab

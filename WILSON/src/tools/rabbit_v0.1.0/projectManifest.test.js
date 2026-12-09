@@ -94,6 +94,13 @@ describe('🚨 what must never be in the manifest', () => {
     }
   })
 
+  it('carries no Budget amount: it is money, and this file is readable by every member', () => {
+    const manifest = buildProjectManifest(PROJECT, BUNDLE)
+    expect(PROJECT.budget_total).toBe(250000)
+    expect(manifest.project).not.toHaveProperty('budget_total')
+    expect(serializeProjectManifest(manifest)).not.toContain('250000')
+  })
+
   it('drops the audit plumbing that means nothing outside the database', () => {
     const { project } = buildProjectManifest(PROJECT, BUNDLE)
     for (const k of ['workspace_id', 'created_by', 'updated_by', 'deleted_at',

@@ -1,6 +1,6 @@
 -- =============================================================================
 -- 183_assistant_tick_reach.sql: what the hourly tick may do in the database
--- (0170, 0171, 0172).
+-- (0170 to 0173).
 --
 -- A. The reach list: exactly these functions are named assistant_tick_*, each a
 --    definer with a pinned search path, none executable by anon, authenticated
@@ -54,6 +54,7 @@ SELECT is((SELECT array_agg(p.oid::regprocedure::text ORDER BY p.oid::regprocedu
     'assistant_tick_companies()',
     'assistant_tick_due_reminders(uuid)',
     'assistant_tick_fire()',
+    'assistant_tick_mark_recent(jsonb)',
     'assistant_tick_mark_tried(uuid,text,uuid)',
     'assistant_tick_memory_candidates(uuid,text,timestamp with time zone,integer)',
     'assistant_tick_memory_material(uuid,text,uuid,boolean,boolean,boolean)',
@@ -67,7 +68,7 @@ SELECT is((SELECT array_agg(p.oid::regprocedure::text ORDER BY p.oid::regprocedu
     'assistant_tick_save_next_steps(uuid,uuid,jsonb)',
     'assistant_tick_tidy(uuid)',
     'assistant_tick_tried_at(uuid,text,uuid)'],
-  'A1 the reach list is exactly these nineteen functions');
+  'A1 the reach list is exactly these twenty functions');
 SELECT is((SELECT count(*)::int FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
             WHERE n.nspname = 'public' AND p.proname LIKE 'assistant\_tick\_%'
               AND (has_function_privilege('anon', p.oid, 'EXECUTE') OR has_function_privilege('authenticated', p.oid, 'EXECUTE')

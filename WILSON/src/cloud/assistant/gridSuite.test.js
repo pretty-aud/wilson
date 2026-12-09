@@ -51,3 +51,12 @@ describe('the in-memory WILSON and the database agree on the same people', () =>
     }
   }
 })
+
+import { readFileSync as readSource } from 'node:fs'
+import { PIN_0150 } from './gridSuite.js'
+
+describe("the suite reads build 6's rule from the body 0150 pins", () => {
+  it('the pin is the one 0150 itself checks', () => {
+    expect(readSource('supabase/migrations/0150_assigned_to.sql', 'utf8')).toContain(`IS DISTINCT FROM '${PIN_0150}'`)
+  })
+})

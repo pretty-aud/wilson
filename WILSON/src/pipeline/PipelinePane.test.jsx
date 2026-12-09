@@ -67,8 +67,14 @@ describe('wilson:open-pipeline opens a panel, however it was sent', () => {
   it('the shell notes every request before it goes to the Dashboard', () => {
     const here = dirname(fileURLToPath(import.meta.url))
     const app = readFileSync(join(here, '../App.jsx'), 'utf8')
-    expect(app).toMatch(/const toPipeline = \(e\) => \{ notePipelineRequest\(e\?\.detail\); navigateToRef\.current\('dashboard'\); \};/)
+    expect(app).toMatch(/const toPipeline = \(e\) => \{ notePipelineRequest\(e\?\.detail\); navigateToRef\.current\('dashboard', false, false, takePendingPipeline\); \};/)
     expect(app).toMatch(/window\.addEventListener\('wilson:open-pipeline', toPipeline\)/)
+    // A navigation that does not happen (a transition running, Keep editing)
+    // tells its asker, so the waiting request is dropped, not kept for later.
+    expect(app).toMatch(/if \(transitionRef\.current\) \{ onStay\?\.\(\); return; \}/)
+    expect(app).toMatch(/if \(go\) \{ navigateToRef\.current\(targetPage, fromHistory, true, onStay\); return; \}\n\s*onStay\?\.\(\);/)
+    // The Dashboard is told whether it is the page on screen.
+    expect(app).toMatch(/<DashboardPage pageActive=\{currentPage === 'dashboard'\} \/>/)
   })
 })
 
@@ -135,5 +141,31 @@ describe('closing a panel: a visible Close, and focus back where it was opened f
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Client Acme' })).toBeNull())
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Acme' }))
+  })
+})
+
+describe('a pane that is not on screen (review round 1)', () => {
+  const pane = (fake, shown) => <PipelineDataProvider value={fake}><PipelinePane shown={shown} /></PipelineDataProvider>
+
+  it('takes no request while hidden; the request is taken when it is shown', async () => {
+    const fake = world()
+    const view = render(pane(fake, false))
+    act(() => { notePipelineRequest({ client: 'c-acme' }); window.dispatchEvent(new CustomEvent(OPEN_PIPELINE, { detail: { client: 'c-acme' } })) })
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByRole('complementary')).toBeNull()
+    view.rerender(pane(fake, true))
+    await screen.findByRole('complementary', { name: 'Client Acme' })
+  })
+
+  it('an open panel reads again when the pane comes back (the live topic was closed meanwhile)', async () => {
+    const fake = world()
+    notePipelineRequest({ client: 'c-acme' })
+    const view = render(pane(fake, true))
+    await screen.findByRole('complementary', { name: 'Client Acme' })
+    const reads = () => fake.calls.filter(c => c.method === 'listClients').length
+    const before = reads()
+    view.rerender(pane(fake, false))
+    view.rerender(pane(fake, true))
+    await waitFor(() => expect(reads()).toBeGreaterThan(before))
   })
 })
