@@ -133,19 +133,21 @@ describe('what a request sends', () => {
       ['eq', 'user_id', 'u1'], ['eq', 'project_role', 'manager'], ['eq', 'projects.workspace_id', 'ws1'],
       ['is', 'projects.personal_owner_id', null], ['is', 'projects.deleted_at', null],
     ])
+    // The filters on projects work only through an inner join on them.
+    expect(op(q, 'select')[1]).toContain('projects!inner(')
     expect(await data.listMyManagerSeats('u1', null)).toEqual([])
     expect(log).toHaveLength(1)
   })
 
-  it('many projects\' deals and payments: their ids in batches of 200, so no request\'s address grows past a gateway\'s', async () => {
+  it('many projects\' deals and payments: their ids in batches of 100, so no request\'s address grows past a gateway\'s', async () => {
     const ids = Array.from({ length: 450 }, (_, i) => `p${i}`)
     const { data, log } = recording(() => ({ data: [], error: null }))
     await data.listPaymentsFor(ids)
     await data.listDealsFor([...ids, 'p0', null])
     const sizes = log.map(q => [q.table, op(q, 'in')[2].length])
     expect(sizes).toEqual([
-      ['project_payments', 200], ['project_payments', 200], ['project_payments', 50],
-      ['project_deals', 200], ['project_deals', 200], ['project_deals', 50],
+      ['project_payments', 100], ['project_payments', 100], ['project_payments', 100], ['project_payments', 100], ['project_payments', 50],
+      ['project_deals', 100], ['project_deals', 100], ['project_deals', 100], ['project_deals', 100], ['project_deals', 50],
     ])
     expect(await data.listDealsFor([])).toEqual([])
   })

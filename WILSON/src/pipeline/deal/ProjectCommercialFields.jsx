@@ -16,8 +16,8 @@
 // the host keeps its own fields and draws none of this.
 // =============================================================================
 
-import { useState } from 'react'
-import { Field } from '../../ui'
+import { useEffect, useState } from 'react'
+import { Button, Field } from '../../ui'
 import { usePipelineData } from '../data/PipelineDataContext'
 import { wordsOf } from '../data/errors'
 import { FIELD_LABEL, SLACK_NOT_CONNECTED_WORDS, STAGES, STAGE_LABEL, STAGE_TONE } from '../data/fields'
@@ -40,8 +40,12 @@ const STAGE_OPTIONS = STAGES.map(s => ({ value: s, label: STAGE_LABEL[s], tone: 
  */
 export function ProjectCommercialFields({ projectId, money, currency = 'USD', rabbitFigures = null, live = null }) {
   const data = usePipelineData()
-  const { status, sales, setSales, error } = useProjectSales(projectId)
+  // A failed read can be read again (Try again); a message said about one
+  // project is not left on the next.
+  const [retry, setRetry] = useState(0)
+  const { status, sales, setSales, error } = useProjectSales(projectId, { refreshKey: retry })
   const [failure, setFailure] = useState(null)
+  useEffect(() => { setFailure(null) }, [projectId])
 
   async function setStage(stage) {
     setFailure(null)
@@ -58,7 +62,10 @@ export function ProjectCommercialFields({ projectId, money, currency = 'USD', ra
   return (
     <div className="pipe-commercial">
       {status === 'failed' ? (
-        <p className="pipe-field-error" role="alert">The stage could not be read: {error}</p>
+        <p className="pipe-field-error" role="alert">
+          The stage could not be read: {error}{' '}
+          <Button size="sm" variant="ghost" onClick={() => setRetry(n => n + 1)}>Try again</Button>
+        </p>
       ) : (
       <Field label={FIELD_LABEL.sales_stage}>
         <Pill

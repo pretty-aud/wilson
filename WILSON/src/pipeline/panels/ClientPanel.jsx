@@ -12,7 +12,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
-import { CellSelect, Drawer, Field, IconButton, Input, StatusBadge, Stat, useFocusBack, useInlineText, useOptionalToast } from '../../ui'
+import { CellSelect, Drawer, Field, IconButton, Input, StatusBadge, Stat, useInlineText, useOptionalToast } from '../../ui'
 import { usePermissions } from '../../permissions/usePermissions'
 import { useWorkspaceMembers } from '../../components/TeamMembers/useWorkspaceMembers'
 import { clientFigures } from '../../../supabase/functions/_shared/pipelineCompute.ts'
@@ -46,11 +46,18 @@ export function ClientPanel({ clientId, focusName = false, onClose }) {
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const liveClients = live.clients || 0
+  // The client as the server last answered it: a refused edit goes back to it.
+  const savedClient = useRef(null)
 
   useEffect(() => {
     let alive = true
     data.listClients().then(
-      (rows) => { if (alive) setState({ status: 'ready', client: rows.find(r => r.id === clientId) || null, error: null }) },
+      (rows) => {
+        if (!alive) return
+        const found = rows.find(r => r.id === clientId) || null
+        savedClient.current = found
+        setState({ status: 'ready', client: found, error: null })
+      },
       (err) => { if (alive) setState({ status: 'failed', client: null, error: wordsOf(err) }) },
     )
     return () => { alive = false }
@@ -67,9 +74,11 @@ export function ClientPanel({ clientId, focusName = false, onClose }) {
     setState(s => ({ ...s, client: { ...s.client, [key]: next } }))
     try {
       const saved = await data.updateClient(client.id, { [key]: next })
+      savedClient.current = saved
       setState(s => ({ ...s, client: saved }))
     } catch (err) {
-      setState(s => ({ ...s, client: s.client && s.client[key] === next ? { ...s.client, [key]: before } : s.client }))
+      const back = savedClient.current ? savedClient.current[key] ?? null : before
+      setState(s => ({ ...s, client: s.client && s.client[key] === next ? { ...s.client, [key]: back } : s.client }))
       const words = `${FIELD_LABEL[key]} of ${client.name} was not saved: ${wordsOf(err)}`
       if (mounted.current) setFailure(words)
       else toast?.push({ tone: 'danger', title: words, duration: 15000 })
@@ -143,13 +152,26 @@ export function ClientPanel({ clientId, focusName = false, onClose }) {
 function ClientName({ client, focusName, onSave }) {
   const [typing, setTyping] = useState(focusName)
   const [draft, setDraft] = useState(client.name)
-  // Naming ends on the name, never on the page (the kit's focus-back).
-  const backRef = useFocusBack(typing)
+  // Naming ends on the name's button, never on the page; a Tab or a click
+  // that takes focus elsewhere keeps it there (as useInlineText's own).
+  const wrapRef = useRef(null)
+  const leaving = useRef(null)
+  const wasTyping = useRef(typing)
+  useEffect(() => {
+    const closed = wasTyping.current && !typing
+    wasTyping.current = typing
+    const how = leaving.current
+    leaving.current = null
+    if (!closed || how === 'away') return
+    const active = document.activeElement
+    if (!active || active === document.body) wrapRef.current?.querySelector('button')?.focus({ preventScroll: true })
+  }, [typing])
   const words = useInlineText({ value: client.name, onCommit: onSave, label: 'Client name' })
-  if (!typing) return <span ref={backRef} tabIndex={-1}>{words}</span>
+  if (!typing) return <span ref={wrapRef}>{words}</span>
   return (
     <Input size="sm" value={draft} onChange={setDraft} autoFocus aria-label="Client name"
       onFocus={(e) => e.target.select()}
+      onBlur={(e) => { leaving.current = e.relatedTarget ? 'away' : 'nowhere' }}
       onCommit={() => { setTyping(false); if (draft.trim() && draft.trim() !== client.name) onSave(draft.trim()) }}
       onKeyDown={(e) => { if (e.key === 'Escape') setTyping(false) }} />
   )
@@ -189,6 +211,10 @@ function ClientProjects({ clientId, clientName, isAdmin, onOpen }) {
         if (alive) setState({ status: 'failed', projects: [], deals: {}, dealsError: null, error: wordsOf(err) })
         return
       }
+      if (!alive) return
+      // The projects at once; their bid budgets follow, each behind its own
+      // gate (the ones already read stay while they are read again).
+      setState(s => ({ ...s, status: 'ready', projects, error: null }))
       // The bid budgets on their own: a deals read that fails never hides
       // the projects, and a server without the deal tables has none to show.
       const deals = {}

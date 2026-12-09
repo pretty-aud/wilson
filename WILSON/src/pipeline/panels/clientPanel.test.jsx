@@ -99,3 +99,18 @@ describe('New project for Acme', () => {
     expect(createProject).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('a panel closed while its projects\' money checks are on their way (review round 2)', () => {
+  it('asks for no deal once it has gone', async () => {
+    perms.current = { ready: true, role: 'user', userId: 'u-sam', workspaceId: 'ws-1', can: () => false }
+    const fake = world()
+    const held = fake.hold('canAccessProjectDeal')
+    panel(fake)
+    await screen.findByRole('button', { name: 'Spring launch' })
+    await waitFor(() => expect(fake.methodsCalled()).toContain('canAccessProjectDeal'))
+    cleanup()
+    held.release()
+    await new Promise(r => setTimeout(r, 50))
+    expect(fake.methodsCalled()).not.toContain('listDealsFor')
+  })
+})

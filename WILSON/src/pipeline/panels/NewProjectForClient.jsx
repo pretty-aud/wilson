@@ -10,9 +10,9 @@
 // again when that changes.
 // =============================================================================
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Plus } from 'lucide-react'
-import { Button, Input, useFocusBack } from '../../ui'
+import { Button, Input, useFocusBack, useOptionalToast } from '../../ui'
 import GatedAction from '../../permissions/GatedAction'
 import { usePermissions } from '../../permissions/usePermissions'
 import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
@@ -36,6 +36,11 @@ export function NewProjectForClient({ clientId, clientName, onCreated }) {
   // Cancel, Escape or a project made: focus goes back to the button, never
   // to the page (the kit's focus-back).
   const backRef = useFocusBack(naming)
+  // Gone before the link answered (the panel closed): the failure goes to
+  // the app's toast, and no project's panel opens over what came next.
+  const toast = useOptionalToast()
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
 
   if (!perms.ready) return null
   const mayCreate = typeof perms.can === 'function' && perms.can('project.create')
@@ -56,10 +61,12 @@ export function NewProjectForClient({ clientId, clientName, onCreated }) {
         await data.setProjectClient(created.id, clientId)
       } catch (err) {
         // Said here, in the client's panel, which stays open to say it.
-        setFailure(`Made the project ${t}, but it was not linked to ${clientName}: ${wordsOf(err)}`)
+        const words = `Made the project ${t}, but it was not linked to ${clientName}: ${wordsOf(err)}`
+        if (mounted.current) setFailure(words)
+        else toast?.push({ tone: 'danger', title: words, duration: 15000 })
         return
       }
-      onCreated?.(created.id)
+      if (mounted.current) onCreated?.(created.id)
     } catch (err) {
       setFailure(`The project was not made: ${wordsOf(err)}`)
     } finally {

@@ -18,7 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { v4 as uuidv4 } from 'uuid'
 import {
   normalizeViewName, viewNameProblem, viewConfigProblem, writeViewConfig, viewsOfTable,
-  nextViewPosition, isViewIdOrAll,
+  nextViewPosition, isViewIdOrAll, ALL_VIEW_ID,
 } from '../../tools/rabbit_v0.1.0/state/tableViewsModel'
 import { usePipelineData } from '../data/PipelineDataContext'
 
@@ -160,9 +160,11 @@ export function useWorkspaceViews({ tableKey, shown, refreshKey = 0, workspaceId
 
   // The last used view, per device.
   const [lastIds, setLastIds] = useState({})
+  // After the wait ran out, this visit stays on All: views that land later
+  // are there to choose, never applied by themselves under someone's typing.
   const lastViewOf = useCallback((key) => (
-    Object.prototype.hasOwnProperty.call(lastIds, key) ? lastIds[key] : readLast(workspaceId, key)
-  ), [lastIds, workspaceId])
+    Object.prototype.hasOwnProperty.call(lastIds, key) ? lastIds[key] : (waitedOut ? ALL_VIEW_ID : readLast(workspaceId, key))
+  ), [lastIds, workspaceId, waitedOut])
   const setTableViewLast = useCallback((key, viewId) => {
     if (!isViewIdOrAll(viewId)) return Promise.resolve(null)
     setLastIds(m => ({ ...m, [key]: viewId }))
