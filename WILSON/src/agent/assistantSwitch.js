@@ -9,7 +9,11 @@
 //
 // The old road goes, with this switch, in the change that follows the server's
 // endpoint onto every environment. Until then it is off unless a build says
-// VITE_ASSISTANT_CHAT=on.
+// VITE_ASSISTANT_CHAT=on, or the dev fixtures are on (dev builds only), where
+// a canned assistant answers with no server and no model
+// (the fixtures' assistantFixtures.js).
 // =============================================================================
 
-export const ASSISTANT_CHAT = import.meta.env.VITE_ASSISTANT_CHAT === 'on'
+import { devFixturesActive } from '../dev/devFixtures'
+
+export const ASSISTANT_CHAT = import.meta.env.VITE_ASSISTANT_CHAT === 'on' || (import.meta.env.DEV && devFixturesActive())

@@ -9,10 +9,17 @@
 // yet, no link can exist, so it shows them. Any other failure of that call
 // leaves the list as it was: a linked person must not get the reminder twice.
 // An answer that lands after the person signed out or changed is dropped.
+// On the dev fixtures (dev builds only) the fixtures' store answers
+// (the fixtures' assistantFixtures.js).
 // =============================================================================
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase } from '../cloud/auth/supabaseClient'
+import { devFixtures, devFixturesActive } from '../dev/devFixtures'
+
+// Dev fixtures (dev builds only): the person's reminders come from the fixtures' store. With the fixtures on and
+// it missing (they failed to load) there is nothing to read, and nothing is sent.
+const remindersClient = () => (import.meta.env.DEV && devFixtures()?.assistant?.client) || (import.meta.env.DEV && devFixturesActive() ? null : supabase)
 
 export const REMINDER_CHECK_MS = 5 * 60 * 1000
 const SHOWN_AT_ONCE = 5
@@ -26,7 +33,7 @@ const NO_SUCH_FUNCTION = new Set(['PGRST202', '42883'])
  * @param {object} [p.client]      tests: a fake of the Supabase client
  * @param {() => number} [p.now]
  */
-export function useDueReminders({ enabled, userId, client = supabase, now = Date.now, everyMs = REMINDER_CHECK_MS }) {
+export function useDueReminders({ enabled, userId, client = remindersClient(), now = Date.now, everyMs = REMINDER_CHECK_MS }) {
   const [due, setDue] = useState([])
   const seq = useRef(0)
   // The client and the clock are read through refs: a caller that passes a new
@@ -38,7 +45,7 @@ export function useDueReminders({ enabled, userId, client = supabase, now = Date
 
   const load = useCallback(async () => {
     const mine = ++seq.current
-    if (!enabled || !userId) { setDue([]); return }
+    if (!enabled || !userId || !clientRef.current) { setDue([]); return }
     try {
       // Slack linked: the reminder goes to the person's direct messages, not here.
       const link = await clientRef.current.rpc('slack_identity_mine')
@@ -75,6 +82,7 @@ export function useDueReminders({ enabled, userId, client = supabase, now = Date
   /** Done: the reminder leaves the pet at once; a failed write brings it back at the next read. */
   const done = useCallback(async (id) => {
     setDue((list) => list.filter((r) => r.id !== id))
+    if (!clientRef.current) return
     try {
       await clientRef.current.from('reminders').update({ done_at: new Date(nowRef.current()).toISOString() }).eq('id', id)
     } catch { /* read again later */ }
