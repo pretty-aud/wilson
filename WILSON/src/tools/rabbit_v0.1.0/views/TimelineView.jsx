@@ -323,10 +323,12 @@ export default function TimelineView({ settings, patchSettings, holidays, pageAc
   const writeReason = viewing ? VIEWING_READ_ONLY : (versionStepRunning ? VERSION_STEP_RUNNING : projectWriteReason)
   // Build 6 (0150/0151): a task's BAR follows that task's own gate. A
   // reviewer may move and resize their own task (its dates are its fields:
-  // tasks_update's own-task arm), so its bar drags for them on both charts;
-  // its dependency grip, a drop on another row and widening its phase stay
-  // canWrite, as every phase bar and every other control does. Both stand
-  // down while a bid version is viewed or a step runs, as canWrite does.
+  // tasks_update's own-task arm), so its bar drags for them on both charts,
+  // and grouped by phase it drops on another phase's row (its phase_id, one
+  // of its fields: DetailPane's canDropTask); its dependency grip, a drop on
+  // an item's row (its items) and widening its phase stay canWrite, as every
+  // phase bar and every other control does. Both stand down while a bid
+  // version is viewed or a step runs, as canWrite does.
   const taskMove = useMemo(() => ({
     canMove: (task) => canWrite || (!viewing && !versionStepRunning && !!task && canWorkOnTask(gateCtx, task, userId)),
     reasonFor: (task) => (canWrite ? null
@@ -2976,12 +2978,22 @@ export function DetailPane({
     return null
   }
 
+  // Build 6 (0150/0151): a task dropped on another row, by its bar or by the
+  // grip in the label column. Grouped by phase the drop changes the task's
+  // phase, one of its own fields, so it follows the task's own gate as its
+  // bar's dates do (a reviewer's own task: tasks_update's own-task arm).
+  // Grouped by an asset, scene, shot, level or experience it changes the
+  // task's items, which stay the entity gate's (canWrite); grouped by team
+  // there is no drop.
+  const canDropTask = (task) => !!onMoveTaskToPhase
+    && (groupBy === 'phase' && taskMove ? taskMove.canMove(task) : canWrite)
+
   function startTaskDrag(e, task) {
     // Reparenting a task writes phase_id. Same reasoning as
     // makeBackgroundMouseDown: a gesture cannot be greyed, so it is withdrawn.
     // VW1m (2026-10-16): and where a drop takes nothing (grouped by team,
     // no handler is given), there is no drag to start.
-    if (!canWrite || !onMoveTaskToPhase) return
+    if (!canDropTask(task)) return
     if (e.button !== 0) return
     // preventDefault here is CRITICAL: it blocks the browser's
     // default text-selection drag behavior so our mousemove
@@ -3182,6 +3194,9 @@ export function DetailPane({
             const isHoverTarget =
               dropTargetId != null && reparentHoverPhaseId === dropTargetId
             const isTaskRow = r.kind === 'task' && !!r.task
+            // Build 6: a task row's click edits what its task's gate lets this
+            // person change (a reviewer's own task), as the task window does.
+            const taskWritable = isTaskRow && (taskMove ? taskMove.canMove(r.task) : canWrite)
             return (
               <div
                 key={r.key}
@@ -3189,7 +3204,7 @@ export function DetailPane({
                 draggable={false}
                 className="relative flex items-center transition-colors rb-tl-row"
                 data-shape={r.kind !== 'phase' ? 'task' : r.isSubgroup ? 'subgroup' : 'phase'}
-                data-grab={isTaskRow && canWrite && onMoveTaskToPhase ? 'true' : 'false'}
+                data-grab={isTaskRow && canDropTask(r.task) ? 'true' : 'false'}
                 data-drop-hover={isHoverTarget ? 'true' : 'false'}
                 data-hover={hoverRowKey === r.key ? 'true' : 'false'}
                 style={{
@@ -3208,8 +3223,8 @@ export function DetailPane({
                   // 2026-10-02: it reads as not assigned, its link kept).
                   // VW1m (2026-10-16): a drop moves it to another row of any
                   // grouping but team's (a phase, or a row's items).
-                  ? ([r.tooltip, canWrite
-                      ? (onMoveTaskToPhase ? 'Click to edit · drag to move to another row' : 'Click to edit')
+                  ? ([r.tooltip, taskWritable
+                      ? (canDropTask(r.task) ? 'Click to edit · drag to move to another row' : 'Click to edit')
                       // S5d: "Click to view" only where a click opens the task.
                       : (onEditTask ? 'Click to view' : null)].filter(Boolean).join('\n') || undefined)
                   // A scene or shot row (group by scene): its name and the
@@ -3635,6 +3650,7 @@ export function DetailPane({
                       writeReason={writeReason}
                       canMove={taskMove ? taskMove.canMove(r.task) : canWrite}
                       moveReason={taskMove ? taskMove.reasonFor(r.task) : writeReason}
+                      canDrop={canDropTask(r.task)}
                     />
                   )}
                 </div>
@@ -4341,10 +4357,11 @@ function DetailBar({
   canWrite = true, writeReason = null,
   // Build 6 (0150/0151): moving and resizing the bar — its own dates — and
   // the sentence when that is refused. A task bar is handed its task's gate
-  // (a reviewer's own task moves); a phase's is canWrite. Everything else the
-  // bar does stays canWrite: the dependency grip, a drop on another row, and
-  // widening the phase a dragged task left.
-  canMove = canWrite, moveReason = writeReason,
+  // (a reviewer's own task moves); a phase's is canWrite. A drop on another
+  // row is `canDrop`, DetailPane's canDropTask (grouped by phase the task's
+  // gate, by an item kind canWrite). Everything else the bar does stays
+  // canWrite: the dependency grip and widening the phase a dragged task left.
+  canMove = canWrite, moveReason = writeReason, canDrop = canWrite,
 }) {
   if (!dayToX) dayToX = (d) => d * dayPx
   // Live drag state — kept local so parent doesn't re-render
@@ -4445,10 +4462,11 @@ function DetailBar({
     // Track which phase row the cursor is currently over so we can
     // reparent the task on release if it ended up over a different
     // phase. Only relevant for task bars in move mode.
-    // Build 6: a drop on another row changes the task's phase or its items,
-    // which only the entity gate writes (canWrite), whoever may move its dates.
+    // Build 6: a drop on another row changes the task's phase (grouped by
+    // phase: its own field, the task's gate) or its items (the entity gate):
+    // canDrop says which, from DetailPane.
     const canReparent =
-      canWrite && !phaseStyle && row.task && mode === 'move' &&
+      canDrop && !phaseStyle && row.task && mode === 'move' &&
       typeof findPhaseIdAtPoint === 'function' &&
       typeof onMoveTaskToPhase === 'function'
     let lastHoverPhaseId = null
