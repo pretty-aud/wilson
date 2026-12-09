@@ -82,6 +82,17 @@ function pageOf(row) {
   }
 }
 
+// The door's page (personal_note_read_as_admin) comes as bytes once 0148 is
+// in: supabase-js gives "\x" and the page's UTF-8 bytes in hex. Before 0148
+// it is text. Either way, the page's words.
+const HEX_BYTES = /^\\x(?:[0-9a-fA-F]{2})*$/
+function doorText(body) {
+  if (typeof body !== 'string' || !HEX_BYTES.test(body)) return body
+  const bytes = new Uint8Array((body.length - 2) / 2)
+  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(body.slice(2 + i * 2, 4 + i * 2), 16)
+  return new TextDecoder('utf-8').decode(bytes)
+}
+
 // A save's answer. Its text only when the database gave one: a save that
 // came back without it keeps the words that were sent, never empty ones.
 function savedOf(row) {
@@ -207,7 +218,7 @@ export function createNotesApi(getClient = () => supabase) {
       })
       if (error) throw notesError(error, 'read')
       const row = Array.isArray(data) ? data[0] : data
-      return row ? pageOf(row) : null
+      return row ? pageOf({ ...row, body: doorText(row.body) }) : null
     },
 
     /** A project's history: the project row and its commercial side, newest first. */

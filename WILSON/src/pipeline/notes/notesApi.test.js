@@ -112,6 +112,16 @@ describe('My notes and the door', () => {
     expect(await api.readPageAsAdmin(P, U)).toBeNull()
     expect(queries[0]).toMatchObject({ rpc: 'personal_note_read_as_admin', args: { p_project: P, p_user: U } })
   })
+  it('the door\'s page as bytes (bytea, from 0148) or as text (before it): the same words, accents and an empty page included', async () => {
+    const words = 'Ask Zoë about the second camera.\nCafé at 9.'
+    const hex = '\\x' + [...new TextEncoder().encode(words)].map((b) => b.toString(16).padStart(2, '0')).join('')
+    const asBytes = apiWith(() => ({ data: [{ body: hex, revision: 3, updated_at: 't' }], error: null })).api
+    expect(await asBytes.readPageAsAdmin(P, U)).toMatchObject({ body: words, revision: 3 })
+    const asText = apiWith(() => ({ data: [{ body: words, revision: 3, updated_at: 't' }], error: null })).api
+    expect((await asText.readPageAsAdmin(P, U)).body).toBe(words)
+    const empty = apiWith(() => ({ data: [{ body: '\\x', revision: 1, updated_at: 't' }], error: null })).api
+    expect((await empty.readPageAsAdmin(P, U)).body).toBe('')
+  })
   it('who keeps a page: personal_note_list_for_admin, ids only', async () => {
     const { api } = apiWith(() => ({ data: [{ user_id: U, revision: 2, updated_at: 't' }], error: null }))
     expect(await api.listPagesForAdmin(P)).toEqual([{ userId: U, revision: 2, updatedAt: 't' }])
