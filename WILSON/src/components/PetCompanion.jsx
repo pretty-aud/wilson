@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { PetSprite, EggSprite, DreamCloud, PET_BREEDS } from './sprites/index'
 import AnswerLink from './AnswerLink'
+import PetReminders from './PetReminders'
 
 export default function PetCompanion({
   petData, companionOpen, onCompanionToggle,
@@ -166,6 +167,7 @@ export default function PetCompanion({
                 <span>Sign in to your workspace to {agentMode ? 'use the agent' : `chat with ${name}`}.</span>
               </div>
             )}
+            <PetReminders enabled={!isEgg && !aiUnavailable} isDarkPage={isDarkPage} />
             {!isEgg && activeMessages.length === 0 && !aiUnavailable && (
               <div className="text-center py-6 text-sm font-mono" style={{ color: accent, opacity: 0.3 }}>
                 {agentMode ? `Tell ${name} what to edit or create` : `Say hello to ${name}!`}
