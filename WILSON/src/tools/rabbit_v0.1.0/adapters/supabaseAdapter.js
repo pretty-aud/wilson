@@ -3617,9 +3617,19 @@ export function supabaseAdapter() {
     },
 
     // ── Task links (free URLs) ────────────────────────────────
+    // Build 6 (OUTSTANDING M2-L2): only the table's own four a client writes —
+    // id, task_id, label, url. The provider's row carries project_id (the
+    // Local Server builds its URL from it), and a loaded row carries the
+    // `task` embed and created_at; task_links has no project_id column, so
+    // sent whole the insert was refused (PGRST204, measured on wilson-dev).
+    // A key the row does not hold stays out (an absent label is not a null).
     async upsertTaskLink(link) {
       const client = await requireClient();
-      return unwrap(await client.from('task_links').upsert(sanitize(link, ['created_at'])).select().single());
+      const row = {};
+      for (const key of ['id', 'task_id', 'label', 'url']) {
+        if (link && Object.prototype.hasOwnProperty.call(link, key)) row[key] = link[key];
+      }
+      return unwrap(await client.from('task_links').upsert(row).select().single());
     },
     async deleteTaskLink(id) {
       const client = await requireClient();

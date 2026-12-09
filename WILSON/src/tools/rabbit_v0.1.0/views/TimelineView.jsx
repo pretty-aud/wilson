@@ -70,6 +70,8 @@ import { useRosterMembers } from '../../../components/TeamMembers/useRosterMembe
 // useProjectAccess assembles the gate context — including `ready`, which must
 // never be omitted; see its header.
 import { useProjectAccess } from '../state/useProjectAccess'
+import { usePermissions } from '../../../permissions/usePermissions'
+import { canWorkOnTask, taskWorkDeniedReason } from '../../../permissions/projectRoleMatrix'
 import GatedAction from '../../../permissions/GatedAction'
 import FileManager from '../components/FileManager'
 import TaskDetailPopup from '../components/TaskDetailPopup'
@@ -280,7 +282,11 @@ export default function TimelineView({ settings, patchSettings, holidays, pageAc
   // for every pane (F2: viewing is read-only — no drag, no create, no inline
   // edit, no delete), with the reason in the words above. The project's own
   // gate is `projectCanWrite`; the read-only strip below says IT, not the view.
-  const { canWrite: projectCanWrite, writeReason: projectWriteReason } = useProjectAccess()
+  const { canWrite: projectCanWrite, writeReason: projectWriteReason, gateCtx } = useProjectAccess()
+  // Build 6 (0150/0151): the signed-in person, for the task editor's
+  // per-task gate (canWorkOnTask, below the editor's state).
+  const { userId: permsUserId } = usePermissions()
+  const userId = ctx?.authUserId || permsUserId || null
 
   // ── Viewing a bid version (post-overhaul S5d, step 2) ─────────────────────
   // F2's first sentence: "viewing a version is read-only". Choosing a version
@@ -472,6 +478,22 @@ export default function TimelineView({ settings, patchSettings, holidays, pageAc
   // Ruling 38's "Recently deleted" panel for key dates.
   const [trashOpen, setTrashOpen] = useState(false)
   const closeEditor = () => setEditor(null)
+  // Build 6 (0150/0151): the editor on ONE existing task gates that task's
+  // fields by canWorkOnTask (a reviewer's own task is theirs to change),
+  // standing down as canWrite does while a bid version is viewed or a step
+  // runs. Creating a task and deleting one stay canWrite (the entity gate).
+  // (Existing tasks open the task window today, openEditTask below, so this
+  // is the editor's own rule for the day one opens here.)
+  const editorTask = editor?.mode === 'task' && editor.taskId
+    ? (liveTasks.find(t => t.id === editor.taskId) || null)
+    : null
+  const canWorkEditorTask = !!editorTask && !viewing && !versionStepRunning
+    && (projectCanWrite || canWorkOnTask(gateCtx, editorTask, userId))
+  const editorTaskReason = !editorTask ? null
+    : viewing ? VIEWING_READ_ONLY
+    : versionStepRunning ? VERSION_STEP_RUNNING
+    : projectCanWrite ? null
+    : taskWorkDeniedReason(gateCtx, editorTask, userId)
 
   // Shared task-detail popup (same component used in Tasks tab)
   const [detailTaskId, setDetailTaskId] = useState(null)
@@ -1432,8 +1454,10 @@ export default function TimelineView({ settings, patchSettings, holidays, pageAc
           phases={phases}
           ctx={ctx}
           onClose={closeEditor}
-          canWrite={canWrite}
-          writeReason={writeReason}
+          canWrite={editorTask ? canWorkEditorTask : canWrite}
+          writeReason={editorTask ? editorTaskReason : writeReason}
+          entityWrite={canWrite}
+          entityReason={writeReason}
         />
       )}
 
@@ -4823,7 +4847,16 @@ function PhaseExtendModal({ pendingExtend, onCancel, onClampTask, onExtendPhase 
 // everything; it is inert, it says why at the top, and Save/Delete are greyed
 // with the reason. The three CREATE funnels are refused earlier — a blank form
 // nobody can save has nothing to read.
-function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, writeReason = null }) {
+//
+// Build 6 (0150/0151): two gates. `canWrite` / `writeReason` are the FORM's —
+// its fields, Save and the read-only strip. For one existing task the
+// Timeline hands canWorkOnTask for that task (a reviewer's own task is
+// theirs to change); for a new task and every other mode (phase, key date,
+// asset), the entity gate as before. `entityWrite` / `entityReason` are the
+// entity gate's alone: Delete, and an existing task's Assigned To (handing
+// it to someone else), which a reviewer may not do even on their own task.
+// Exported for timelineTaskEditorGate.test.jsx.
+export function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, writeReason = null, entityWrite = canWrite, entityReason = writeReason }) {
   const [draft, setDraft] = useState(editor.draft)
   const guard = useDependencyStatusGuard(ctx)
   const [saving, setSaving] = useState(false)
@@ -5002,7 +5035,10 @@ function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, wri
           status:             draft.status || 'waiting_to_start',
         }
         if (editor.taskId) {
-          await ctx.updateTask(editor.taskId, payload)
+          // Build 6: handing the task on is the entity gate's; without it
+          // the save carries the task's own fields only.
+          await ctx.updateTask(editor.taskId, entityWrite ? payload
+            : Object.fromEntries(Object.entries(payload).filter(([k]) => k !== 'assignee_id')))
         } else {
           await ctx.addTask(Object.keys(items).length ? { ...payload, items } : payload)
         }
@@ -5036,7 +5072,8 @@ function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, wri
   }
 
   function handleDelete() {
-    if (!canWrite) { setError(writeReason); return }
+    // Build 6: deleting is the entity gate's in every mode.
+    if (!entityWrite) { setError(entityReason); return }
     setError(null)
     const ask = DELETE_ASK[editor.mode]
     if (!ask?.id) { onClose(); return }
@@ -5054,7 +5091,7 @@ function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, wri
 
   async function performDelete() {
     setAskDelete(null)
-    if (!canWrite) { setError(writeReason); return }
+    if (!entityWrite) { setError(entityReason); return }
     setSaving(true)
     setError(null)
     try {
@@ -5504,9 +5541,14 @@ function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, wri
                   />
                 </Field>
                 <Field label="Assigned To">
+                  {/* Build 6: handing an existing task to someone else is
+                      the entity gate's, even where its other fields are the
+                      reader's to change (a reviewer's own task). */}
                   <select
                     value={draft.assignee_id || ''}
                     onChange={(e) => patch('assignee_id', e.target.value)}
+                    disabled={isEditingExisting && !entityWrite}
+                    title={isEditingExisting && !entityWrite ? (entityReason || undefined) : undefined}
                     className="w-full px-3 py-2 text-dense rounded-control focus:ring-2 focus:ring-orange-500"
                     style={{ backgroundColor: '#1c1917', color: '#f4a261', border: '1px solid #44403c' }}
                   >
@@ -5601,7 +5643,7 @@ function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = true, wri
           style={{ borderTop: '1px solid #44403c', backgroundColor: '#1c1917' }}
         >
           {isEditingExisting && (
-            <GatedAction allowed={canWrite} reason={writeReason}>
+            <GatedAction allowed={entityWrite} reason={entityReason}>
               <button
                 type="button"
                 onClick={handleDelete}

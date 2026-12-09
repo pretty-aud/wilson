@@ -33,7 +33,7 @@
 // popup, day-rate math comes from rate_card_entries which are RLS-empty
 // for the 'user' role — the DB is the gate, and this surface adds nothing.
 
-import { useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import {
   Table2, Columns3, LayoutGrid, Search, ChevronDown, ChevronUp,
   X, RefreshCw, CloudOff, ListChecks, AlertTriangle, Plus,
@@ -46,7 +46,7 @@ import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
 import { removalQuestion } from '../../tools/rabbit_v0.1.0/state/versionWords'
 import { usePermissions } from '../../permissions/usePermissions'
 import { offlineSentence } from '../../cloud/ConnectionLostBanner'
-import { canOnProject } from '../../permissions/projectRoleMatrix'
+import { canOnProject, canWorkOnTask, projectActionDeniedReason, taskWorkDeniedReason } from '../../permissions/projectRoleMatrix'
 import {
   TASK_STATUSES, PRIORITIES, GROUP_OPTIONS, SORT_OPTIONS, FILTER_FIELDS,
   TASK_COLUMNS, applyTaskFilters, applyTaskSort, groupTasks, buildGroupPatch,
@@ -82,7 +82,8 @@ function DateValue({ value }) {
 // caret glyphs competing with the data. The caret is drawn by dashboard.css
 // now and revealed on row hover or focus-within; the control is unchanged and
 // every option stays equally reachable.
-function CellSelect({ value, options, onChange, disabled, label, tone }) {
+// Build 6: a disabled cell says why (`reason`), as a greyed control does.
+function CellSelect({ value, options, onChange, disabled, reason, label, tone }) {
   return (
     <span className="dash-cell-editor">
       <select
@@ -90,7 +91,7 @@ function CellSelect({ value, options, onChange, disabled, label, tone }) {
         value={value}
         disabled={disabled}
         aria-label={label}
-        title={disabled ? undefined : label}
+        title={disabled ? (reason || undefined) : label}
         data-tone={tone}
         onChange={e => onChange(e.target.value)}
         onClick={e => e.stopPropagation()}
@@ -104,7 +105,7 @@ function CellSelect({ value, options, onChange, disabled, label, tone }) {
 const STATUS_OPTIONS = TASK_STATUSES.map(s => ({ value: s, label: statusLabel(s) }))
 const PRIORITY_OPTIONS = PRIORITIES.map(p => ({ value: p, label: fmt(p) }))
 
-function StatusCell({ value, onChange, disabled }) {
+function StatusCell({ value, onChange, disabled, reason }) {
   const v = value || 'waiting_to_start'
   return (
     <span className="dash-cell-status">
@@ -117,13 +118,14 @@ function StatusCell({ value, onChange, disabled }) {
         options={STATUS_OPTIONS}
         onChange={onChange}
         disabled={disabled}
+        reason={reason}
         label="Status"
       />
     </span>
   )
 }
 
-function PriorityCell({ value, onChange, disabled }) {
+function PriorityCell({ value, onChange, disabled, reason }) {
   const v = value || 'medium'
   return (
     <CellSelect
@@ -131,6 +133,7 @@ function PriorityCell({ value, onChange, disabled }) {
       options={PRIORITY_OPTIONS}
       onChange={onChange}
       disabled={disabled}
+      reason={reason}
       label="Priority"
       tone={priorityTone(v)}
     />
@@ -190,15 +193,34 @@ export default function DashboardTasksView() {
   // write affordance on the dashboard is absent at first paint. Found by
   // writeGate.test.js, not by anyone using the screen: the people testing it
   // all had permission, so the only visible symptom was a brief flicker.
-  const canWriteTask = useMemo(() => (task) => {
-    if (!task) return false
-    return canOnProject({
+  //
+  // Build 6 (0150/0151): and `noRoles`, which was missing too. The Local
+  // Server has no roles and no roster, so since 0151 (a project with no team
+  // is closed to company users) a context without it reads every write there
+  // as denied. This page spans projects, so it cannot take the open
+  // project's context from useProjectAccess(); it builds each project's here,
+  // in ONE place, with the same fields. A row, a card's drag and the window
+  // follow canWorkOnTask: a reviewer's OWN task (its assignee is them) is
+  // theirs to change; anyone else's needs a manager or member seat.
+  const noRoles = rabbit?.adapterMode === 'local_server'
+  const gateCtxOf = useCallback((projectId) => {
+    const gateCtx = {
       appRole,
-      projectRole: mt.myRoleByProject[task.project_id] ?? null,
-      isStaffed: !!mt.staffedByProject[task.project_id],
+      projectRole: mt.myRoleByProject[projectId] ?? null,
+      isStaffed: !!mt.staffedByProject[projectId],
       ready: permsReady,
-    }, 'project.entity.write')
-  }, [appRole, permsReady, mt.myRoleByProject, mt.staffedByProject])
+      noRoles,
+    }
+    return gateCtx
+  }, [appRole, permsReady, noRoles, mt.myRoleByProject, mt.staffedByProject])
+  const canWriteTask = useCallback(
+    (task) => !!task && canWorkOnTask(gateCtxOf(task.project_id), task, mt.userId),
+    [gateCtxOf, mt.userId],
+  )
+  const taskReason = useCallback(
+    (task) => (task ? taskWorkDeniedReason(gateCtxOf(task.project_id), task, mt.userId) : null),
+    [gateCtxOf, mt.userId],
+  )
 
   // Synthetic per-project ctx for TaskDetailPopup. The popup reads data
   // and calls updateTask/deleteTask — nothing else. No *_enabled flags and
@@ -208,7 +230,17 @@ export default function DashboardTasksView() {
   const popupCtx = useMemo(() => {
     if (!detailTask) return null
     const pid = detailTask.project_id
+    // Build 6: the window's gate is THIS task's project's, in
+    // useProjectAccess()'s shape. Without it the window took the context of
+    // whatever project is open in R.A.B.B.I.T. (TaskDetailPopup reads
+    // `projectAccess` before its own).
+    const gateCtx = gateCtxOf(pid)
     return {
+      projectAccess: {
+        gateCtx,
+        canWrite: canOnProject(gateCtx, 'project.entity.write'),
+        writeReason: projectActionDeniedReason(gateCtx, 'project.entity.write'),
+      },
       tasks: mt.tasks,
       // assets/phases stay EMPTY on purpose: a populated assets list mounts
       // the FileManager left column (active-project writes), and the phase
@@ -244,7 +276,7 @@ export default function DashboardTasksView() {
         return false
       },
     }
-  }, [detailTask, mt])
+  }, [detailTask, mt, gateCtxOf])
 
   const dragEditable = buildGroupPatch(groupBy, '__probe__') !== null
 
@@ -406,7 +438,7 @@ export default function DashboardTasksView() {
               : 'No task matches the current search and filters.'}
           />
         ) : viewMode === 'table' ? (
-          <TaskTable groups={groups} groupBy={groupBy} mt={mt} onOpen={setDetailTaskId} dragEditable={dragEditable} canWriteTask={canWriteTask} />
+          <TaskTable groups={groups} groupBy={groupBy} mt={mt} onOpen={setDetailTaskId} dragEditable={dragEditable} canWriteTask={canWriteTask} taskReason={taskReason} />
         ) : viewMode === 'kanban' ? (
           <KanbanBoard groups={groups} groupBy={groupBy} mt={mt} onOpen={setDetailTaskId} dragEditable={dragEditable} canWriteTask={canWriteTask} />
         ) : (
@@ -567,7 +599,7 @@ function FilterPanel({ filters, setFilters, projectsById }) {
 }
 
 // ── Table ───────────────────────────────────────────────────
-function TaskTable({ groups, groupBy, mt, onOpen, dragEditable, canWriteTask }) {
+function TaskTable({ groups, groupBy, mt, onOpen, dragEditable, canWriteTask, taskReason }) {
   return (
     // The table pads its own cells and its rows must reach the hairline on
     // every side, so the card does not pad (F2's Team Members pattern).
@@ -591,6 +623,7 @@ function TaskTable({ groups, groupBy, mt, onOpen, dragEditable, canWriteTask }) 
             onOpen={onOpen}
             droppable={dragEditable}
             canWriteTask={canWriteTask}
+            taskReason={taskReason}
           />
         ))}
       </Table>
@@ -598,7 +631,7 @@ function TaskTable({ groups, groupBy, mt, onOpen, dragEditable, canWriteTask }) 
   )
 }
 
-function TableGroup({ group, groupBy, mt, onOpen, droppable, canWriteTask }) {
+function TableGroup({ group, groupBy, mt, onOpen, droppable, canWriteTask, taskReason }) {
   const dragCountRef = useRef(0)
   const [dragOver, setDragOver] = useState(false)
 
@@ -662,14 +695,16 @@ function TableGroup({ group, groupBy, mt, onOpen, droppable, canWriteTask }) {
             <StatusCell
               value={task.status}
               disabled={!canWriteTask(task)}
-              onChange={v => mt.patchTask(task.id, { status: v }).catch(() => {})}
+              reason={taskReason?.(task)}
+              onChange={v => { if (canWriteTask(task)) mt.patchTask(task.id, { status: v }).catch(() => {}) }}
             />
           </Td>
           <Td>
             <PriorityCell
               value={task.priority}
               disabled={!canWriteTask(task)}
-              onChange={v => mt.patchTask(task.id, { priority: v }).catch(() => {})}
+              reason={taskReason?.(task)}
+              onChange={v => { if (canWriteTask(task)) mt.patchTask(task.id, { priority: v }).catch(() => {}) }}
             />
           </Td>
           <Td><RoleBadge role={myRoleOnTask(task, mt.userId)} /></Td>
