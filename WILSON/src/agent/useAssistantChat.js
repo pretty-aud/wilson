@@ -33,7 +33,30 @@ export const CHAT_WORDS = Object.freeze({
   needsCloud: 'The assistant works with your company\'s cloud workspace. Switch R.A.B.B.I.T. to the Supabase adapter (App settings, Storage) to use it.',
   undoing: 'Taking it back...',
   tooLong: `That message is over ${TEXT_MAX.toLocaleString('en-US')} characters. Make it shorter, or attach it as a file.`,
+  lateReply: (quote) => `The reply to "${quote}" came after New session.`,
+  lateCut: (quote) => `The reply to "${quote}" stopped after New session, and some changes may have been made. Check what changed before asking again.`,
 })
+
+/**
+ * A reply that arrives after New session: the turn may still have changed
+ * things. What it saved stays on screen with its Undo, as a note of the box's
+ * own that never goes into the new conversation's history; anything else of
+ * it is dropped.
+ */
+function lateNote(r, message) {
+  const chars = Array.from(String(message || ''))
+  const quote = chars.length > 60 ? `${chars.slice(0, 60).join('')}...` : chars.join('')
+  if (r?.ok) {
+    const d = r.done || {}
+    const changes = Array.isArray(d.changes) ? d.changes : []
+    if (!changes.length) return null
+    return { id: newId(), role: 'assistant', local: true, content: CHAT_WORDS.lateReply(quote), changes, undo: d.undo && d.undo.turn ? d.undo : null }
+  }
+  if (r?.code === 'broken' || r?.code === 'timeout') {
+    return { id: newId(), role: 'assistant', local: true, content: CHAT_WORDS.lateCut(quote) }
+  }
+  return null
+}
 
 /** What is open on screen, for "this project": R.A.B.B.I.T.'s project, or a Pipeline panel. */
 export function openItemFor({ page, rabbitProjectId, pipelineItem } = {}) {
@@ -153,7 +176,13 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
         ...(material.length ? { material } : {}),
       }
       const r = await turn(body)
-      if (gone()) return false
+      if (personChangesRef.current !== asked) return false
+      if (conversationRef.current !== conv) {
+        const late = lateNote(r, message)
+        if (late) setMessages((list) => [...list, late])
+        if (r.ok) reloadWhatChanged(r.done?.reload)
+        return false
+      }
       if (!r.ok) {
         const cut = r.code === 'broken' || r.code === 'timeout'
         if (cut) {
