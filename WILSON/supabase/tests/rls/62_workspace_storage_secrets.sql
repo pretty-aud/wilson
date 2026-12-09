@@ -171,8 +171,8 @@ SELECT set_config('request.jwt.claims', jsonb_build_object(
 )::text, true);
 
 SELECT is(
-  public.can_presign_project_write('aaaa1111-0000-0000-0000-000000000001'),
-  true, 'a member may presign writes for an UNSTAFFED project (0013''s arm, evaluated)');
+  COALESCE(public.can_presign_project_write('aaaa1111-0000-0000-0000-000000000001'), false),
+  false, '0151: a company user may NOT presign writes for an UNSTAFFED project (the no-team rule)');
 
 -- Staff the project with someone else, and the same member is refused: the
 -- brief's "refused for a project the caller cannot write". The staffing

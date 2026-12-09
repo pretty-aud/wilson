@@ -97,9 +97,9 @@ SELECT set_config(
 SELECT set_config('role', 'authenticated', true);
 
 SELECT is(
-  public.can_write_project('aaaa1111-0000-0000-0000-000000000501'),
-  true,
-  'unstaffed project is writable by any active member'
+  COALESCE(public.can_write_project('aaaa1111-0000-0000-0000-000000000501'), false),
+  false,
+  '0151: an unstaffed project is NOT writable by a company user with no seat (admins and company managers only)'
 );
 
 SELECT throws_ok(
@@ -373,12 +373,14 @@ WITH upd AS (
 SELECT is((SELECT count(*)::int FROM upd), 0,
           'reviewer UPDATE on tasks matches 0 rows');
 
+-- 0151: a reviewer creates assets (can_write_production_items); phases stay
+-- the central rule's, so the refusal is probed there.
 SELECT throws_ok(
-  $$INSERT INTO public.assets (id, project_id, name)
+  $$INSERT INTO public.phases (id, project_id, name)
     VALUES ('aaaa1111-0000-0000-0000-00000000a502',
-            'aaaa1111-0000-0000-0000-000000000501', 'Reviewer Asset')$$,
-  'new row violates row-level security policy for table "assets"',
-  'reviewer cannot INSERT assets'
+            'aaaa1111-0000-0000-0000-000000000501', 'Reviewer Phase')$$,
+  'new row violates row-level security policy for table "phases"',
+  'reviewer cannot INSERT phases'
 );
 
 INSERT INTO public.comments (id, entity_type, entity_id, body)
@@ -561,8 +563,15 @@ SELECT throws_ok(
 
 -- ── probe 25: entities cannot be moved INTO a gated project ──────────────
 -- assets_update's WITH CHECK re-runs can_write_project on the NEW row's
--- project; user_c can write unstaffed project_a but holds no seat on the
--- staffed scratch project.
+-- project; user_c can write project_a (a member seat since 0151, which closed
+-- a project with no team to company users) but holds no seat on the staffed
+-- scratch project.
+SELECT set_config('request.jwt.claims', '{}', true);
+RESET ROLE;
+-- 0151: a project with no team is closed to company users; seat who writes.
+INSERT INTO public.project_members (project_id, user_id, project_role) VALUES
+  ('aaaa1111-0000-0000-0000-000000000001', 'cccccccc-cccc-cccc-cccc-cccccccccccc', 'member');
+
 SELECT set_config(
   'request.jwt.claims',
   jsonb_build_object(
