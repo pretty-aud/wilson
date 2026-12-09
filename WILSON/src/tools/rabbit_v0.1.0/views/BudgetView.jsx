@@ -49,7 +49,7 @@ import { useExpenses } from '../../../components/Expenses/useExpenses'
 import { useBudgetLines, COLUMN_MODES } from '../../../components/Budget/useBudgetLines'
 import { useTeamMembers } from '../../../components/TeamMembers/useTeamMembers'
 import { useProjectRateOverrides } from '../../../components/Budget/useProjectRateOverrides'
-import { buildRoleRates, projectBudgetSettings, bidTotals, lineMoney, agencyPctOnSwitchOn, round2 } from '../../../components/Budget/budgetMath'
+import { buildRoleRates, projectBudgetSettings, bidTotals, lineMoney, agencyPctOnSwitchOn, round2, topsheetFigures } from '../../../components/Budget/budgetMath'
 import CurrencyDisplay, { formatMoney, formatTenths } from '../components/CurrencyDisplay'
 import CrewTeamTab from './budget/CrewTeamTab'
 import TalentTab from './budget/TalentTab'
@@ -898,101 +898,11 @@ function TopsheetRollup({ budgetHook, project, currency, tasks, rateCard, teamMe
   const settings = useMemo(() => projectBudgetSettings(project), [project])
   const { agencyEnabled } = settings
 
-  // ── Crew/Team: derived from team members + rate card + tasks ──
-  // A member is priced by their own entry on the card in use; a member with
-  // none has no role here, so no rate (F2's follow-up removed a role-rate
-  // map nothing reached; OUTSTANDING F2-02 records the roles left out).
-  const crewData = useMemo(() => {
-    const bidDaysByRole = {}
-    for (const t of (tasks || [])) {
-      const slug = t.assigned_role_slug
-      if (slug) bidDaysByRole[slug] = (bidDaysByRole[slug] || 0) + Number(t.bid_days || 0)
-    }
-    const deptMap = {}
-    for (const m of (teamMembers || [])) {
-      // Look up role via rate card entry (role_slug is on rate card, not on member)
-      const memberEntry = (rateCard?.entries || []).find(e => e.member_id === m.id)
-      const roleSlug = memberEntry?.role_slug
-      const rate = memberEntry ? Number(memberEntry.wage || memberEntry.day_rate || 0) : 0
-      const days = roleSlug ? Number(bidDaysByRole[roleSlug] || 0) : 0
-      // Every project-team member gets a department bucket (even at zero)
-      const dept = m.department || 'Uncategorized'
-      if (!deptMap[dept]) deptMap[dept] = { department: dept, subtotal: 0, agencyFee: 0, bidTotal: 0, actualTotal: 0 }
-      const sub = rate * days
-      const memberLine = lines.find(l => l.team_member_id === m.id && l.sheet === 'crew')
-      const { agencyFee, bidTotal } = lineMoney(sub, memberLine, settings)
-      deptMap[dept].subtotal += sub
-      deptMap[dept].agencyFee += agencyFee
-      deptMap[dept].bidTotal += bidTotal
-    }
-    // Actuals from crew budget lines
-    for (const line of lines.filter(l => l.sheet === 'crew' && !l.is_section_header)) {
-      const dept = line.department || 'Uncategorized'
-      if (!deptMap[dept]) deptMap[dept] = { department: dept, subtotal: 0, agencyFee: 0, bidTotal: 0, actualTotal: 0 }
-      const comp = lineComputations[line.id]
-      if (comp) deptMap[dept].actualTotal += comp.actualTotal
-    }
-    const departments = Object.values(deptMap).filter(d => d.bidTotal > 0 || d.actualTotal > 0).sort((a, b) => b.bidTotal - a.bidTotal)
-    const total = departments.reduce((acc, d) => ({
-      subtotal: acc.subtotal + d.subtotal, agencyFee: acc.agencyFee + d.agencyFee,
-      bidTotal: acc.bidTotal + d.bidTotal, actualTotal: acc.actualTotal + d.actualTotal,
-    }), { subtotal: 0, agencyFee: 0, bidTotal: 0, actualTotal: 0 })
-    return { departments, total }
-  }, [teamMembers, rateCard?.entries, tasks, lines, lineComputations, settings])
-
-  // ── Talent: from budget lines (grouped by talent_type) ──
-  const talentData = useMemo(() => {
-    const TALENT_TYPE_PLURAL = {
-      actor:            'Actors',
-      voice_actor:      'Voice actors',
-      extra:            'Extras',
-      background:       'Backgrounds',
-      stunt_performer:  'Stunt performers',
-      motion_capture:   'Motion capture performers',
-      other:            'Others',
-    }
-    const typeMap = {}
-    for (const line of lines.filter(l => l.sheet === 'talent' && !l.is_section_header)) {
-      const type = line.talent_type || 'other'
-      const label = TALENT_TYPE_PLURAL[type] || 'Others'
-      if (!typeMap[type]) typeMap[type] = { type, label, subtotal: 0, agencyFee: 0, bidTotal: 0, actualTotal: 0 }
-      const comp = lineComputations[line.id]
-      if (comp) {
-        typeMap[type].subtotal += comp.subtotal
-        typeMap[type].agencyFee += comp.agencyFee
-        typeMap[type].bidTotal += comp.bidTotal
-        typeMap[type].actualTotal += comp.actualTotal
-      }
-    }
-    const types = Object.values(typeMap).sort((a, b) => b.bidTotal - a.bidTotal)
-    const total = types.reduce((acc, d) => ({
-      subtotal: acc.subtotal + d.subtotal, agencyFee: acc.agencyFee + d.agencyFee,
-      bidTotal: acc.bidTotal + d.bidTotal, actualTotal: acc.actualTotal + d.actualTotal,
-    }), { subtotal: 0, agencyFee: 0, bidTotal: 0, actualTotal: 0 })
-    return { types, departments: types, total }
-  }, [lines, lineComputations])
-
-  // ── Expenses: from expenses system ──
-  // Their agency fee is the project's, on their estimate (her answer to
-  // walkthrough 91's F2 Q3: the client estimate carries it too).
-  const expenseData = useMemo(() => {
-    const list = expensesHook?.expenses || []
-    const estimated = list.reduce((s, e) => s + (Number(e.estimated_cost) || 0), 0)
-    const actual = list.reduce((s, e) => s + (Number(e.actual_cost) || 0), 0)
-    const { agencyFee, bidTotal } = lineMoney(estimated, null, settings)
-    return { estimated, agencyFee, bidTotal, actual, count: list.length }
-  }, [expensesHook?.expenses, settings])
-
-  // Grand totals
-  const grand = {
-    subtotal: crewData.total.subtotal + talentData.total.subtotal + expenseData.estimated,
-    agencyFee: crewData.total.agencyFee + talentData.total.agencyFee + expenseData.agencyFee,
-    bidTotal: crewData.total.bidTotal + talentData.total.bidTotal + expenseData.bidTotal,
-    actualTotal: crewData.total.actualTotal + talentData.total.actualTotal + expenseData.actual,
-  }
-  grand.variance = grand.actualTotal - grand.bidTotal
-
-  const hasData = crewData.departments.length > 0 || talentData.departments.length > 0 || expenseData.count > 0
+  // The rollup is budgetMath's topsheetFigures (lifted from here, moved not
+  // rewritten: the deal card's R.A.B.B.I.T. figures read the same function).
+  const { crewData, talentData, expenseData, grand, hasData } = useMemo(() => topsheetFigures({
+    lines, lineComputations, tasks, rateCardEntries: rateCard?.entries, teamMembers, expenses: expensesHook?.expenses, settings,
+  }), [lines, lineComputations, tasks, rateCard?.entries, teamMembers, expensesHook?.expenses, settings])
 
   if (!hasData) {
     return (
