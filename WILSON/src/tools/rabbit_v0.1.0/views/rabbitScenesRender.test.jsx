@@ -30,6 +30,8 @@ import {
   buildShotListSnapshot,
 } from '../state/shotListModel'
 import { showDate } from '../dates'
+// 0151 (build 6): the rule's own sentences, to check the page shows them.
+import { projectActionDeniedReason } from '../../../permissions/projectRoleMatrix'
 
 // ScenesView's module graph reaches the cloud client and the permission hook
 // at import.
@@ -208,8 +210,9 @@ describe('surface 6a', () => {
     // NAME, STATUS, TIME OF DAY, TYPE, DESCRIPTION, RUNTIME and FRAMES; the
     // actions' blank column is gone (FX8: a row's buttons sit in its name
     // cell). The words are sentence case; the kit Th draws the Label step's
-    // capitals.
-    expect(ths.map(visibleLabel)).toEqual(['', '', '', '#', 'Name', 'Status', 'Time of day', 'Type', 'Description', 'Runtime', 'Frames'])
+    // capitals. 0150 (build 6): Assigned to after Status, where the backend
+    // keeps it (this context does not say it does not).
+    expect(ths.map(visibleLabel)).toEqual(['', '', '', '#', 'Name', 'Status', 'Assigned to', 'Time of day', 'Type', 'Description', 'Runtime', 'Frames'])
     expect(ths.filter((th) => th.getAttribute('data-numeric') === 'true').map(visibleLabel)).toEqual(['#', 'Runtime', 'Frames'])
     // A row: one cell per column, its figures right-aligned in the kit's numeric cell.
     const row = rowOf('Lighthouse, dawn')
@@ -229,7 +232,7 @@ describe('surface 6a', () => {
     const holder = nest.closest('tr.rb-scene-nest-row')
     expect(holder.previousElementSibling).toBe(rowOf('Lighthouse, dawn'))
     expect(holder.querySelector(':scope > td').getAttribute('colspan')).toBe(String(sceneTable().querySelectorAll('thead th').length))
-    expect(holder.querySelector(':scope > td').getAttribute('colspan')).toBe('11')
+    expect(holder.querySelector(':scope > td').getAttribute('colspan')).toBe('12')
     // Its rows are the scene's shots, in order, with their Add shot after them.
     expect([...nest.querySelectorAll('tbody > tr')].map((tr) => within(tr).getByRole('button', { name: /^Select / }).getAttribute('aria-label')))
       .toEqual(['Select The door', 'Select The cold lamp'])
@@ -242,7 +245,8 @@ describe('surface 6a', () => {
     page()
     toShots()
     // FX8: no actions column at the end — a row's buttons sit in its name cell.
-    const expected = ['', '', '#', 'Shot name', 'Status', 'Time of day', 'Type', 'Framing', 'Cam move', 'Description', 'Duration', 'Frames', 'Start', 'End']
+    // 0150: Assigned to after Status, as on the scene table.
+    const expected = ['', '', '#', 'Shot name', 'Status', 'Assigned to', 'Time of day', 'Type', 'Framing', 'Cam move', 'Description', 'Duration', 'Frames', 'Start', 'End']
     let ths = [...shotTable().querySelectorAll('thead th')]
     expect(ths.map(visibleLabel)).toEqual(expected)
     expect(ths.filter((th) => th.getAttribute('data-numeric') === 'true').map(visibleLabel)).toEqual(['#', 'Duration', 'Frames'])
@@ -840,8 +844,9 @@ describe('surface 6b', () => {
     expect([remove.classList.contains('ui-iconbtn'), remove.getAttribute('data-danger')]).toEqual([true, 'true'])
     const row = () => within(rows()[0])
     const options = (name) => [...row().getByRole('combobox', { name }).options].map((o) => o.textContent)
-    // The scenes' fields (Description joins them, a text field as on every table).
-    expect(options('Field')).toEqual(['Status', 'Type', 'Time of day', 'Name', 'Description'])
+    // The scenes' fields (Description joins them, a text field as on every
+    // table; 0150's Assigned to, a choice, after the other choices).
+    expect(options('Field')).toEqual(['Status', 'Type', 'Time of day', 'Assigned to', 'Name', 'Description'])
     expect(options('Condition')).toEqual(['is', 'is not', 'is empty', 'is not empty'])
     // The choices ticked in the shared picker: status is final leaves one scene of two.
     fireEvent.click(row().getByRole('button', { name: /^Value:/ }))
@@ -880,7 +885,7 @@ describe('surface 6b', () => {
     expect(rows()).toHaveLength(0)
     fireEvent.click(within(strip()).getByRole('button', { name: 'Add filter' }))
     expect([...within(strip()).getByRole('combobox', { name: 'Field' }).options].map((o) => o.textContent))
-      .toEqual(['Status', 'Type', 'Time of day', 'Framing', 'Camera movement', 'Scene', 'Name', 'Description'])
+      .toEqual(['Status', 'Type', 'Time of day', 'Framing', 'Camera movement', 'Scene', 'Assigned to', 'Name', 'Description'])
     expect(inlineColours(strip())).toEqual([])
     // CONTROL: back on Scenes its filter still holds.
     fireEvent.click(screen.getByRole('tab', { name: 'Scenes' }))
@@ -1026,14 +1031,15 @@ describe('surface 6c', () => {
   it('R3-36: the grids under the kit SectionTitle at the Label step — Identity and Schedule in the scene, Identity, Camera and Schedule in the shot — each with the same fields in the same order', () => {
     page()
     let dialog = openScenePopup()
+    // 0150 (build 6): Assigned to ends Schedule, on a row of its own.
     expect(groupsOf(dialog)).toEqual([
       ['Identity', ['Status', 'Type', 'Time of day', 'Scene number', 'Runtime', 'Total frames']],
-      ['Schedule', ['Shots / assets / tasks', 'Start date', 'End date']],
+      ['Schedule', ['Shots / assets / tasks', 'Start date', 'End date', 'Assigned to']],
     ])
     // Every label in the column, in the old order, in sentence case (Q2: they
     // were "Time of Day", "Total Frames", "Start Date"…; the Label step draws the capitals).
     expect(labelsOf(dialog)).toEqual(['Scene name', 'Status', 'Type', 'Time of day', 'Scene number', 'Runtime', 'Total frames',
-      'Shots / assets / tasks', 'Start date', 'End date', 'Description', 'Notes', 'Folder', 'Shots (2)'])
+      'Shots / assets / tasks', 'Start date', 'End date', 'Assigned to', 'Description', 'Notes', 'Folder', 'Shots (2)'])
     // P1-24 (S3b step 7): "Files (N)" once — FileManager's own head; the
     // popup's label above it said it again.
     expect([...dialog.querySelectorAll('.rb-fm-title')].map((t) => t.textContent.trim())).toEqual(['Files (0)'])
@@ -1053,10 +1059,10 @@ describe('surface 6c', () => {
     expect(groupsOf(dialog)).toEqual([
       ['Identity', ['Status', 'Type', 'Time of day', 'Shot number', 'Frame count', 'Duration']],
       ['Camera', ['Framing', 'Camera movement']],
-      ['Schedule', ['Parent scene', 'Start date', 'End date']],
+      ['Schedule', ['Parent scene', 'Start date', 'End date', 'Assigned to']],
     ])
     expect(labelsOf(dialog)).toEqual(['Shot name', 'Status', 'Type', 'Time of day', 'Shot number', 'Frame count', 'Duration',
-      'Framing', 'Camera movement', 'Parent scene', 'Start date', 'End date', 'Description', 'Notes', 'Folder'])
+      'Framing', 'Camera movement', 'Parent scene', 'Start date', 'End date', 'Assigned to', 'Description', 'Notes', 'Folder'])
     expect([...dialog.querySelectorAll('.rb-fm-title')].map((t) => t.textContent.trim())).toEqual(['Files (0)'])
     // The empty div that held the Camera grid open is gone: the movement spans
     // the two columns it left.
@@ -2764,43 +2770,166 @@ describe('S3b step 6: the edges', () => {
 })
 
 /* ── post-overhaul S3b, step 7: gates, keys and the old bugs ────────────────
-   A reviewer now writes shot lists on this tab but still may not write its
-   scenes and shots (project.entity.write): every such verb greyed with the
-   reason, every cell plain words, every field disabled — and the list verbs
-   live. Ctrl+Z / Ctrl+Y only on R.A.B.B.I.T.'s page with nothing foreign
-   over the tab (S4a-07). A draft is not dropped without a word (D21).
-   P1-21 to P1-24. */
-const REVIEWER_REASON = 'Reviewers can read, comment and build shot lists and edits, but cannot change scenes, shots, tasks, budgets or the project\'s other items. Ask a project manager for a member or manager seat.'
+   0151 (build 6) splits the tab's gate in two. CREATING and CHANGING a scene
+   or a shot is project.items.write — every seat has it, a reviewer too —
+   while DELETING one stays project.entity.write, which a reviewer does not
+   have: a reviewer's deletes are greyed with the reason, their cells and
+   fields live, and the list verbs live. Someone with no seat on a staffed
+   project has neither gate: every verb greyed, every cell plain words, every
+   field disabled (S3b step 7's read-only treatment, a reviewer's until
+   0151). A company user on a project with no team has neither, told why; on
+   the Local Server (no roles) everything stays open. Ctrl+Z / Ctrl+Y only on
+   R.A.B.B.I.T.'s page with nothing foreign over the tab (S4a-07). A draft is
+   not dropped without a word (D21). P1-21 to P1-24. */
+// The sentences people meet (projectRoleMatrix.js says them; the first test
+// below holds these to its words).
+const REVIEWER_REASON = 'Reviewers can create and change assets, scenes, shots, levels and experiences, work on their own tasks, and build shot lists and edits, but cannot delete them or change the project, its phases, milestones, budget or files. Ask a project manager for a member or manager seat.'
+const NO_SEAT_REASON = 'You have no seat on this project. Only its managers, members and reviewers can add or change its assets, scenes, shots, levels and experiences — ask a project manager to add you.'
+const NO_TEAM_REASON = 'This project has no team yet. Until an admin or company manager sets its team, only they can change it.'
 /** The GatedAction wrapper a control sits in while greyed, or null when it is live. */
 const gateOf = (el) => el.closest('[aria-disabled="true"]')
+/** A company user with no seat on the project: a staffed one, unless `staffed` is false. */
+const noSeat = (staffed = true) => {
+  perms.current = { role: 'user', ready: true, can: () => false, userId: 'u-1' }
+  return { myProjectRole: null, projectIsStaffed: staffed }
+}
 
-describe('S3b step 7: a reviewer reads the scenes and shots, and builds lists, but cannot change them', () => {
-  it('the toolbar\'s New scene and New shot, every Delete, Add shot and the bulk edits are greyed with the reviewer\'s reason; the list verbs stay live', async () => {
+describe('0151: a reviewer makes and changes the scenes and shots, and builds lists, but cannot delete them', () => {
+  it('the sentences are the rule\'s own: a reviewer\'s delete, no seat, no team (and a reviewer is refused no change)', () => {
+    const ctxOf = (projectRole, isStaffed = true) => ({ appRole: 'user', projectRole, isStaffed, ready: true })
+    expect(projectActionDeniedReason(ctxOf('reviewer'), 'project.entity.write')).toBe(REVIEWER_REASON)
+    expect(projectActionDeniedReason(ctxOf('reviewer'), 'project.items.write')).toBeNull()
+    expect(projectActionDeniedReason(ctxOf(null), 'project.items.write')).toBe(NO_SEAT_REASON)
+    expect(projectActionDeniedReason(ctxOf(null, false), 'project.items.write')).toBe(NO_TEAM_REASON)
+    expect(projectActionDeniedReason(ctxOf(null, false), 'project.entity.write')).toBe(NO_TEAM_REASON)
+  })
+
+  it('New scene, New shot, Add shot and the bulk edits are live and make and change; every Delete is greyed with the reviewer\'s reason and refuses; the list verbs stay live', async () => {
     const { ctx } = page({ ...TWO_LISTS(), ...seat('reviewer') })
-    for (const words of ['New scene', 'New shot']) {
-      const gate = gateOf(screen.getByRole('button', { name: words }))
-      expect(gate, words).not.toBeNull()
-      expect(gate.getAttribute('title'), words).toBe(REVIEWER_REASON)
-    }
-    expect(gateOf(within(rowOf('Lighthouse, dawn')).getByRole('button', { name: 'Delete Lighthouse, dawn' }))).not.toBeNull()
+    for (const words of ['New scene', 'New shot']) expect(gateOf(screen.getByRole('button', { name: words })), words).toBeNull()
+    expect(gateOf(within(rowOf('Lighthouse, dawn')).getByRole('button', { name: 'Delete Lighthouse, dawn' }))?.getAttribute('title')).toBe(REVIEWER_REASON)
     // The list verbs: the row's menu and the bar's.
     expect(gateOf(moreButton('Lighthouse, dawn'))).toBeNull()
     expect(gateOf(within(bar()).getByRole('button', { name: 'New shot list' }))).toBeNull()
-    // A selection: the edits and Delete greyed, Remove from list live.
+    // A selection: the edits live, Delete greyed with the reason, Remove from list live.
     fireEvent.click(screen.getByRole('button', { name: 'Select Lighthouse, dawn' }))
-    const bulk = document.querySelector('.rb-scene-bulk')
-    expect(gateOf(within(bulk).getByRole('combobox', { name: 'Status' }))).not.toBeNull()
-    expect(gateOf(within(bulk).getByRole('button', { name: 'Delete' }))).not.toBeNull()
+    const bulk = bulkBarOf()
+    expect(gateOf(within(bulk).getByRole('combobox', { name: 'Status' }))).toBeNull()
+    expect(gateOf(within(bulk).getByRole('button', { name: 'Delete' }))?.getAttribute('title')).toBe(REVIEWER_REASON)
     expect(gateOf(within(bulk).getByRole('button', { name: 'Remove from list' }))).toBeNull()
-    // The nest: Add shot and each shot's Delete greyed.
+    // 🚨 jsdom does not honour `inert`, so a greyed control's click reaches
+    // the handler a browser keeps it from: every delete funnel refuses on its
+    // own (the Tasks tab's Session 29 rule — the greyed control is not the gate).
+    fireEvent.click(within(bulk).getByRole('button', { name: 'Delete' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete scenes' })).getByRole('button', { name: 'Delete' }))
+    // …while the bulk edit writes.
+    fireEvent.change(within(bulkBarOf()).getByRole('combobox', { name: 'Status' }), { target: { value: 'final' } })
+    expect(ctx.updateScene).toHaveBeenCalledWith('sc1', { status: 'final' })
+    // The nest: Add shot live, its fields live, each shot's Delete greyed.
     openScene('Lighthouse, dawn')
     const nest = rowOf('Lighthouse, dawn').nextElementSibling
-    expect(gateOf(within(nest).getByRole('button', { name: 'Add shot' }))).not.toBeNull()
+    expect(gateOf(within(nest).getByRole('button', { name: 'Add shot' }))).toBeNull()
+    expect(within(rowOf('The door')).getByLabelText('Frames for The door').disabled).toBe(false)
+    expect(gateOf(within(rowOf('The door')).getByRole('button', { name: 'Delete The door' }))?.getAttribute('title')).toBe(REVIEWER_REASON)
+    // The nest's own bar: its edits live, its Delete greyed.
+    fireEvent.click(screen.getByRole('button', { name: 'Select The door' }))
+    const nestBar = bulkBarOf('.rb-scene-nest-bulk')
+    expect(gateOf(within(nestBar).getByRole('combobox', { name: 'Status' }))).toBeNull()
+    expect(gateOf(within(nestBar).getByRole('button', { name: 'Delete' }))?.getAttribute('title')).toBe(REVIEWER_REASON)
+    fireEvent.click(within(nestBar).getByRole('button', { name: 'Delete' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete shots' })).getByRole('button', { name: 'Delete' }))
+    // A row's Delete and a nested shot's, asked and answered: refused.
+    fireEvent.click(within(rowOf('Cliff path')).getByRole('button', { name: 'Delete Cliff path' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete scene?' })).getByRole('button', { name: 'Delete' }))
+    fireEvent.click(within(rowOf('The door')).getByRole('button', { name: 'Delete The door' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete shot?' })).getByRole('button', { name: 'Delete' }))
+    // The makes reach the provider.
+    fireEvent.click(screen.getByRole('button', { name: 'New scene' }))
+    fireEvent.click(within(nest).getByRole('button', { name: 'Add shot' }))
+    await waitFor(() => expect(ctx.addScene).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(ctx.addShot).toHaveBeenCalledTimes(1))
+    expect(ctx.addShot.mock.calls[0][0]).toMatchObject({ scene_id: 'sc1' })
+    expect([ctx.deleteScene, ctx.deleteShot].map((f) => f.mock.calls.length)).toEqual([0, 0])
+  })
+
+  it('every cell is a field: a name opens and commits, every select and field is live, the thumbnail picks a picture', () => {
+    const { ctx } = page({ ...TWO_LISTS(), ...seat('reviewer') })
+    const row = rowOf('Lighthouse, dawn')
+    const nameWords = row.querySelector('.rb-scene-name-cell .rb-scene-inline')
+    expect(nameWords.getAttribute('data-static')).toBeNull()
+    // D10's lists stay its title.
+    expect(nameWords.getAttribute('title')).toBe('In: Pickups · v1, Shoot · v1')
+    fireEvent.click(nameWords)
+    const field = within(row).getByRole('textbox', { name: 'Name for Lighthouse, dawn' })
+    fireEvent.change(field, { target: { value: 'Lighthouse, night' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect(ctx.updateScene).toHaveBeenCalledWith('sc1', { name: 'Lighthouse, night' })
+    expect(['Status for Lighthouse, dawn', 'Assigned to for Lighthouse, dawn', 'Time of day for Lighthouse, dawn', 'Type for Lighthouse, dawn']
+      .map((n) => within(row).getByRole('combobox', { name: n }).disabled)).toEqual([false, false, false, false])
+    const thumb = row.querySelector('.rb-scene-thumb')
+    expect(thumb.getAttribute('data-static')).toBeNull()
+    const pickImage = vi.fn(async () => null)
+    window.electronAPI = { rabbit: { pickImage, generateEntityThumbnail: vi.fn() } }
+    try {
+      fireEvent.click(thumb)
+      expect(pickImage).toHaveBeenCalledTimes(1)
+    } finally {
+      delete window.electronAPI
+    }
+    toShots()
+    const shotRow = rowOf('The door')
+    expect(['Frames for The door', 'Start date for The door', 'End date for The door'].map((n) => within(shotRow).getByLabelText(n).disabled)).toEqual([false, false, false])
+    fireEvent.change(within(shotRow).getByLabelText('End date for The door'), { target: { value: '2026-09-12' } })
+    expect(ctx.updateShot).toHaveBeenCalledWith('sh1', { end_date: '2026-09-12' })
+  })
+
+  it('the popups: every field live, Set thumbnail and Add shot live; Delete scene, Delete shot and a listed shot\'s delete greyed with the reviewer\'s reason — and the window\'s own Delete asks nothing', async () => {
+    const { ctx } = page({ ...TWO_LISTS(), ...seat('reviewer') })
+    let dialog = openScenePopup()
+    const main = dialog.querySelector('.rb-scene-detail-main')
+    expect(within(main).getByRole('button', { name: 'Lighthouse, dawn' })).toBeTruthy()
+    expect(['Status', 'Type', 'Time of day', 'Scene number', 'Start date', 'End date', 'Assigned to'].map((n) => within(main).getByLabelText(n).disabled))
+      .toEqual([false, false, false, false, false, false, false])
+    expect(within(main).getByRole('button', { name: 'Set thumbnail' })).toBeTruthy()
+    expect(gateOf(within(main).getByRole('button', { name: 'Add shot' }))).toBeNull()
+    fireEvent.change(within(main).getByLabelText('Status'), { target: { value: 'approved' } })
+    expect(ctx.updateScene).toHaveBeenLastCalledWith('sc1', { status: 'approved' })
+    expect(gateOf(within(dialog).getByRole('button', { name: 'Delete scene' }))?.getAttribute('title')).toBe(REVIEWER_REASON)
+    expect(gateOf(within(main).getByRole('button', { name: 'Delete The door' }))?.getAttribute('title')).toBe(REVIEWER_REASON)
+    // jsdom reaches the greyed Delete: the window's funnel refuses before the
+    // hook (whose own gate is the change gate) closes it to ask.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete scene' }))
+    expect(screen.queryByRole('dialog', { name: 'Delete scene?' })).toBeNull()
+    expect(screen.getByRole('dialog', { name: 'Lighthouse, dawn' })).toBeTruthy()
+    escape()
+    dialog = openShotPopup()
+    expect(['Status', 'Type', 'Time of day', 'Shot number', 'Frame count', 'Framing', 'Camera movement', 'Start date', 'End date', 'Assigned to']
+      .map((n) => within(dialog).getByLabelText(n).disabled).some(Boolean)).toBe(false)
+    fireEvent.change(within(dialog).getByLabelText('Frame count'), { target: { value: '12' } })
+    expect(ctx.updateShot).toHaveBeenLastCalledWith('sh1', { frame_count: 12 })
+    expect(gateOf(within(dialog).getByRole('button', { name: 'Delete shot' }))?.getAttribute('title')).toBe(REVIEWER_REASON)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete shot' }))
+    expect(screen.queryByRole('dialog', { name: 'Delete shot?' })).toBeNull()
+    await act(async () => {})
+    expect([ctx.deleteScene, ctx.deleteShot].map((f) => f.mock.calls.length)).toEqual([0, 0])
+  })
+})
+
+describe('0151: someone with no seat on the team reads the scenes and shots, and can neither make, change nor delete them', () => {
+  it('New scene, New shot, Add shot and the bulk edits greyed with the no-seat reason, every Delete greyed; every funnel refuses', async () => {
+    const { ctx } = page({ ...TWO_LISTS(), ...noSeat() })
+    for (const words of ['New scene', 'New shot']) expect(gateOf(screen.getByRole('button', { name: words }))?.getAttribute('title'), words).toBe(NO_SEAT_REASON)
+    expect(gateOf(within(rowOf('Lighthouse, dawn')).getByRole('button', { name: 'Delete Lighthouse, dawn' }))).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Select Lighthouse, dawn' }))
+    const bulk = bulkBarOf()
+    expect(gateOf(within(bulk).getByRole('combobox', { name: 'Status' }))?.getAttribute('title')).toBe(NO_SEAT_REASON)
+    expect(gateOf(within(bulk).getByRole('button', { name: 'Delete' }))).not.toBeNull()
+    openScene('Lighthouse, dawn')
+    const nest = rowOf('Lighthouse, dawn').nextElementSibling
+    expect(gateOf(within(nest).getByRole('button', { name: 'Add shot' }))?.getAttribute('title')).toBe(NO_SEAT_REASON)
     expect(gateOf(within(rowOf('The door')).getByRole('button', { name: 'Delete The door' }))).not.toBeNull()
     expect(within(rowOf('The door')).getByLabelText('Frames for The door').disabled).toBe(true)
-    // 🚨 jsdom does not honour `inert`, so these clicks and changes reach the
-    // handlers a browser keeps them from: every funnel refuses on its own
-    // (the Tasks tab's Session 29 rule — the greyed control is not the gate).
+    // 🚨 jsdom does not honour `inert`: every funnel refuses on its own.
     fireEvent.click(screen.getByRole('button', { name: 'New scene' }))
     fireEvent.click(within(nest).getByRole('button', { name: 'Add shot' }))
     fireEvent.change(within(bulk).getByRole('combobox', { name: 'Status' }), { target: { value: 'final' } })
@@ -2812,8 +2941,8 @@ describe('S3b step 7: a reviewer reads the scenes and shots, and builds lists, b
     expect([ctx.addScene, ctx.addShot, ctx.updateScene, ctx.deleteScene, ctx.deleteShot].map((f) => f.mock.calls.length)).toEqual([0, 0, 0, 0, 0])
   })
 
-  it('every cell is the words alone — a name or description opens no field — and every select and field is disabled; the thumbnail is a picture, not a button', () => {
-    const { ctx } = page({ ...TWO_LISTS(), ...seat('reviewer') })
+  it('every cell is the words alone — a name or description opens no field — and every select and field is disabled, the Assigned-to select saying why; the thumbnail is a picture, not a button', () => {
+    const { ctx } = page({ ...TWO_LISTS(), ...noSeat() })
     const row = rowOf('Lighthouse, dawn')
     const nameWords = row.querySelector('.rb-scene-name-cell .rb-scene-inline')
     expect(nameWords.getAttribute('data-static')).toBe('true')
@@ -2821,7 +2950,10 @@ describe('S3b step 7: a reviewer reads the scenes and shots, and builds lists, b
     expect(nameWords.getAttribute('title')).toBe('In: Pickups · v1, Shoot · v1')
     fireEvent.click(nameWords)
     expect(within(row).queryByRole('textbox')).toBeNull()
-    expect(['Status for Lighthouse, dawn', 'Time of day for Lighthouse, dawn', 'Type for Lighthouse, dawn'].map((n) => within(row).getByRole('combobox', { name: n }).disabled)).toEqual([true, true, true])
+    expect(['Status for Lighthouse, dawn', 'Assigned to for Lighthouse, dawn', 'Time of day for Lighthouse, dawn', 'Type for Lighthouse, dawn']
+      .map((n) => within(row).getByRole('combobox', { name: n }).disabled)).toEqual([true, true, true, true])
+    // 0150: the Assigned-to select is greyed with the reason (a disabled select's title).
+    expect(within(row).getByRole('combobox', { name: 'Assigned to for Lighthouse, dawn' }).title).toBe(NO_SEAT_REASON)
     const thumb = row.querySelector('.rb-scene-thumb')
     expect([thumb.getAttribute('data-static'), thumb.querySelector('.rb-scene-thumb-add')]).toEqual(['true', null])
     // …and a click on it picks nothing.
@@ -2843,24 +2975,27 @@ describe('S3b step 7: a reviewer reads the scenes and shots, and builds lists, b
   })
 
   it('the popups: every field inert or disabled, Delete and Add shot greyed, no "Set thumbnail"; a member\'s are live', () => {
-    const { ctx } = page({ ...TWO_LISTS(), ...seat('reviewer') })
+    const { ctx } = page({ ...TWO_LISTS(), ...noSeat() })
     let dialog = openScenePopup()
     const main = dialog.querySelector('.rb-scene-detail-main')
     expect(within(main).queryByRole('button', { name: 'Lighthouse, dawn' })).toBeNull()
     expect(main.querySelector('.rb-scene-detail-field .rb-scene-prop-inert').textContent).toBe('Lighthouse, dawn')
-    expect(['Status', 'Type', 'Time of day', 'Scene number', 'Start date', 'End date'].map((n) => within(main).getByLabelText(n).disabled)).toEqual([true, true, true, true, true, true])
+    expect(['Status', 'Type', 'Time of day', 'Scene number', 'Start date', 'End date', 'Assigned to'].map((n) => within(main).getByLabelText(n).disabled))
+      .toEqual([true, true, true, true, true, true, true])
+    expect(within(main).getByLabelText('Assigned to').title).toBe(NO_SEAT_REASON)
     expect(within(main).queryByRole('button', { name: 'Mara lets herself in.' })).toBeNull()
     expect(within(main).queryByRole('button', { name: 'Click to add notes...' })).toBeNull()
     expect(within(main).queryByRole('button', { name: 'Set thumbnail' })).toBeNull()
-    expect(gateOf(within(dialog).getByRole('button', { name: 'Delete scene' })).getAttribute('title')).toBe(REVIEWER_REASON)
-    expect(gateOf(within(main).getByRole('button', { name: 'Add shot' }))).not.toBeNull()
+    expect(gateOf(within(dialog).getByRole('button', { name: 'Delete scene' }))).not.toBeNull()
+    expect(gateOf(within(main).getByRole('button', { name: 'Add shot' }))?.getAttribute('title')).toBe(NO_SEAT_REASON)
     expect(gateOf(within(main).getByRole('button', { name: 'Delete The door' }))).not.toBeNull()
     // A change that reached a disabled field (jsdom fires it) writes nothing.
     fireEvent.change(within(main).getByLabelText('Status'), { target: { value: 'final' } })
     expect(ctx.updateScene).not.toHaveBeenCalled()
     escape()
     dialog = openShotPopup()
-    expect(['Status', 'Type', 'Time of day', 'Shot number', 'Frame count', 'Framing', 'Camera movement', 'Start date', 'End date'].map((n) => within(dialog).getByLabelText(n).disabled).every(Boolean)).toBe(true)
+    expect(['Status', 'Type', 'Time of day', 'Shot number', 'Frame count', 'Framing', 'Camera movement', 'Start date', 'End date', 'Assigned to']
+      .map((n) => within(dialog).getByLabelText(n).disabled).every(Boolean)).toBe(true)
     expect(gateOf(within(dialog).getByRole('button', { name: 'Delete shot' }))).not.toBeNull()
     fireEvent.change(within(dialog).getByLabelText('Frame count'), { target: { value: '12' } })
     expect(ctx.updateShot).not.toHaveBeenCalled()
@@ -2871,6 +3006,156 @@ describe('S3b step 7: a reviewer reads the scenes and shots, and builds lists, b
     expect(within(dialog).getByLabelText('Status').disabled).toBe(false)
     expect(gateOf(within(dialog).getByRole('button', { name: 'Delete scene' }))).toBeNull()
     expect(gateOf(screen.getByRole('button', { name: 'New scene' }))).toBeNull()
+  })
+})
+
+describe('0151: a project with no team is the admins\' and company managers\' to change', () => {
+  it('a company user with no seat sees New scene, New shot and Add shot greyed with the no-team sentence, every Delete and the Assigned-to select too; nothing is made', async () => {
+    const { ctx } = page({ ...TWO_LISTS(), ...noSeat(false) })
+    for (const words of ['New scene', 'New shot']) expect(gateOf(screen.getByRole('button', { name: words }))?.getAttribute('title'), words).toBe(NO_TEAM_REASON)
+    const row = rowOf('Lighthouse, dawn')
+    expect(gateOf(within(row).getByRole('button', { name: 'Delete Lighthouse, dawn' }))?.getAttribute('title')).toBe(NO_TEAM_REASON)
+    const assignee = within(row).getByRole('combobox', { name: 'Assigned to for Lighthouse, dawn' })
+    expect([assignee.disabled, assignee.title]).toEqual([true, NO_TEAM_REASON])
+    expect(within(row).getByRole('combobox', { name: 'Status for Lighthouse, dawn' }).disabled).toBe(true)
+    openScene('Lighthouse, dawn')
+    expect(gateOf(within(rowOf('Lighthouse, dawn').nextElementSibling).getByRole('button', { name: 'Add shot' }))?.getAttribute('title')).toBe(NO_TEAM_REASON)
+    fireEvent.click(screen.getByRole('button', { name: 'New scene' }))
+    await act(async () => {})
+    expect(ctx.addScene).not.toHaveBeenCalled()
+  })
+  it('CONTROL: a company admin on the same project makes, changes and deletes', async () => {
+    const { ctx } = page({ ...TWO_LISTS(), myProjectRole: null, projectIsStaffed: false })
+    for (const words of ['New scene', 'New shot']) expect(gateOf(screen.getByRole('button', { name: words })), words).toBeNull()
+    const row = rowOf('Lighthouse, dawn')
+    expect(gateOf(within(row).getByRole('button', { name: 'Delete Lighthouse, dawn' }))).toBeNull()
+    expect(within(row).getByRole('combobox', { name: 'Assigned to for Lighthouse, dawn' }).disabled).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'New scene' }))
+    await waitFor(() => expect(ctx.addScene).toHaveBeenCalledTimes(1))
+  })
+})
+
+describe('0151: on the Local Server (no roles) every write stays open', () => {
+  it('a signed-out person on a project with no team makes, changes, assigns and deletes scenes and shots', async () => {
+    perms.current = { role: null, ready: true, can: () => false }
+    const { ctx } = page({ ...TWO_LISTS(), adapterMode: 'local_server', myProjectRole: null, projectIsStaffed: false })
+    for (const words of ['New scene', 'New shot']) expect(gateOf(screen.getByRole('button', { name: words })), words).toBeNull()
+    const row = rowOf('Lighthouse, dawn')
+    expect(gateOf(within(row).getByRole('button', { name: 'Delete Lighthouse, dawn' }))).toBeNull()
+    expect(['Status for Lighthouse, dawn', 'Assigned to for Lighthouse, dawn'].map((n) => within(row).getByRole('combobox', { name: n }).disabled)).toEqual([false, false])
+    fireEvent.click(screen.getByRole('button', { name: 'Select Lighthouse, dawn' }))
+    expect(gateOf(within(bulkBarOf()).getByRole('combobox', { name: 'Status' }))).toBeNull()
+    expect(gateOf(within(bulkBarOf()).getByRole('button', { name: 'Delete' }))).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'New scene' }))
+    await waitFor(() => expect(ctx.addScene).toHaveBeenCalledTimes(1))
+    fireEvent.click(within(rowOf('Cliff path')).getByRole('button', { name: 'Delete Cliff path' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete scene?' })).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(ctx.deleteScene).toHaveBeenCalledWith('sc2'))
+    const dialog = openShotPopup()
+    expect(within(dialog).getByLabelText('Frame count').disabled).toBe(false)
+    expect(gateOf(within(dialog).getByRole('button', { name: 'Delete shot' }))).toBeNull()
+  })
+})
+
+describe('0150: "Assigned to" on a scene and a shot', () => {
+  // Who the company's roster names; the team is the seats in projectMembers.
+  const PEOPLE = [{ id: 'u-sam', name: 'Sam' }, { id: 'u-lee', name: 'Lee' }, { id: 'u-kim', name: 'Kim' }, { id: 'u-dana', name: 'Dana' }]
+  const TEAM = { projectIsStaffed: true, projectMembers: [{ user_id: 'u-sam' }, { user_id: 'u-lee' }] }
+  afterEach(() => { roster.members = [] })
+  const optionsOf = (select) => [...select.options].map((o) => o.textContent)
+
+  it('a scene row\'s select offers the team by name, keeps someone assigned who left it, and writes assignee_id through updateScene — a reviewer\'s too', () => {
+    roster.members = PEOPLE
+    const scenes = SCENES().map((s) => (s.id === 'sc2' ? { ...s, assignee_id: 'u-kim' } : s))
+    const { ctx } = page({ scenes, ...TEAM, ...seat('reviewer') })
+    const select = within(rowOf('Lighthouse, dawn')).getByRole('combobox', { name: 'Assigned to for Lighthouse, dawn' })
+    // The kit cell select's box, as the row's other selects.
+    expect(select.parentElement.classList.contains('ui-cell-select')).toBe(true)
+    expect([select.value, select.disabled, optionsOf(select)]).toEqual(['', false, ['—', 'Lee', 'Sam']])
+    fireEvent.change(select, { target: { value: 'u-sam' } })
+    expect(ctx.updateScene).toHaveBeenLastCalledWith('sc1', { assignee_id: 'u-sam' })
+    // Kim left the team but not the company: named, and kept as a choice, so
+    // the row is never rewritten by being shown.
+    const kept = within(rowOf('Cliff path')).getByRole('combobox', { name: 'Assigned to for Cliff path' })
+    expect([kept.value, optionsOf(kept)]).toEqual(['u-kim', ['—', 'Kim', 'Lee', 'Sam']])
+    // Nobody: the empty choice writes null.
+    fireEvent.change(kept, { target: { value: '' } })
+    expect(ctx.updateScene).toHaveBeenLastCalledWith('sc2', { assignee_id: null })
+    expect(ctx.updateScene).toHaveBeenCalledTimes(2)
+  })
+
+  it('the scene and shot windows\' Assigned to write through updateScene and updateShot, and so does a shot row\'s', () => {
+    roster.members = PEOPLE
+    const { ctx } = page(TEAM)
+    let dialog = openScenePopup()
+    const field = within(dialog).getByRole('combobox', { name: 'Assigned to' })
+    expect(optionsOf(field)).toEqual(['—', 'Lee', 'Sam'])
+    fireEvent.change(field, { target: { value: 'u-lee' } })
+    expect(ctx.updateScene).toHaveBeenLastCalledWith('sc1', { assignee_id: 'u-lee' })
+    escape()
+    dialog = openShotPopup()
+    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Assigned to' }), { target: { value: 'u-sam' } })
+    expect(ctx.updateShot).toHaveBeenLastCalledWith('sh1', { assignee_id: 'u-sam' })
+    escape()
+    fireEvent.change(within(rowOf('The cold lamp')).getByRole('combobox', { name: 'Assigned to for The cold lamp' }), { target: { value: 'u-lee' } })
+    expect(ctx.updateShot).toHaveBeenLastCalledWith('sh2', { assignee_id: 'u-lee' })
+  })
+
+  it('a project with no team offers the whole company', () => {
+    roster.members = PEOPLE
+    page({ projectIsStaffed: false })
+    expect(optionsOf(within(rowOf('Lighthouse, dawn')).getByRole('combobox', { name: 'Assigned to for Lighthouse, dawn' })))
+      .toEqual(['—', 'Dana', 'Kim', 'Lee', 'Sam'])
+  })
+
+  it('each table filters, sorts and groups by it: the team\'s names, by name with nobody last, nobody\'s group Unassigned', () => {
+    roster.members = PEOPLE
+    const scenes = [
+      ...SCENES().map((s) => ({ ...s, assignee_id: s.id === 'sc1' ? 'u-sam' : null })),
+      { id: 'sc3', name: 'Harbour café', scene_number: 3, status: 'in_progress', type: 'interior', time_of_day: null, description: '', assignee_id: 'u-lee' },
+    ]
+    const shots = SHOTS().map((s) => ({ ...s, assignee_id: s.id === 'sh2' ? 'u-lee' : null }))
+    page({ scenes, shots, ...TEAM })
+    // Filter: Assigned to is Sam leaves Sam's scene.
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add filter' }))
+    const filter = within(document.querySelector('.rb-scene-filters .rb-tv-filter-row'))
+    fireEvent.change(filter.getByRole('combobox', { name: 'Field' }), { target: { value: 'assignee_id' } })
+    fireEvent.click(filter.getByRole('button', { name: /^Value:/ }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Assigned to: values' })).getByRole('checkbox', { name: /^Sam/ }))
+    escape()
+    expect(rowNames(sceneTable())).toEqual(['Lighthouse, dawn'])
+    fireEvent.click(within(document.querySelector('.rb-scene-filters')).getByRole('button', { name: 'Remove this filter' }))
+    expect(rowNames(sceneTable())).toEqual(['Lighthouse, dawn', 'Cliff path', 'Harbour café'])
+    // Sort: Lee, Sam, then nobody.
+    fireEvent.change(screen.getByRole('combobox', { name: 'Sort' }), { target: { value: 'assignee_id' } })
+    expect(rowNames(sceneTable())).toEqual(['Harbour café', 'Lighthouse, dawn', 'Cliff path'])
+    // Group: each person by name, nobody's group Unassigned.
+    fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: 'assignee_id' } })
+    const labels = () => [...document.querySelectorAll('.rb-scene-group-label')].map((n) => n.textContent.trim())
+    expect(labels()).toEqual(['Lee', 'Sam', 'Unassigned'])
+    // The Shots table's own grouping: in the people's order, nobody last.
+    toShots()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: 'assignee_id' } })
+    expect(labels()).toEqual(['Lee', 'Unassigned'])
+  })
+
+  it('a cloud without 0150 (assigneesAvailable false) draws no Assigned to: no column, no sort, filter or grouping, no window field', () => {
+    page({ assigneesAvailable: false })
+    const words = (name) => [...screen.getByRole('combobox', { name }).options].map((o) => o.textContent)
+    expect([...sceneTable().querySelectorAll('thead th')].map(visibleLabel)).not.toContain('Assigned to')
+    expect(words('Sort')).not.toContain('Assigned to')
+    expect(words('Group')).not.toContain('Assigned to')
+    const dialog = openScenePopup()
+    expect(labelsOf(dialog)).not.toContain('Assigned to')
+    escape()
+    toShots()
+    expect([...shotTable().querySelectorAll('thead th')].map(visibleLabel)).not.toContain('Assigned to')
+    // CONTROL: the same page with it kept has all of them.
+    cleanup()
+    page()
+    expect([...sceneTable().querySelectorAll('thead th')].map(visibleLabel)).toContain('Assigned to')
+    expect(words('Group')).toContain('Assigned to')
   })
 })
 
@@ -3325,8 +3610,10 @@ describe('S3b review round 1', () => {
       .toMatch(/^You made “Pickups · v1” and nobody has saved it or saved an edit of it, so you can take it back\. /)
   })
 
-  it('R1-16: a reviewer\'s greyed bulk edits share a wrapper that keeps the bar\'s gap (rabbitScenesCss.test.js reads the rule)', () => {
-    page({ ...TWO_LISTS(), ...seat('reviewer') })
+  // 0151 (build 6): a reviewer's bulk edits are live now; someone with no
+  // seat on the team is who sees them greyed.
+  it('R1-16: greyed bulk edits share a wrapper that keeps the bar\'s gap (rabbitScenesCss.test.js reads the rule)', () => {
+    page({ ...TWO_LISTS(), ...noSeat() })
     fireEvent.click(screen.getByRole('button', { name: 'Select Lighthouse, dawn' }))
     expect(gateOf(within(bulkBarOf()).getByRole('combobox', { name: 'Status' })).classList.contains('rb-scene-bulk-gate')).toBe(true)
     toShots()
@@ -3677,8 +3964,10 @@ describe('FX1: the number fields of the shot rows and the popups', () => {
     expect(variantOf(within(dialog).getByRole('spinbutton', { name: 'Scene number' }))).toBe(false)
   })
 
-  it('a reviewer\'s fields are disabled with no chevrons, and a six-digit figure still reads five figures and an ellipsis', () => {
-    const { ctx } = page({ shots: BIG(), ...seat('reviewer') })
+  // 0151 (build 6): a reviewer's fields are live now (they change shots);
+  // someone with no seat on the team is who gets them disabled.
+  it('a seat that may not change shots has its fields disabled with no chevrons, and a six-digit figure still reads five figures and an ellipsis', () => {
+    const { ctx } = page({ shots: BIG(), ...noSeat() })
     openScene('Lighthouse, dawn')
     const el = within(rowOf('The door')).getByRole('spinbutton', { name: 'Frames for The door' })
     expect([el.disabled, shownBy(el)]).toEqual([true, '12345…'])

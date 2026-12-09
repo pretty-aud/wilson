@@ -662,11 +662,20 @@ describe('S3c step 1: the relations gate (S3b-01) and links to another shot list
   it('the Scenes popups hand their seat to the relations and to the asset popup they open (S3b-01, S3b-09)', () => {
     const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ScenesView.jsx'), 'utf8').replace(/\r\n/g, '\n')
     // Each element on its own: from its tag to the first `/>` after it.
+    // 0151 (build 6): a relation is a change to the ASSET (its scene_ids or
+    // shot_ids), the items gate's — a reviewer may — so the panel is handed
+    // that gate and its sentence; a new task stays the entity gate's.
     const panels = src.match(/<RelationsPanel\b[^]*?\/>/g) || []
     expect(panels).toHaveLength(2)
-    for (const p of panels) expect(p).toMatch(/\n\s*canWrite=\{canWrite\}\n/)
-    expect(src.match(/<NestedAsset [^\n]*canWrite=\{canWrite\} \/>/g)).toHaveLength(2)
-    expect(src).toMatch(/<AssetDetailPopup[\s\S]*?canWrite=\{canWrite\}[\s\S]*?\/>/)
+    for (const p of panels) {
+      expect(p).toMatch(/\n\s*canWrite=\{canItems\}\n/)
+      expect(p).toMatch(/\n\s*writeReason=\{itemsReason\}\n/)
+      expect(p).toMatch(/\n\s*onCreateTask=\{canWrite \? /)
+    }
+    // The asset popup gets both of the popup's gates (the Assets tab decides
+    // which of its controls reads which).
+    expect(src.match(/<NestedAsset [^\n]*canItems=\{canItems\} itemsReason=\{itemsReason\} canWrite=\{canWrite\} \/>/g)).toHaveLength(2)
+    expect(src).toMatch(/<AssetDetailPopup[\s\S]*?canItems=\{canItems\}[\s\S]*?itemsReason=\{itemsReason\}[\s\S]*?canWrite=\{canWrite\}[\s\S]*?\/>/)
   })
 })
 
