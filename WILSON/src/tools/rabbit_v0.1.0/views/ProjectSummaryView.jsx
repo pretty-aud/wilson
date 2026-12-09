@@ -36,6 +36,11 @@ import { formatShotCode } from '../entityNaming'
 import { loadRabbitSettings, DEFAULT_PROJECT_TYPE_TEMPLATES } from './TimelineView'
 import { formatMoney } from '../components/CurrencyDisplay'
 import { AGENCY_DEFAULT_PCT, agencyPctOnSwitchOn } from '../../../components/Budget/budgetMath'
+// The client, stage and deal (src/pipeline/deal/), on the cloud.
+import { ClientField } from '../../../pipeline/deal/ClientField'
+import { ProjectCommercialFields } from '../../../pipeline/deal/ProjectCommercialFields'
+import { useMoneyAccess } from '../../../pipeline/deal/useMoneyAccess'
+import { readVersion, selectedVersionOf } from '../state/budgetVersionModel'
 // ProjectFilesTable, RelinkDialog and FileAuditDrawer left this view with the
 // two file sections (post-overhaul S4a, E1): the Files tab draws them now.
 
@@ -653,6 +658,16 @@ export function ProjectSettingsPanel({ project, ctx, teamMembers = [], canSeeMon
     ctx?.updateProject?.(project.id, { [field]: value })
   }, [ctx, project?.id])
 
+  // On the cloud: the Client pill in place of the free text, and the stage
+  // and the deal in their own card. The deal's money is asked of the database
+  // (the existing rule; useMoneyAccess); "Budget variables" keeps its own check.
+  const cloud = ctx?.adapterMode === 'supabase'
+  const money = useMoneyAccess({ projectId: cloud ? project?.id ?? null : null })
+  // R.A.B.B.I.T.'s own bid total beside the typed Bid budget: the chosen bid version's.
+  const chosenVersion = selectedVersionOf(ctx?.budgetVersions)
+  const chosenRead = chosenVersion ? readVersion(chosenVersion) : null
+  const rabbitFigures = chosenRead ? { bid: chosenRead.overall ?? chosenRead.beforeAgency ?? null, actual: null } : null
+
   // When the project type changes, auto-apply database toggle
   // defaults from the system settings templates.
   const handleTypeChange = useCallback((newType) => {
@@ -695,7 +710,12 @@ export function ProjectSettingsPanel({ project, ctx, teamMembers = [], canSeeMon
               <SettingsInput value={project.title || ''} onChange={v => update('title', v)} placeholder="Project title" size="lg" />
             </SettingsField>
             <SettingsField label="Client / Studio">
-              <SettingsInput value={project.client_name || ''} onChange={v => update('client_name', v)} placeholder="Client or studio name" size="lg" />
+              {cloud ? (
+                <ClientField projectId={project.id} money={money}
+                  fallback={<SettingsInput value={project.client_name || ''} onChange={v => update('client_name', v)} placeholder="Client or studio name" size="lg" />} />
+              ) : (
+                <SettingsInput value={project.client_name || ''} onChange={v => update('client_name', v)} placeholder="Client or studio name" size="lg" />
+              )}
             </SettingsField>
           </div>
           <SettingsField label="Description">
@@ -762,6 +782,13 @@ export function ProjectSettingsPanel({ project, ctx, teamMembers = [], canSeeMon
         </div>
       </div>
 
+      {/* ── The client's side: stage, deal, links (src/pipeline/deal/) ── */}
+      {cloud && (
+        <SettingsSection title="Pipeline" icon={Layers}>
+          <ProjectCommercialFields projectId={project.id} money={money} currency={project.budget_currency || 'USD'} rabbitFigures={rabbitFigures} />
+        </SettingsSection>
+      )}
+
       {/* ── Budget + Files & Storage ──
           Session 25: the Budget block is manager/admin only. When it is
           hidden the grid collapses to one column rather than leaving a blank
@@ -776,9 +803,12 @@ export function ProjectSettingsPanel({ project, ctx, teamMembers = [], canSeeMon
             <SettingsField label="Currency">
               <SettingsSelect value={project.budget_currency || 'USD'} options={CURRENCY_OPTIONS} onChange={v => update('budget_currency', v)} />
             </SettingsField>
+            {/* On the cloud the deal's Bid budget (the Pipeline card) stands for it. */}
+            {!cloud && (
             <SettingsField label="Targeted budget total">
               <SettingsNumberInput value={project.budget_total ?? ''} onChange={v => update('budget_total', v === '' ? null : Number(v))} placeholder="0" />
             </SettingsField>
+            )}
           </div>
           <div className="grid grid-cols-3 gap-3">
             <SettingsField label="Margin %">

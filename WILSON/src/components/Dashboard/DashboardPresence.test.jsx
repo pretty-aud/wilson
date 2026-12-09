@@ -25,6 +25,8 @@ vi.mock('../TeamMembers/useWorkspaceMembers', () => ({
 // The three tabs' bodies are not this test's subject.
 vi.mock('../settings/ProfileSection', () => ({ default: () => null }))
 vi.mock('./DashboardTasksView', () => ({ default: () => null }))
+// The Pipeline tab asks the permission store (and so reaches the cloud client) for its gate.
+vi.mock('../../cloud/auth/supabaseClient', () => ({ supabase: {}, hydrateSupabase: async () => {} }))
 // F11: the editor's module counts its own loads, for the first-open test at the end.
 const notes = vi.hoisted(() => ({ loads: 0 }))
 vi.mock('./NotesView', () => { notes.loads += 1; return { default: () => 'the notes editor' } })
