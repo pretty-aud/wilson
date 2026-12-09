@@ -86,15 +86,44 @@ describe('what the fixtures show of the Pipeline\'s clients and projects', () =>
     expect(all.map((h) => h.created_at)).toEqual([...all.map((h) => h.created_at)].sort().reverse())
   })
 
-  it('every change is made by someone the rules let make it: an admin, a company manager, or the project\'s manager', async () => {
+  it('every change is made by someone the rules let make it, kind by kind', async () => {
     const fx = buildDevFixtures()
-    const rows = (await fx.notes.api.listRecentActivity(null, 50)).filter((h) => h.actor_user_id)
-    expect(rows.length).toBeGreaterThan(5)
+    const rows = await fx.notes.api.listRecentActivity(null, 50)
+    const manages = (uid, pid) => fx.store.projectMembers.some((s) => s.project_id === pid && s.user_id === uid && s.project_role === 'manager')
+    const roleOf = (uid) => fx.store.members.find((x) => x.user_id === uid)?.app_role
+    const clientOf = (cid) => fx.pipeline.world.clients.find((c) => c.id === cid)
+    const projectsOf = (cid) => fx.store.projects.filter((p) => p.client_id === cid).map((p) => p.id)
     for (const h of rows) {
-      const m = fx.store.members.find((x) => x.user_id === h.actor_user_id)
-      const seat = fx.store.projectMembers.find((s) => s.project_id === h.project_id && s.user_id === h.actor_user_id)?.project_role
-      expect([h.id, m.app_role === 'admin' || m.app_role === 'manager' || seat === 'manager']).toEqual([h.id, true])
+      const uid = h.actor_user_id
+      // A change marked as a person's has one; only the scheduler and the database act alone.
+      if (!uid) { expect([h.id, ['scheduled', 'system'].includes(h.via)]).toEqual([h.id, true]); continue }
+      const admin = roleOf(uid) === 'admin'
+      let may
+      if (['project_deals', 'project_payments', 'project_notes'].includes(h.entity_type)) may = admin || manages(uid, h.project_id)
+      else if (h.client_id) may = admin || clientOf(h.client_id)?.created_by === uid || projectsOf(h.client_id).some((pid) => manages(uid, pid))
+      else may = admin || roleOf(uid) === 'manager' || manages(uid, h.project_id)
+      expect([h.id, may]).toEqual([h.id, true])
     }
+  })
+
+  it('dated from now, and true to the project: a page\'s save is its history row\'s, the AI memory\'s day is today\'s, the end date is the project\'s', async () => {
+    const fx = buildDevFixtures()
+    const rows = await fx.notes.api.listRecentActivity(null, 50)
+    const salt = rows.find((h) => h.id === 'fx-h1')
+    const notes = await fx.notes.api.readPage({ page: 'project', id: salt.project_id, kind: 'shared' })
+    expect(notes.updatedAt).toBe(salt.created_at)
+    const saltMemory = await fx.notes.api.readPage({ page: 'project', id: salt.project_id, kind: 'memory' })
+    expect(saltMemory.body.startsWith(new Date().toISOString().slice(0, 10))).toBe(true)
+    const end = rows.find((h) => h.id === 'fx-h2')
+    expect(end.diff.end_date.new).toBe(fx.store.projects.find((p) => p.id === end.project_id).end_date)
+  })
+
+  it('a change marked as a person\'s that no one could have made is left out', async () => {
+    const nobody = createNotesFixtures({
+      userId: 'u-me', appRole: 'admin', projectId: 'p-salt', workspaceId: 'w-1',
+      pipeline: { mayAccessProjectMoney: () => true, projects: () => [], world: { deals: [{ id: 'd-1', project_id: P.acmeStorefront, bid_budget: 120000, award_chance: 60 }] } },
+    }).api
+    expect(await nobody.listProjectHistory(P.acmeStorefront)).toEqual([])
   })
 
   it('a revert pressed on the fixtures is refused in words: nothing is taken back', async () => {
@@ -113,6 +142,8 @@ describe('what the fixtures show of the Pipeline\'s clients and projects', () =>
 describe('the rules at their edges (a stand-in of the Pipeline with little in it)', () => {
   const lone = (over = {}) => createNotesFixtures({
     userId: 'u-me', appRole: 'admin', projectId: 'p-salt', workspaceId: 'w-1',
+    members: [{ user_id: 'u-me', app_role: 'admin' }, { user_id: 'u-theo', app_role: 'manager', display_name: 'Theo' }],
+    seats: [{ project_id: P.acmeStorefront, user_id: 'u-theo', project_role: 'manager' }],
     pipeline: {
       mayAccessProjectMoney: () => false,
       projects: () => [],
@@ -128,11 +159,23 @@ describe('the rules at their edges (a stand-in of the Pipeline with little in it
     expect(await api.canReadClientNotes('c-gone', 'shared')).toBe(false)
   })
 
-  it('an admin reads any project\'s notes but another person\'s own space', async () => {
-    const api = lone({ projects: [{ id: 'p-team' }, { id: 'p-own', personal_owner_id: 'u-me' }, { id: 'p-theirs', personal_owner_id: 'u-other' }] })
+  it('an admin reads every live project\'s notes, another person\'s own space too, but changes no one else\'s own space', async () => {
+    const api = lone({ projects: [{ id: 'p-team' }, { id: 'p-theirs', personal_owner_id: 'u-other' }, { id: 'p-gone', deleted_at: '2026-12-01T00:00:00Z' }] })
     expect(await api.canReadProjectNotes('p-team')).toBe(true)
-    expect(await api.canReadProjectNotes('p-own')).toBe(true)
-    expect(await api.canReadProjectNotes('p-theirs')).toBe(false)
+    expect(await api.canReadProjectNotes('p-theirs')).toBe(true)
+    expect(await api.canReadProjectNotes('p-gone')).toBe(false)
+    await expect(api.savePage({ page: 'project', id: 'p-theirs', kind: 'shared', baseRevision: 0, body: 'x' })).rejects.toThrow('Only the owner of a personal space can change it.')
+    await expect(api.savePage({ page: 'project', id: 'p-team', kind: 'shared', baseRevision: 0, body: 'x' })).resolves.toMatchObject({ saved: true })
+  })
+
+  it('a basic user reads the notes of their own space, and nothing of a trashed client\'s AI memory reaches an admin', async () => {
+    const mine = lone({ appRole: 'user', projects: [{ id: 'p-mine', personal_owner_id: 'u-me' }] })
+    expect(await mine.canReadProjectNotes('p-mine')).toBe(true)
+    expect(await lone().canReadClientNotes('c-gone', 'memory')).toBe(false)
+  })
+
+  it('a revert of R.A.B.B.I.T.\'s kind is refused at its first read: nothing is written back anywhere', async () => {
+    await expect(lone().checkProjectUnchanged({ id: 'p-team', expect: { title: 'x' } })).rejects.toThrow('nothing was changed')
   })
 
   it('an admin reads every money row, with no project asked; the seed leaves out what the dataset does not have', async () => {
@@ -144,11 +187,12 @@ describe('the rules at their edges (a stand-in of the Pipeline with little in it
     const history = [
       { id: 'a', entity_type: 'company_notes', created_at: '2026-12-09T08:00:00Z' },
       { id: 'b', entity_type: 'projects', project_id: 'p1', diff: { budget_total: { old: 1, new: 2 } }, created_at: '2026-12-09T07:00:00Z' },
+      { id: 'd', entity_type: 'projects', project_id: 'p1', action: 'create', diff: { new: { title: 'X', budget_total: 186000 } }, created_at: '2026-12-09T06:30:00Z' },
       { id: 'c', entity_type: 'projects', project_id: 'p1', diff: { title: { old: 'A', new: 'B' } }, created_at: '2026-12-09T06:00:00Z' },
     ]
     const manager = createMemoryNotesApi({ role: 'manager', may: { projectNotes: () => false }, history, recent: history }).api
     expect((await manager.listRecentActivity(null, 10)).map((h) => h.id)).toEqual(['c'])
     const admin = createMemoryNotesApi({ role: 'admin', may: { projectNotes: () => false }, history, recent: history }).api
-    expect((await admin.listRecentActivity(null, 10)).map((h) => h.id)).toEqual(['a', 'b', 'c'])
+    expect((await admin.listRecentActivity(null, 10)).map((h) => h.id)).toEqual(['a', 'b', 'd', 'c'])
   })
 })

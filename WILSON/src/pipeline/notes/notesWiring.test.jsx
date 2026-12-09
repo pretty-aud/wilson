@@ -235,7 +235,7 @@ describe('company notes (her answer Q9: admins and company managers; asked of th
 describe('the dev fixtures', () => {
   it('name the pages in their history by the ids the store gave them: the AI memory reads as the AI memory', async () => {
     const { createNotesFixtures } = await import('../../dev/fixtures/notesFixtures')
-    const members = [{ user_id: 'u-me' }, { user_id: 'u-lee' }, { user_id: 'u-kim' }]
+    const members = [{ user_id: 'u-me', app_role: 'admin' }, { user_id: 'u-lee', app_role: 'manager' }, { user_id: 'u-kim', app_role: 'user' }]
     const store = createNotesFixtures({ userId: 'u-me', appRole: 'admin', projectId: P, workspaceId: W, members })
     const kinds = await store.api.listPageIds({ page: 'project', id: P })
     const pages = (await store.api.listProjectHistory(P)).filter((h) => h.entity_type === 'project_notes')
