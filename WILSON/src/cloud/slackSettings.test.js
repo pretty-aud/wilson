@@ -376,3 +376,28 @@ describe('review round 1: what was not pinned', () => {
     expect(readFileSync(fn + 'functions/admin-create-user/index.ts', 'utf8')).toContain('@mail.petalstudios.co')
   })
 })
+
+describe('review round 2', () => {
+  it('unlinking a waiting proposal sets it aside for good; unlinking a confirmed link removes it', async () => {
+    const { call, state } = await setUp({ world: { ...connected(),
+      members: [{ user_id: PEOPLE.lee.user, app_role: 'user' }, { user_id: PEOPLE.kim.user, app_role: 'user' }],
+      identities: [{ slack_user_id: 'U0LEE', user_id: PEOPLE.lee.user, via: 'email', confirmed_at: null }, { slack_user_id: 'U0KIM', user_id: PEOPLE.kim.user }] } })
+    expect((await call({ action: 'unlink', slackUserId: 'U0LEE' })).json).toEqual({ ok: true, removed: true })
+    expect(state.identities.find((i) => i.slack_user_id === 'U0LEE').declined_at).toEqual(expect.any(String))
+    expect((await call({ action: 'unlink', slackUserId: 'U0KIM' })).json).toEqual({ ok: true, removed: true })
+    expect(state.identities.some((i) => i.slack_user_id === 'U0KIM')).toBe(false)
+  })
+  it('the switch is turned on only on the connection that was checked', async () => {
+    const { call, w, state } = await setUp({ world: { ...connected(), conn: { enabled: false } } })
+    // Between the check and the write, the company moves to another Slack workspace.
+    const base = w.tables.get('workspace_slack')
+    let reads = 0
+    w.table('workspace_slack', (q) => {
+      if (q.op === 'select' && ++reads === 1) { const r = base(q); state.conn[0].team_id = 'T0ZENITH'; return r }
+      return base(q)
+    })
+    const a = await call({ action: 'enable', on: true })
+    expect(a.json.error).toBe('not_connected')
+    expect(state.conn[0].enabled).toBe(false)
+  })
+})

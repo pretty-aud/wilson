@@ -46,6 +46,8 @@ import { CHANNEL_ID_RE, isFullMember, TEAM_ID_RE, USER_ID_RE } from '../_shared/
 /** People read from Slack at most; channels at most. Past either, `cut` says so. */
 const PEOPLE_MAX = 2000
 const CHANNELS_MAX = 1000
+/** PostgREST answers at most 1,000 rows a request: reads are paged, and the email match is asked 1,000 at a time. */
+const PAGE = 1000
 
 const SAY = {
   notLive: 'This server is not allowed to talk to Slack yet, so nothing was sent to Slack.',
@@ -61,6 +63,7 @@ const SAY = {
   readFailed: 'WILSON could not read its Slack settings just now. Nothing was changed.',
   anotherWorkspace: 'The saved token now belongs to another Slack workspace. Save it again to connect that one.',
   writeFailed: 'WILSON could not save that just now. Nothing was half saved; try again.',
+  syncStopped: 'The sync stopped part way. Press Sync again; nothing it already did is undone.',
 } as const
 
 /** Slack's reasons, in words (the card shows the same sentences). */
@@ -211,6 +214,11 @@ async function set(ctx: Ctx, body: Body): Promise<Response> {
   const tokenHint = token !== undefined ? slackSecretHint(token) : null
   const signingHint = signing !== undefined ? slackSecretHint(signing) : null
 
+  // The company's row exists before the save, so the save's row lock serialises two admins saving at once
+  // (a first save would otherwise lock nothing and could pair one admin's token with the other's secret).
+  const { error: rowErr } = await ctx.admin.from('workspace_slack')
+    .upsert({ workspace_id: ctx.workspaceId }, { onConflict: 'workspace_id', ignoreDuplicates: true })
+  if (rowErr) return writeFailed()
   // One transaction (slack_connection_save, 0162): never half saved.
   const { data, error } = await ctx.admin.rpc('slack_connection_save', {
     p_workspace: ctx.workspaceId, p_actor: ctx.callerId,
@@ -277,7 +285,8 @@ async function test(ctx: Ctx): Promise<Response> {
   }
   await noteSlackOutcome(ctx.admin, ctx.workspaceId, null)
   if (typeof r.team === 'string' && r.team) {
-    await ctx.admin.from('workspace_slack').update({ team_name: r.team.slice(0, 200) }).eq('workspace_id', ctx.workspaceId)
+    await ctx.admin.from('workspace_slack').update({ team_name: r.team.slice(0, 200) })
+      .eq('workspace_id', ctx.workspaceId).eq('team_id', a.conn.team_id as string)
   }
   const after = await load(ctx)
   return reply({ ok: true, state: after ? slackState(after.conn, after.secrets) : 'connected', teamName: after?.conn?.team_name ?? null })
@@ -291,10 +300,14 @@ async function enable(ctx: Ctx, body: Body): Promise<Response> {
   const { conn, secrets } = got
   if (body.on && (!conn?.team_id || !secrets?.bot_token_ciphertext || !secrets.signing_secret_ciphertext)) return notConnected()
   if (!conn) return reply({ ok: true, enabled: false })
-  const { error } = await ctx.admin.from('workspace_slack')
+  // Only on the connection just checked: a change of Slack workspace or a disconnect meanwhile wins.
+  let q = ctx.admin.from('workspace_slack')
     .update({ enabled: body.on, updated_at: new Date().toISOString(), updated_by: ctx.callerId })
     .eq('workspace_id', ctx.workspaceId)
+  q = conn.team_id ? q.eq('team_id', conn.team_id) : q.is('team_id', null)
+  const { data: changed, error } = await q.select('workspace_id')
   if (error) return writeFailed()
+  if (body.on && (!Array.isArray(changed) || changed.length === 0)) return notConnected()
   await logAdminEvent(ctx, { code: 'WIL-4142', message: body.on ? 'Slack switched on' : 'Slack switched off', context: { enabled: body.on } })
   return reply({ ok: true, enabled: body.on })
 }
@@ -313,7 +326,7 @@ async function fullMembers(api: SlackApi, teamId: string): Promise<{ people: Sla
       read++
       if (typeof m.id === 'string' && USER_ID_RE.test(m.id) && isFullMember(m, teamId)) people.push(m as SlackPerson)
     }
-    if (read >= PEOPLE_MAX) return { people, cut: nextCursor(page) !== undefined || read > PEOPLE_MAX }
+    if (read >= PEOPLE_MAX) return { people, cut: nextCursor(page) !== undefined }
     cursor = nextCursor(page)
   } while (cursor)
   return { people, cut: false }
@@ -322,11 +335,18 @@ async function fullMembers(api: SlackApi, teamId: string): Promise<{ people: Sla
 type Link = { slack_user_id: string; user_id: string; via: string; confirmed_at: string | null; declined_at: string | null }
 
 async function linksOf(ctx: Ctx, teamId: string): Promise<Map<string, Link> | null> {
-  const { data, error } = await ctx.admin.from('slack_identities')
-    .select('slack_user_id, user_id, via, confirmed_at, declined_at')
-    .eq('workspace_id', ctx.workspaceId).eq('team_id', teamId)
-  if (error) return null
-  return new Map(((data ?? []) as Link[]).map((l) => [l.slack_user_id, l]))
+  const all: Link[] = []
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await ctx.admin.from('slack_identities')
+      .select('slack_user_id, user_id, via, confirmed_at, declined_at')
+      .eq('workspace_id', ctx.workspaceId).eq('team_id', teamId)
+      .order('slack_user_id').range(from, from + PAGE - 1)
+    if (error) return null
+    const rows = (data ?? []) as Link[]
+    all.push(...rows)
+    if (rows.length < PAGE) break
+  }
+  return new Map(all.map((l) => [l.slack_user_id, l]))
 }
 
 const nameOf = (p: Record<string, unknown>): string => {
@@ -344,7 +364,47 @@ async function sync(ctx: Ctx): Promise<Response> {
   const now = new Date().toISOString()
   let cut = false
   try {
-    // The channels WILSON is in.
+    // The people first (nothing written yet): PROPOSE a link for each one whose confirmed email is one active
+    // member's. The person confirms in WILSON; nobody is linked here.
+    const { people, cut: peopleCut } = await fullMembers(api, teamId)
+    cut = cut || peopleCut
+    const links = await linksOf(ctx, teamId)
+    if (!links) return readFailed()
+    const linkedUsers = new Set([...links.values()].filter((l) => !l.declined_at).map((l) => l.user_id))
+    const askable = people
+      .filter((p) => !links.has(p.id) && p.is_email_confirmed === true)
+      .map((p) => ({ slack: p.id, email: (p.profile as { email?: unknown } | undefined)?.email }))
+      .filter((p): p is { slack: string; email: string } => typeof p.email === 'string' && p.email !== '')
+    const asked = askable.slice(0, PEOPLE_MAX)
+    cut = cut || askable.length > asked.length
+    const matched: Array<{ slack_user_id: string; user_id: string }> = []
+    for (let i = 0; i < asked.length; i += PAGE) {
+      const { data, error } = await ctx.admin.rpc('slack_match_members', { p_workspace: ctx.workspaceId, p_people: asked.slice(i, i + PAGE) })
+      if (error) return readFailed()
+      matched.push(...((data ?? []) as Array<{ slack_user_id: string; user_id: string }>))
+    }
+    let proposed = 0
+    const rows = matched
+      .filter((m) => !linkedUsers.has(m.user_id))
+      .map((m) => ({ workspace_id: ctx.workspaceId, team_id: teamId, slack_user_id: m.slack_user_id, user_id: m.user_id, via: 'email' }))
+    if (rows.length) {
+      // A row that exists meanwhile (a person's own "no", an admin's link) is never overwritten.
+      const { error: insertErr } = await ctx.admin.from('slack_identities')
+        .upsert(rows, { onConflict: 'workspace_id,team_id,slack_user_id', ignoreDuplicates: true })
+      if (insertErr) return reply({ error: 'server_error', detail: SAY.syncStopped }, 500)
+      proposed = rows.length
+    }
+    let linked = 0, waiting = 0
+    for (const p of people) {
+      const l = links.get(p.id)
+      if (!l || l.declined_at) continue
+      if (l.confirmed_at) linked++
+      else waiting++
+    }
+    waiting += proposed
+    const notMatched = people.length - linked - waiting
+
+    // Then the channels WILSON is in.
     const channels: Array<{ workspace_id: string; slack_channel_id: string; name: string; is_private: boolean; synced_at: string }> = []
     let cursor: string | undefined
     do {
@@ -359,46 +419,10 @@ async function sync(ctx: Ctx): Promise<Response> {
     } while (cursor)
     if (channels.length) {
       const { error } = await ctx.admin.from('slack_channels').upsert(channels, { onConflict: 'workspace_id,slack_channel_id' })
-      if (error) return writeFailed()
+      if (error) return reply({ error: 'server_error', detail: SAY.syncStopped }, 500)
     }
     // What the sync did not see again is gone from the pickers.
     await ctx.admin.from('slack_channels').delete().eq('workspace_id', ctx.workspaceId).lt('synced_at', now)
-
-    // The people: PROPOSE a link for each one whose confirmed email is one active member's.
-    const { people, cut: peopleCut } = await fullMembers(api, teamId)
-    cut = cut || peopleCut
-    const links = await linksOf(ctx, teamId)
-    if (!links) return readFailed()
-    const linkedUsers = new Set([...links.values()].filter((l) => !l.declined_at).map((l) => l.user_id))
-    const askable = people
-      .filter((p) => !links.has(p.id) && p.is_email_confirmed === true)
-      .map((p) => ({ slack: p.id, email: (p.profile as { email?: unknown } | undefined)?.email }))
-      .filter((p): p is { slack: string; email: string } => typeof p.email === 'string' && p.email !== '')
-    // slack_match_members takes at most 2,000 a call: the rest wait for the next sync, and `cut` says so.
-    const asked = askable.slice(0, PEOPLE_MAX)
-    cut = cut || askable.length > asked.length
-    let proposed = 0
-    if (asked.length) {
-      const { data, error } = await ctx.admin.rpc('slack_match_members', { p_workspace: ctx.workspaceId, p_people: asked })
-      if (error) return readFailed()
-      const rows = ((data ?? []) as Array<{ slack_user_id: string; user_id: string }>)
-        .filter((m) => !linkedUsers.has(m.user_id))
-        .map((m) => ({ workspace_id: ctx.workspaceId, team_id: teamId, slack_user_id: m.slack_user_id, user_id: m.user_id, via: 'email' }))
-      if (rows.length) {
-        const { error: insertErr } = await ctx.admin.from('slack_identities').insert(rows)
-        if (insertErr) return writeFailed()
-        proposed = rows.length
-      }
-    }
-    let linked = 0, waiting = 0
-    for (const p of people) {
-      const l = links.get(p.id)
-      if (!l || l.declined_at) continue
-      if (l.confirmed_at) linked++
-      else waiting++
-    }
-    waiting += proposed
-    const notMatched = people.length - linked - waiting
 
     // The leads channel, checked now for the card (and again before every post).
     const leadsPatch: Record<string, unknown> = {}
@@ -411,13 +435,14 @@ async function sync(ctx: Ctx): Promise<Response> {
         Object.assign(leadsPatch, { leads_open: false, leads_not_admins: null, leads_checked_at: now })
       }
     }
+    // Stamped only on the Slack workspace that was synced: a change of workspace meanwhile wins.
     await ctx.admin.from('workspace_slack').update({
       synced_at: now, last_ok_at: now, last_error_code: null, last_error_at: null,
-    }).eq('workspace_id', ctx.workspaceId)
+    }).eq('workspace_id', ctx.workspaceId).eq('team_id', teamId)
     // The verdict belongs to the channel it checked: if an admin chose another one meanwhile, it is not written.
     if (conn.leads_channel_id && Object.keys(leadsPatch).length) {
       await ctx.admin.from('workspace_slack').update(leadsPatch)
-        .eq('workspace_id', ctx.workspaceId).eq('leads_channel_id', conn.leads_channel_id)
+        .eq('workspace_id', ctx.workspaceId).eq('team_id', teamId).eq('leads_channel_id', conn.leads_channel_id)
     }
     return reply({ ok: true, channels: channels.length, proposed, linked, waiting, notMatched, syncedAt: now, cut })
   } catch (err) {
@@ -425,7 +450,7 @@ async function sync(ctx: Ctx): Promise<Response> {
       await noteSlackOutcome(ctx.admin, ctx.workspaceId, err)
       return slackRefusal(err)
     }
-    return writeFailed()
+    return reply({ error: 'server_error', detail: SAY.syncStopped }, 500)
   }
 }
 
@@ -502,11 +527,22 @@ async function unlink(ctx: Ctx, body: Body): Promise<Response> {
   const got = await load(ctx)
   if (!got) return readFailed()
   if (!got.conn?.team_id) return reply({ ok: true, removed: false })
-  const { data, error } = await ctx.admin.from('slack_identities').delete()
-    .eq('workspace_id', ctx.workspaceId).eq('team_id', got.conn.team_id).eq('slack_user_id', slackUserId)
-    .is('declined_at', null).select('slack_user_id')
-  if (error) return writeFailed()
-  const removed = Array.isArray(data) && data.length > 0
+  const team = got.conn.team_id
+  // A waiting proposal is set aside for good, so the next sync does not propose it again (an admin can still
+  // link by hand); a confirmed link is removed. A person's own "no" is never touched.
+  const { data: setAside, error: asideErr } = await ctx.admin.from('slack_identities')
+    .update({ declined_at: new Date().toISOString() })
+    .eq('workspace_id', ctx.workspaceId).eq('team_id', team).eq('slack_user_id', slackUserId)
+    .is('declined_at', null).is('confirmed_at', null).select('slack_user_id')
+  if (asideErr) return writeFailed()
+  let removed = Array.isArray(setAside) && setAside.length > 0
+  if (!removed) {
+    const { data, error } = await ctx.admin.from('slack_identities').delete()
+      .eq('workspace_id', ctx.workspaceId).eq('team_id', team).eq('slack_user_id', slackUserId)
+      .is('declined_at', null).select('slack_user_id')
+    if (error) return writeFailed()
+    removed = Array.isArray(data) && data.length > 0
+  }
   if (removed) await logAdminEvent(ctx, { code: 'WIL-4144', message: 'Slack person unlinked by an admin', context: { slack_user_id: slackUserId } })
   return reply({ ok: true, removed })
 }

@@ -14,10 +14,12 @@
 //   3. The claims, made live by assistant_claims_for (0162): no claims (Slack
 //      switched off, a company suspended, a person deactivated, removed,
 //      banned), no turn.
-//   4. The message itself, confirmed with Slack (that message, by that person):
-//      the signature proves Slack sent the event, this proves the person wrote
-//      it, so even someone holding the signing secret cannot speak for another.
-//      Only then the eyes reaction.
+//   (Before 2: the message itself, confirmed with Slack: that message, in that
+//      conversation, by that person, with those words. The signature proves
+//      Slack sent the event; this proves the person wrote it, so even someone
+//      holding the signing secret cannot speak for another. A message is taken
+//      once whatever event carries it. Nothing is written or said before.)
+//   4. The eyes reaction.
 //   5. The burst guard: 30 turns a person an hour, refusing when it cannot count.
 //   6. The place: a direct message, the leads channel (open or not, asked
 //      live), a channel linked to projects or clients, or an unlinked one. A
@@ -27,21 +29,22 @@
 //      answer_in_dm. History: the asker's own earlier messages, and WILSON's
 //      replies to the asker; nobody else's words, not even through WILSON.
 //   8. Before anything composed under the claims is sent, the claims are made
-//      again: a person demoted or removed meanwhile gets one line, not the
-//      reply.
+//      again: changed claims get one line, not the reply; no claims, nothing.
 //   9. The post. A leads channel that is not open never gets the model's text:
 //      one line (naming what was saved, if anything), the rest by direct
-//      message. Elsewhere in a channel, a reply that carries an amount, or
-//      read a kind of data a channel may not show, goes by direct message with
-//      one line in the channel; and an open leads channel is asked again
-//      before the post. answer_in_dm runs the question again in the asker's
-//      direct messages: counted by the burst guard, under claims made again,
-//      and with writes refused when the first turn already changed something.
+//      message. Elsewhere in a channel, a reply that carries an amount goes by
+//      direct message with one line in the channel; and an open leads channel
+//      is asked again before the post. answer_in_dm runs the question again in
+//      the asker's direct messages: counted by the burst guard, under claims
+//      made again, and, when the first turn already changed something, told so
+//      and with every write refused.
 //
 // Nothing here calls fetch: Slack is reached through slackApi.ts alone.
 // =============================================================================
 
 import type { ServiceClient } from '../_shared/adminGuard.ts'
+import { DbRefused } from '../_shared/assistant/door.ts'
+import { sha256Hex } from '../_shared/gatewayWire.ts'
 import { isRateLimited } from '../_shared/rateLimit.ts'
 import { makeSlackApi, SlackCallError, type SlackApi, type SlackHttp } from '../_shared/slackApi.ts'
 import { noteSlackOutcome } from '../_shared/slackConnection.ts'
@@ -64,9 +67,10 @@ export const LINES = {
   shared: 'I do not answer in a channel shared with another organisation. Ask me in a direct message.',
   notChecked: 'I could not check this channel just now, so I did nothing. Ask again in a moment.',
   changed: 'Your access in WILSON changed while I was answering, so I did not send the answer. Ask again.',
+  unchecked: 'I could not check your access just now, so I did not send the answer. Ask again in a moment.',
 } as const
 
-/** In a leads channel that is not open: what was saved, by name, and the rest by direct message. */
+/** In a leads channel that is not open: the project saved (its name only), and the rest by direct message. */
 export function leadsSavedLine(labels: string[]): string {
   return `Saved in WILSON: ${labels.join(', ')}. I sent you the rest in a direct message, because not everyone in this channel is an admin.`
 }
@@ -75,8 +79,13 @@ export function leadsSavedLine(labels: string[]): string {
 const TURNS_PER_PERSON_PER_HOUR = 30
 /** No new step after this much of the instance's life (it lives about 400 s after answering). */
 const TURN_BUDGET_MS = 300_000
-/** Kinds of data a channel may never show (the turn's own account of what it read). */
-const CHANNEL_UNSAFE_CLASS = /money|note|memory|client|personal|budget|payment|deal/i
+/** The functions a re-run that only reads may call: none of them writes. */
+const READ_RPCS = new Set([
+  'project_access_verdict', 'can_open_pipeline', 'is_own_item', 'my_turn_changes', 'otter_course_index',
+  'project_last_activity', 'is_live_workspace_admin', 'assistant_request_marks',
+])
+/** Slack's own reasons that say the connection itself is wrong (the card's line); anything else is one message's. */
+const CONNECTION_ERRORS = new Set(['not_live', 'invalid_auth', 'token_revoked', 'account_inactive', 'missing_scope', 'ratelimited', 'uninstalled', 'network'])
 
 type TurnEvent = Extract<SlackEvent, { kind: 'turn' }>
 
@@ -137,22 +146,37 @@ async function displayName(admin: ServiceClient, workspaceId: string, userId: st
   return typeof name === 'string' && name ? name : 'a WILSON member'
 }
 
-/** The claims, made now. Null: no turn, and nothing composed under older claims is sent. */
-async function claimsNow(admin: ServiceClient, conn: SlackConn, userId: string): Promise<Claims | null> {
+/** The claims, made now: null when the person may not act (no turn); 'failed' when they could not be read. */
+async function claimsNow(admin: ServiceClient, conn: SlackConn, userId: string): Promise<Claims | null | 'failed'> {
   const { data, error } = await admin.rpc('assistant_claims_for', { p_user: userId, p_workspace: conn.workspaceId })
-  return !error && data && typeof data === 'object' ? data as Claims : null
+  if (error) return 'failed'
+  return data && typeof data === 'object' ? data as Claims : null
 }
 
-const roleOf = (c: Claims | null) => ((c?.app_metadata ?? {}) as Record<string, unknown>).app_role ?? null
+/** One text for a claims object, its keys in order, so two reads compare whole. */
+function canon(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canon).join(',')}]`
+  if (v && typeof v === 'object') {
+    return `{${Object.keys(v as Record<string, unknown>).sort().map((k) => `${JSON.stringify(k)}:${canon((v as Record<string, unknown>)[k])}`).join(',')}}`
+  }
+  return JSON.stringify(v ?? null)
+}
 
-/** That message, by that person, really is in Slack (a thread reply is found in its thread). */
-async function confirmMessage(api: SlackApi, ev: TurnEvent): Promise<boolean> {
-  const list = ev.inThread
-    ? (await api.replies(ev.channel, ev.threadTs, 200)).messages
-    : (await api.messageAt(ev.channel, ev.ts)).messages
+/** That message really is in Slack: in that conversation, by that person, with those words. */
+async function confirmMessage(api: SlackApi, ev: TurnEvent, botUserId: string | null): Promise<boolean> {
+  let list: unknown
+  try {
+    list = ev.inThread
+      ? (await api.replyAt(ev.channel, ev.threadTs, ev.ts)).messages
+      : (await api.messageAt(ev.channel, ev.ts)).messages
+  } catch (err) {
+    if (err instanceof SlackCallError && CONNECTION_ERRORS.has(err.code)) throw err
+    return false
+  }
   return Array.isArray(list) && list.some((raw) => {
     const m = raw as Record<string, unknown>
-    return m.ts === ev.ts && m.user === ev.user && !m.bot_id
+    return m.ts === ev.ts && m.user === ev.user && !m.bot_id &&
+      typeof m.text === 'string' && stripMention(m.text, botUserId) === ev.text
   })
 }
 
@@ -211,8 +235,14 @@ async function historyOf(api: SlackApi, conn: SlackConn, ev: TurnEvent): Promise
 
 /** The same door with every write refused: for a second run of a question that already changed something. */
 function readOnly(db: PersonDb): PersonDb {
-  const refuse = async (): Promise<never> => { throw { code: 'rls', detail: 'this answer only reads: the change was already made' } }
-  return { select: (t, q) => db.select(t, q), rpc: (f, a) => db.rpc(f, a), insert: refuse, update: refuse, remove: refuse }
+  const refuse = async (): Promise<never> => {
+    throw new DbRefused('rls', 'This answer only reads: the change was already made in the channel.')
+  }
+  return {
+    select: (t, q) => db.select(t, q),
+    rpc: (f, a) => (READ_RPCS.has(f) ? db.rpc(f, a) : refuse()),
+    insert: refuse, upsert: refuse, update: refuse, remove: refuse,
+  }
 }
 
 const first = (v: unknown): Record<string, unknown> | null =>
@@ -323,17 +353,20 @@ function replyOf(done: Done, hasFiles: boolean): string {
   return hasFiles ? `${text}\n\n${LINES.files}` : text
 }
 
-/** The names of what a turn created or changed (labels never carry an amount). */
-function savedLabels(done: Done): string[] {
-  return (done.changes ?? [])
-    .map((c) => c as { action?: unknown; label?: unknown })
-    .filter((c) => (c.action === 'created' || c.action === 'updated') && typeof c.label === 'string' && c.label)
-    .map((c) => (c.label as string).slice(0, 200))
+type ChangeSeen = { kind?: unknown; action?: unknown; label?: unknown }
+
+/** What a turn changed, by name, for the asker's own direct messages. */
+function changeLabels(done: Done): string[] {
+  return (done.changes ?? []).map((c) => c as ChangeSeen)
+    .map((c) => (typeof c.label === 'string' && c.label ? c.label.slice(0, 200) : 'one change'))
 }
 
-function readUnsafe(stats: unknown): boolean {
-  const classes = (stats as { classes?: unknown } | null)?.classes
-  return Array.isArray(classes) && classes.some((c) => typeof c === 'string' && CHANNEL_UNSAFE_CLASS.test(c))
+/** For a leads channel that is not open: the projects created or changed, by name only, never one with an amount. */
+function projectLabels(done: Done): string[] {
+  return (done.changes ?? []).map((c) => c as ChangeSeen)
+    .filter((c) => c.kind === 'projects' && (c.action === 'created' || c.action === 'updated') && typeof c.label === 'string' && c.label)
+    .map((c) => (c.label as string).slice(0, 200))
+    .filter((l) => !carriesMoney(l))
 }
 
 /** A channel WILSON has just been linked to gets its name in the pickers' table at once. */
@@ -364,6 +397,15 @@ export async function runSlackTurn(deps: WorkDeps, conn: SlackConn, token: strin
   try {
     const person = ((await api.usersInfo(ev.user)).user ?? null) as Record<string, unknown> | null
     if (!isFullMember(person, conn.teamId)) return
+    // The message itself, before anything is written or said.
+    if (!await confirmMessage(api, ev, conn.botUserId)) {
+      console.error('slack-events: a message Slack does not show was not answered')
+      return
+    }
+    // Taken once, whatever event carries it (a replayed message under a new event id runs nothing).
+    const messageKey = 'M' + (await sha256Hex(`${conn.teamId}:${ev.channel}:${ev.ts}`)).slice(0, 40)
+    const { data: firstTime, error: claimErr } = await admin.rpc('slack_event_claim', { p_workspace: conn.workspaceId, p_event_id: messageKey })
+    if (claimErr || firstTime !== true) return
 
     let ident = await identityOf(admin, conn, ev.user)
     if (!ident && await proposeByEmail(admin, conn, ev.user, person as Record<string, unknown>)) ident = { userId: '', state: 'waiting' }
@@ -371,15 +413,10 @@ export async function runSlackTurn(deps: WorkDeps, conn: SlackConn, token: strin
       await politeOnce(ident?.state === 'waiting' ? LINES.confirm : LINES.noAccount)
       return
     }
-    const claims = await claimsNow(admin, conn, ident.userId)
-    if (!claims) {
-      await politeOnce(LINES.noAccount)
-      return
-    }
-    if (!await confirmMessage(api, ev)) {
-      console.error('slack-events: a message Slack does not show was not answered')
-      return
-    }
+    const read = await claimsNow(admin, conn, ident.userId)
+    if (read === 'failed') { await note(LINES.notChecked); return }
+    if (!read) { await politeOnce(LINES.noAccount); return }
+    const claims: Claims = read
     try { await api.react(ev.channel, ev.ts, 'eyes') } catch { /* a courtesy */ }
     if (await burstSpent(ident.userId)) { await note(LINES.burst); return }
     const assistant = deps.assistant
@@ -407,23 +444,31 @@ export async function runSlackTurn(deps: WorkDeps, conn: SlackConn, token: strin
       hasFiles: false,
     }
     const switches = await assistant.switches(conn.workspaceId)
-    const turn = (w: Who, h: { role: 'user' | 'assistant'; text: string }[], tools: ExtraTool[], db: PersonDb,
-                  material?: { title: string; text: string }[]) =>
-      assistant.runTurn(w, { message: ev.text, history: h, files: [], fileRefs: [], ...(material ? { material } : {}) }, {
+    const turn = (w: Who, message: string, h: { role: 'user' | 'assistant'; text: string }[], tools: ExtraTool[], db: PersonDb) =>
+      assistant.runTurn(w, { message, history: h, files: [], fileRefs: [] }, {
         db, model: assistant.model, switches,
         now: () => new Date(deps.nowMs()), elapsedMs: () => deps.nowMs() - startedMs,
         budgetMs: TURN_BUDGET_MS, extraTools: tools,
       })
-    // Nothing composed under the turn's claims is sent once those claims no longer hold.
-    const stillTheSame = async () => {
+    // Nothing composed under the turn's claims is sent once those claims no longer hold:
+    // changed, one line; gone (Slack switched off, the person removed), nothing at all.
+    const stillTheSame = async (): Promise<boolean> => {
       const again = await claimsNow(admin, conn, ident!.userId)
-      return !!again && roleOf(again) === roleOf(claims)
+      if (again === 'failed') { await note(LINES.unchecked); return false }
+      if (!again) return false
+      if (canon(again) !== canon(claims)) { await note(LINES.changed); return false }
+      return true
     }
 
     const state: TurnState = { dm: false, linked: null }
-    const { done, stats } = await turn(who, history, [linkChannelTool(api, ev.channel, state), answerInDmTool(state)], assistant.db(who))
+    const { done } = await turn(who, ev.text, history, [linkChannelTool(api, ev.channel, state), answerInDmTool(state)], assistant.db(who))
     if (state.linked) await rememberChannel(admin, conn.workspaceId, state.linked)
-    if (!await stillTheSame()) { await note(LINES.changed); return }
+    const changed = (done.changes ?? []).length > 0
+    // What the first run did, told to the asker alone whenever the answer itself cannot follow.
+    const tellDone = async () => {
+      if (changed) await postIn(api, ev.user, `Done: ${changeLabels(done).join('; ')}. Ask again for the rest.`)
+    }
+    if (!await stillTheSame()) { await tellDone(); return }
     const reply = replyOf(done, ev.hasFiles)
 
     if (place.kind === 'dm') {
@@ -431,28 +476,27 @@ export async function runSlackTurn(deps: WorkDeps, conn: SlackConn, token: strin
       return
     }
     const line = place.kind === 'leads' ? LINES.leadsDm : LINES.channelDm
+    const projects = projectLabels(done)
+    const channelLine = place.kind === 'leads' && projects.length ? leadsSavedLine(projects) : line
     if (state.dm) {
-      // Answered again, privately: counted, under claims made again, and reading only if the first turn changed
-      // anything (so a change is never made twice). Nothing crosses but the question, and what was already done.
-      if (await burstSpent(ident.userId)) { await note(LINES.burst); return }
-      const fresh = await claimsNow(admin, conn, ident.userId)
-      if (!fresh || roleOf(fresh) !== roleOf(claims)) { await note(LINES.changed); return }
-      const labels = savedLabels(done)
-      const changed = (done.changes ?? []).length > 0
-      const dmWho: Who = { ...who, claims: fresh, place: { kind: 'dm' }, conversation: `slack:${conn.teamId}:${ev.user}:${ev.ts}` }
+      // Answered again, privately: counted, under the same claims, and when the first run already changed
+      // something, told so and with every write refused, so a change is never made twice.
+      if (await burstSpent(ident.userId)) { await note(LINES.burst); await tellDone(); return }
+      const dmWho: Who = { ...who, place: { kind: 'dm' }, conversation: `slack:${conn.teamId}:${ev.user}:${ev.ts}` }
       const db = assistant.db(dmWho)
-      await postIn(api, ev.channel, place.kind === 'leads' && labels.length ? leadsSavedLine(labels) : line, thread)
-      const { done: private_ } = await turn(dmWho, [], [], changed ? readOnly(db) : db,
-        changed ? [{ title: 'Already done in the channel for this question', text: labels.length ? labels.join('\n') : 'One change was made.' }] : undefined)
-      if (!await stillTheSame()) { await note(LINES.changed); return }
+      const message = changed
+        ? `${ev.text}\n\n(Already done for this question, in the channel: ${changeLabels(done).join('; ')}. Do not do it again; answer the rest.)`
+        : ev.text
+      await postIn(api, ev.channel, channelLine, thread)
+      const { done: private_ } = await turn(dmWho, message, [], [], changed ? readOnly(db) : db)
+      if (!await stillTheSame()) { await tellDone(); return }
       await postIn(api, ev.user, replyOf(private_, ev.hasFiles))
       return
     }
     if (place.kind === 'leads') {
       // Not open at the start, or closed since: the model's own text never reaches this channel.
       if (!place.open || !await leadsOpen(api, admin, conn, ev.channel)) {
-        const labels = savedLabels(done)
-        await postIn(api, ev.channel, labels.length ? leadsSavedLine(labels) : LINES.leadsDm, thread)
+        await postIn(api, ev.channel, channelLine, thread)
         await postIn(api, ev.user, reply)
         return
       }
@@ -460,14 +504,15 @@ export async function runSlackTurn(deps: WorkDeps, conn: SlackConn, token: strin
       return
     }
     // A project's or a client's channel, or an unlinked one: the last check before the post.
-    if (carriesMoney(reply) || readUnsafe(stats)) {
+    if (carriesMoney(reply)) {
       await postIn(api, ev.channel, line, thread)
       await postIn(api, ev.user, reply)
       return
     }
     await postIn(api, ev.channel, reply, thread)
   } catch (err) {
-    if (err instanceof SlackCallError) await noteSlackOutcome(admin, conn.workspaceId, err)
+    // The card's line says when the connection itself is wrong; one message's trouble (a deleted thread) is not that.
+    if (err instanceof SlackCallError && CONNECTION_ERRORS.has(err.code)) await noteSlackOutcome(admin, conn.workspaceId, err)
     else console.error(`slack-events: the turn stopped (${err instanceof Error ? err.name : 'error'})`)
   }
 }

@@ -40,6 +40,7 @@ export type Where = [column: string, op: 'eq' | 'neq' | 'in' | 'is' | 'ilike' | 
 export interface PersonDb {
   select(table: string, q: { columns: string[]; where?: Where[]; order?: [string, 'asc' | 'desc'][]; limit?: number }): Promise<Row[]>
   insert(table: string, row: Row, returning: string[]): Promise<Row>
+  upsert(table: string, row: Row, conflict: string, returning: string[]): Promise<Row>
   update(table: string, id: string, patch: Row, returning: string[]): Promise<Row | null>
   remove(table: string, id: string): Promise<boolean>
   rpc(fn: string, args: Record<string, unknown>): Promise<unknown>

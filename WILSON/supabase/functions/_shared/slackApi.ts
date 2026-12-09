@@ -129,6 +129,9 @@ export function makeSlackApi(token: string, http: SlackHttp) {
     channelMembers: (channel: string, cursor?: string) => call('conversations.members', { channel, limit: 200, cursor }),
     replies: (channel: string, ts: string, limit: number) => call('conversations.replies', { channel, ts, limit }),
     history: (channel: string, limit: number) => call('conversations.history', { channel, limit }),
+    /** The one reply at `ts` in the thread `threadTs` (Slack also returns the thread's first message), to confirm it. */
+    replyAt: (channel: string, threadTs: string, ts: string) =>
+      call('conversations.replies', { channel, ts: threadTs, latest: ts, oldest: ts, inclusive: true, limit: 1 }),
     /** The one message of a conversation at `ts` (not a thread reply), to confirm it. */
     messageAt: (channel: string, ts: string) =>
       call('conversations.history', { channel, latest: ts, oldest: ts, inclusive: true, limit: 1 }),

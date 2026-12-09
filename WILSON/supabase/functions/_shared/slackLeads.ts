@@ -28,6 +28,7 @@ import { splitForSlack } from './slackWire.ts'
 /** More people than this and the channel is not vouched for (not open). */
 export const LEADS_MEMBERS_MAX = 1000
 const IN_CHUNK = 150
+const PAGE = 1000
 
 export type LeadsConnection = { workspaceId: string; teamId: string; botUserId: string | null }
 export type LeadsVerdict = { open: boolean; people: number; notAdmins: number }
@@ -37,13 +38,18 @@ async function linkedAdmins(admin: ServiceClient, conn: LeadsConnection, among?:
   const links: Array<{ slack_user_id: string; user_id: string }> = []
   const chunks = among ? Array.from({ length: Math.ceil(among.length / IN_CHUNK) }, (_, i) => among.slice(i * IN_CHUNK, (i + 1) * IN_CHUNK)) : [null]
   for (const chunk of chunks) {
-    let q = admin.from('slack_identities').select('slack_user_id, user_id')
-      .eq('workspace_id', conn.workspaceId).eq('team_id', conn.teamId)
-      .not('confirmed_at', 'is', null).is('declined_at', null)
-    if (chunk) q = q.in('slack_user_id', chunk)
-    const { data, error } = await q
-    if (error) throw new Error('slack_identities could not be read')
-    for (const r of (data ?? []) as Array<{ slack_user_id: string; user_id: string }>) links.push(r)
+    // Paged: PostgREST answers at most 1,000 rows a request.
+    for (let from = 0; ; from += PAGE) {
+      let q = admin.from('slack_identities').select('slack_user_id, user_id')
+        .eq('workspace_id', conn.workspaceId).eq('team_id', conn.teamId)
+        .not('confirmed_at', 'is', null).is('declined_at', null)
+      if (chunk) q = q.in('slack_user_id', chunk)
+      const { data, error } = await q.order('slack_user_id').range(from, from + PAGE - 1)
+      if (error) throw new Error('slack_identities could not be read')
+      const rows = (data ?? []) as Array<{ slack_user_id: string; user_id: string }>
+      links.push(...rows)
+      if (rows.length < PAGE) break
+    }
   }
   const out = new Map<string, string>()
   if (links.length === 0) return out
