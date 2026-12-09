@@ -1,0 +1,97 @@
+// =============================================================================
+// ProjectCommercialFields — a project's commercial side, wherever a project is
+// edited: the Pipeline's project panel, Resources > Projects, R.A.B.B.I.T.'s
+// Control panel. One component, the same everywhere:
+//
+//   Stage            everyone who can open the project reads it; its money
+//                    audience changes it (never its status)
+//   the deal         Bid budget, Actual budget, award chance, payments:
+//                    the money audience only (DealMoney). Nobody else gets a
+//                    label, a dash or a lock, and nothing is requested
+//   Links            everyone reads; the money audience changes them
+//   Slack channels   not connected yet: one inert line
+//
+// The host says who may see money (useMoneyAccess) and draws the Client pill
+// where its own client field was (ClientField). Cloud only: on another store
+// the host keeps its own fields and draws none of this.
+// =============================================================================
+
+import { useState } from 'react'
+import { Field } from '../../ui'
+import { usePipelineData } from '../data/PipelineDataContext'
+import { wordsOf } from '../data/errors'
+import { FIELD_LABEL, SLACK_NOT_CONNECTED_WORDS, STAGES, STAGE_LABEL, STAGE_TONE } from '../data/fields'
+import { Pill } from '../ui/Pill'
+import { DealMoney } from './DealMoney'
+import { LinksEditor } from './LinksEditor'
+import { CLIENT_STAGE_REASON, LINKS_REASON } from './useMoneyAccess'
+import { useProjectSales } from './useProjectSales'
+import '../pipeline.css'
+
+const STAGE_OPTIONS = STAGES.map(s => ({ value: s, label: STAGE_LABEL[s], tone: STAGE_TONE[s] }))
+
+/**
+ * @param {object} p
+ * @param {string} p.projectId
+ * @param {{ ready: boolean, allowed: boolean }} p.money   useMoneyAccess's answer
+ * @param {string} [p.currency]                           the project's budget currency
+ * @param {{ bid?: number|null, actual?: number|null }|null} [p.rabbitFigures]
+ * @param {object} [p.live]                               usePipelineLive()'s numbers, where the host has them
+ */
+export function ProjectCommercialFields({ projectId, money, currency = 'USD', rabbitFigures = null, live = null }) {
+  const data = usePipelineData()
+  const { status, sales, setSales } = useProjectSales(projectId)
+  const [failure, setFailure] = useState(null)
+
+  async function setStage(stage) {
+    setFailure(null)
+    try {
+      setSales(await data.setProjectStage(projectId, stage))
+    } catch (err) {
+      setFailure(`The stage was not changed: ${wordsOf(err)}`)
+    }
+  }
+
+  if (status === 'unavailable') return null
+  const stage = sales?.sales_stage || null
+  const own = (table) => (live ? live[table] || 0 : 0)
+  return (
+    <div className="pipe-commercial">
+      <Field label={FIELD_LABEL.sales_stage}>
+        <Pill
+          value={stage}
+          options={STAGE_OPTIONS}
+          label={FIELD_LABEL.sales_stage}
+          placeholder="Not in the pipeline"
+          readOnly={!money.ready || status !== 'ready'}
+          allowed={money.allowed}
+          reason={CLIENT_STAGE_REASON}
+          clearLabel={stage ? 'No stage' : null}
+          onChange={setStage}
+        />
+      </Field>
+      {failure && <p className="pipe-field-error" role="alert">{failure}</p>}
+
+      {money.ready && money.allowed && (
+        <DealMoney
+          projectId={projectId}
+          currency={sales?.budget_currency || currency}
+          stage={stage}
+          rabbitFigures={rabbitFigures}
+          refreshKey={own('project_deals') + own('project_payments')}
+        />
+      )}
+
+      <div className="pipe-section">
+        <span className="pipe-section-title">Links</span>
+        <LinksEditor kind="project" parentId={projectId} ready={money.ready} allowed={money.allowed} reason={LINKS_REASON}
+          refreshKey={own('project_links')} />
+      </div>
+
+      <div className="pipe-section">
+        <span className="pipe-section-title">Slack channels</span>
+        <p className="pipe-muted">{SLACK_NOT_CONNECTED_WORDS}</p>
+      </div>
+    </div>
+  )
+}

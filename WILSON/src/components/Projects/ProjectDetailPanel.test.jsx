@@ -17,6 +17,10 @@ vi.mock('../../tools/rabbit_v0.1.0/components/ProjectFilesTable', () => ({
   detectDocumentKind: () => null,
 }))
 
+// The panel draws the Pipeline's client and deal parts on the cloud, which
+// reach the permission store and so the cloud client: no client here.
+vi.mock('../../cloud/auth/supabaseClient', () => ({ supabase: {}, hydrateSupabase: async () => {} }))
+
 const { default: ProjectDetailPanel } = await import('./ProjectDetailPanel')
 
 const project = { id: 'p1', title: 'Project One', producer_id: null, director_id: null, status: 'active' }

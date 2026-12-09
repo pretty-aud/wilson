@@ -27,6 +27,7 @@ import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
 import { adapterSupportsWrites } from '../../tools/rabbit_v0.1.0/adapters'
 import { usePermissions } from '../../permissions/usePermissions'
 import { canOnProject } from '../../permissions/projectRoleMatrix'
+import { useMoneyAccess } from '../../pipeline/deal/useMoneyAccess'
 import { detectDocumentKind } from '../../tools/rabbit_v0.1.0/components/ProjectFilesTable'
 import { documentKindFor, NEW_ATTACHMENT_IS_CORE } from '../../tools/rabbit_v0.1.0/deckAttachments'
 import { isLegalFile, LEGAL_NOT_CORE_REASON } from '../../tools/rabbit_v0.1.0/fileTags'
@@ -121,6 +122,11 @@ export default function ProjectsPage({ onNavigate }) {
     isStaffed: rosterIsThis ? ctx?.projectIsStaffed : false,
     ready: perms.ready && (rosterIsThis || !sameOpen),
   }, 'project.roster.manage')
+  // The deal's money on the cloud (src/pipeline/deal/useMoneyAccess.js): the
+  // existing rule, asked of the database (a roster still loading reads as no
+  // seat, so the seat is not taken from it). Fails closed: nothing is drawn
+  // until it says yes.
+  const money = useMoneyAccess({ projectId: cloud ? activeProject?.id ?? null : null })
 
   // ── Create / open / delete ────────────────────────────────
   const handleCreateProject = async () => {
@@ -527,7 +533,9 @@ export default function ProjectsPage({ onNavigate }) {
       client_name:     activeProject.client_name || '',
       director_id:     activeProject.director_id || '',
       producer_id:     activeProject.producer_id || '',
-      budget_total:    activeProject.budget_total ?? null,
+      // Money: on the cloud the deal's Bid budget stands for it, and this page
+      // no longer reads it.
+      budget_total:    cloud ? null : activeProject.budget_total ?? null,
       budget_currency: activeProject.budget_currency || 'USD',
       folder_root:     activeProject.folder_root || '',
       documents:       Array.isArray(activeProject.documents)    ? activeProject.documents    : [],
@@ -619,6 +627,8 @@ export default function ProjectsPage({ onNavigate }) {
         // `cloud` is true there — and the fixtures adapter soft-deletes with a
         // 'trashed' event, so the trash sentence is the right one for them.
         deletesAreSoft={cloud ? true : ctx?.adapterMode === 'local_server' ? false : null}
+        cloudDeal={cloud}
+        money={money}
         saveError={saveError}
         storageWarning={false}
       />

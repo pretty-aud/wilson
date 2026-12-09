@@ -69,6 +69,9 @@ import {
   Banner, Button, Field, Input, SectionTitle, Select, TextArea, Toolbar,
 } from '../../ui'
 import '../Resources/resources.css'
+// The client, stage and deal (src/pipeline/deal/): the cloud's, drawn by the Pipeline's own parts.
+import { ClientField } from '../../pipeline/deal/ClientField'
+import { ProjectCommercialFields } from '../../pipeline/deal/ProjectCommercialFields'
 
 const CURRENCY_OPTIONS = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY']
 
@@ -131,6 +134,11 @@ export default function ProjectDetailPanel({
   deletesAreSoft = null,
   saveError,
   storageWarning,
+  // The cloud: the Client pill, the stage and the deal in place of the free
+  // text and the Budget amount, which is money (drawn only for `money`'s
+  // audience: an admin, or this project's manager; useMoneyAccess).
+  cloudDeal = false,
+  money = { ready: false, allowed: false },
 }) {
   const tm = useTeamMembers()
   const [isDragging, setIsDragging] = useState(false)
@@ -148,6 +156,13 @@ export default function ProjectDetailPanel({
   const docCount = fileCount - imageCount
 
   const memberOptions = (tm.members || []).map(m => ({ value: m.id, label: m.name }))
+  const clientInput = (
+    <Input
+      value={project.client_name || ''}
+      onChange={(v) => onUpdate({ client_name: v })}
+      placeholder="Client name"
+    />
+  )
 
   return (
     <div className="rs-page">
@@ -273,16 +288,18 @@ export default function ProjectDetailPanel({
             </div>
 
             <Field label={<><User aria-hidden="true" /> Client</>}>
-              <Input
-                value={project.client_name || ''}
-                onChange={(v) => onUpdate({ client_name: v })}
-                placeholder="Client name"
-              />
+              {cloudDeal ? (
+                <ClientField projectId={project.id} money={money} fallback={clientInput} />
+              ) : clientInput}
             </Field>
 
+            {/* On the cloud the amount is the deal's Bid budget (below), and the
+                group is money: drawn only for the money audience. */}
+            {(!cloudDeal || (money.ready && money.allowed)) && (
             <div className="pj-group">
               <span className="pj-group-label"><DollarSign aria-hidden="true" /> Budget</span>
               <div className="pj-budget">
+                {!cloudDeal && (
                 <Field label="Amount">
                   <Input
                     type="number"
@@ -291,6 +308,7 @@ export default function ProjectDetailPanel({
                     placeholder="0.00"
                   />
                 </Field>
+                )}
                 <Field label="Currency">
                   <Select
                     value={project.budget_currency || 'USD'}
@@ -300,8 +318,16 @@ export default function ProjectDetailPanel({
                 </Field>
               </div>
             </div>
+            )}
           </div>
         </div>
+
+        {cloudDeal && (
+          <div className="pj-section">
+            <SectionTitle>Pipeline</SectionTitle>
+            <ProjectCommercialFields projectId={project.id} money={money} currency={project.budget_currency || 'USD'} />
+          </div>
+        )}
 
         {/* Folder location */}
         {project.folder_root && (
