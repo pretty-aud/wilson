@@ -228,6 +228,8 @@ describe('the dev fixtures switch is gated on import.meta.env.DEV', () => {
     expect(importsSomething(read(join(SRC, 'tools/rabbit_v0.1.0/bins/gatewayDoors.js')))).toBe(false)
     // The VW1c loosening, proven the same way: tableViewsModel imports nothing.
     expect(importsSomething(read(join(SRC, 'tools/rabbit_v0.1.0/state/tableViewsModel.js')))).toBe(false)
+    // The assistant's track, build 5, proven the same way: the notes pages' in-memory store imports nothing.
+    expect(importsSomething(read(join(SRC, 'pipeline/notes/memoryNotesApi.js')))).toBe(false)
     // The FX2 loosening, proven the same way. VW1b (2026-10-17): taskItemsModel
     // imports assetTypes.js and only it (her Q-N1b sorts by an asset's own
     // type, in the Assets table's order), which imports nothing — so neither

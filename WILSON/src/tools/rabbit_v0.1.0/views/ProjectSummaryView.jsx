@@ -20,10 +20,11 @@ import {
   NotebookPen,
 } from 'lucide-react'
 // The assistant's track, build 5: "My notes" on Summary, "Notes" on the
-// Control panel, and the project's notes panel they open (loaded on first use).
+// Control panel, and the project's notes panel they open (its tabs load on
+// first use, inside it).
 import { MyNotesCard } from '../../../pipeline/notes/MyNotesCard'
-import { notesHere, loadNotesPanel } from '../../../pipeline/notes/notesHere'
-import { LazyPart } from '../../../components/LazyPageBoundary'
+import { notesHere } from '../../../pipeline/notes/notesHere'
+import { NotesPanel } from '../../../pipeline/notes/NotesPanel'
 import { useRabbit } from '../state/RabbitProvider'
 import '../rabbitShell.css'
 import { Switch } from '../../../ui/Switch'
@@ -112,8 +113,10 @@ export default function ProjectSummaryView() {
   const perms = usePermissions()
   const [showSettings, setShowSettings] = useState(false)
   const [creating, setCreating] = useState(false)
-  // Which tab the project's notes panel opened on; null while it is shut.
-  const [notesTab, setNotesTab] = useState(null)
+  // The project's notes panel: the project it opened for, the tab asked for,
+  // and a number per press (so another opener shows its own tab); null shut.
+  const [notesFor, setNotesFor] = useState(null)
+  const openNotes = (tab) => setNotesFor((p) => ({ projectId: project?.id, tab, seq: (p?.seq ?? 0) + 1 }))
 
   // Session 25. Audrey, 2026-08-04: "the producer manager should be the only
   // one to see the budget section. the rest is fine." So the Project Control
@@ -177,8 +180,9 @@ export default function ProjectSummaryView() {
   // A refusal names the project whose pick was rejected — clear it on switch,
   // or it renders under a different project's folder row (S35 review).
   useEffect(() => { setFolderMsg(null) }, [project?.id])
-  // The notes panel belongs to the project it opened on.
-  useEffect(() => { setNotesTab(null) }, [project?.id])
+  // The notes panel belongs to the project it opened for: drawn only for it
+  // (below), and shut when another project opens.
+  useEffect(() => { setNotesFor(null) }, [project?.id])
 
   const allProjects = useMemo(() => {
     return Object.values(projectsIndex).sort((a, b) => {
@@ -321,7 +325,7 @@ export default function ProjectSummaryView() {
                 buttons. */}
             <div className="flex items-center gap-2">
               {notesHere(ctx, perms) && (
-                <Button variant="secondary" size="sm" Icon={NotebookPen} onClick={() => setNotesTab('notes')}>
+                <Button variant="secondary" size="sm" Icon={NotebookPen} onClick={() => openNotes('notes')}>
                   Notes
                 </Button>
               )}
@@ -521,7 +525,7 @@ export default function ProjectSummaryView() {
 
         {/* ── My notes: every seat's own page on the project ── */}
         <Card title="My notes" icon={NotebookPen}>
-          <MyNotesCard onOpen={() => setNotesTab('mine')} />
+          <MyNotesCard onOpen={() => openNotes('mine')} />
         </Card>
 
         {/* ── Phase strip ── */}
@@ -654,12 +658,8 @@ export default function ProjectSummaryView() {
 
         </>)}
       </div>
-      {notesTab && (
-        <LazyPart load={loadNotesPanel} title="Notes" waiting="Opening notes…">
-          {({ NotesPanel }) => (
-            <NotesPanel id={project.id} name={project.title} initialTab={notesTab} onClose={() => setNotesTab(null)} />
-          )}
-        </LazyPart>
+      {notesFor?.projectId === project.id && (
+        <NotesPanel id={project.id} name={project.title} initialTab={notesFor.tab} openKey={notesFor.seq} onClose={() => setNotesFor(null)} />
       )}
     </div>
   )

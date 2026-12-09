@@ -65,21 +65,36 @@ describe('a project: who gets which tab, and what is asked', () => {
     expect(notesReads(store)).toEqual([])
   })
 
-  it('the project\'s own manager (a basic user in the company): Notes, AI memory, My notes and History', async () => {
+  it('the project\'s own manager (a basic user in the company): Notes, AI memory and My notes; History is not theirs to read', async () => {
     perms.current = who('user')
     const store = createMemoryNotesApi({ role: 'user', may: { projectNotes: true } })
     store.otherSaves('project', P, 'memory', '2026-12-08: bid sent to Zenith.')
     render(<ItemNotesTabs kind="project" id={P} api={store.api} />)
-    await waitFor(() => expect(tabNames()).toEqual(['Notes', 'AI memory', 'My notes', 'History']))
+    await waitFor(() => expect(tabNames()).toEqual(['Notes', 'AI memory', 'My notes']))
     await waitFor(() => expect(store.calls).toContainEqual(['readPage', 'project', P, 'shared']))
     fireEvent.click(screen.getByRole('tab', { name: 'AI memory' }))
     await waitFor(() => expect(screen.getByText('2026-12-08: bid sent to Zenith.')).toBeTruthy())
     expect(screen.queryByRole('textbox')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
     expect(screen.getByText(/^Last updated by Lee, /)).toBeTruthy()
-    fireEvent.click(screen.getByRole('tab', { name: 'History' }))
-    await waitFor(() => expect(store.called()).toContain('listProjectHistory'))
-    expect(store.called()).toContain('listPageIds')
+    await settled()
+    expect(store.called()).not.toContain('listProjectHistory')
+  })
+
+  it('an admin, with no tab asked for: nothing but the question is asked until it is answered, then the first tab opens, no jump', async () => {
+    perms.current = who('admin')
+    const store = createMemoryNotesApi({ role: 'admin' })
+    let answer
+    const api = { ...store.api, canReadProjectNotes: (id) => { store.calls.push(['canReadProjectNotes', id]); return new Promise((r) => { answer = r }) } }
+    render(<ItemNotesTabs kind="project" id={P} api={api} />)
+    await waitFor(() => expect(answer).toBeTypeOf('function'))
+    await settled()
+    expect(store.called()).toEqual(['canReadProjectNotes'])
+    expect(tabNames()).toEqual([])
+    answer(true)
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Notes' }).getAttribute('aria-selected')).toBe('true'))
+    await settled()
+    expect(store.called()).not.toContain('readMyPage')
   })
 
   it('a company manager who does not manage it: My notes and History; the notes are never asked for', async () => {
@@ -122,13 +137,14 @@ describe('a project: who gets which tab, and what is asked', () => {
     expect(notesReads(store)).toEqual([])
   })
 
-  it('permissions still loading: nothing is asked yet', async () => {
-    perms.current = who('user', { ready: false })
+  it('permissions still loading: nothing is drawn but the wait, and nothing at all is asked', async () => {
+    perms.current = who('admin', { ready: false })
     const store = createMemoryNotesApi()
-    render(<ItemNotesTabs kind="project" id={P} api={store.api} />)
+    render(<ItemNotesTabs kind="project" id={P} initialTab="mine" api={store.api} />)
     await settled()
-    expect(store.called()).not.toContain('canReadProjectNotes')
-    expect(notesReads(store)).toEqual([])
+    expect(store.calls).toEqual([])
+    expect(tabNames()).toEqual([])
+    expect(screen.getByRole('status', { name: 'Opening notes' })).toBeTruthy()
   })
 })
 

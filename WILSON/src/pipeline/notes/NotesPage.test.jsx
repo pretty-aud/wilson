@@ -203,6 +203,179 @@ describe('NotesPage — reading and writing one page', () => {
     await waitFor(() => expect(store.pageText('project', P, 'shared')).toBe('base\ntheirs\nmine'))
   })
 
+  it('each key starts the 1.2 seconds again: one save, of the last words', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const store = createMemoryNotesApi()
+    mountPage(store)
+    await waitFor(() => expect(box()).toBeTruthy())
+    type('A')
+    await act(async () => { vi.advanceTimersByTime(1000) })
+    type('Ac')
+    await act(async () => { vi.advanceTimersByTime(1000) })
+    expect(saves(store)).toHaveLength(0)
+    await act(async () => { vi.advanceTimersByTime(300) })
+    await waitFor(() => expect(saves(store)).toHaveLength(1))
+    expect(saves(store)[0][5]).toBe('Ac')
+  })
+
+  it('closing the panel saves what was typed, without opening it again', async () => {
+    const store = createMemoryNotesApi()
+    const view = mountPage(store)
+    await waitFor(() => expect(box()).toBeTruthy())
+    type('Zenith: grade on Monday')
+    view.unmount()
+    await waitFor(() => expect(store.pageText('project', P, 'shared')).toBe('Zenith: grade on Monday'))
+  })
+
+  it('a save that came back without its text keeps the words that were sent, never empty ones', async () => {
+    const store = createMemoryNotesApi()
+    const save = async (baseRevision, body) => {
+      const res = await store.api.savePage({ page: 'project', id: P, kind: 'shared', baseRevision, body })
+      return { saved: res.saved, revision: res.revision, updatedAt: res.updatedAt, updatedBy: res.updatedBy, body: null }
+    }
+    mountPage(store, { save })
+    await waitFor(() => expect(box()).toBeTruthy())
+    type('Billboard: deck sent')
+    fireEvent.blur(box())
+    await waitFor(() => expect(store.pageText('project', P, 'shared')).toBe('Billboard: deck sent'))
+    await waitFor(() => expect(screen.getByText(/^Saved by/)).toBeTruthy())
+    expect(box().value).toBe('Billboard: deck sent')
+  })
+})
+
+// Saves the test answers itself, in the order it chooses (Reviewer A's timings).
+function heldSaves(store) {
+  const held = []
+  const save = (baseRevision, body) => new Promise((resolve, reject) => {
+    held.push({
+      baseRevision, body, reject,
+      answer: async () => resolve(await store.api.savePage({ page: 'project', id: P, kind: 'shared', baseRevision, body })),
+    })
+  })
+  return { held, save }
+}
+
+describe('NotesPage — one save loop per page, whatever the timing', () => {
+  it('words typed while a save is out wait the 1.2 seconds again: no second save at once', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const store = createMemoryNotesApi()
+    const { held, save } = heldSaves(store)
+    mountPage(store, { save })
+    await waitFor(() => expect(box()).toBeTruthy())
+    type('hello')
+    fireEvent.blur(box())
+    await waitFor(() => expect(held).toHaveLength(1))
+    type('hello world')
+    await act(async () => { await held[0].answer() })
+    await act(async () => { vi.advanceTimersByTime(200) })
+    expect(held).toHaveLength(1)
+    await act(async () => { vi.advanceTimersByTime(SAVE_DELAY_MS) })
+    await waitFor(() => expect(held).toHaveLength(2))
+    expect([held[1].baseRevision, held[1].body]).toEqual([1, 'hello world'])
+    await act(async () => { await held[1].answer() })
+    expect(store.pageText('project', P, 'shared')).toBe('hello world')
+  })
+
+  it('a panel opened again while its save is out shows those words and starts no second save: stored once', async () => {
+    const store = createMemoryNotesApi()
+    const { held, save } = heldSaves(store)
+    const first = mountPage(store, { save })
+    await waitFor(() => expect(box()).toBeTruthy())
+    type('hello world')
+    fireEvent.blur(box())
+    await waitFor(() => expect(held).toHaveLength(1))
+    first.unmount()
+    mountPage(store, { save })
+    await waitFor(() => expect(screen.getByText('hello world')).toBeTruthy())
+    expect(held).toHaveLength(1)
+    await act(async () => { await held[0].answer() })
+    await waitFor(() => expect(screen.getByText(/^Saved by/)).toBeTruthy())
+    expect(held).toHaveLength(1)
+    expect(store.pageText('project', P, 'shared')).toBe('hello world')
+  })
+
+  it('a save stored but whose answer was lost is this window\'s own: taken as the base, not merged in twice', async () => {
+    const store = createMemoryNotesApi()
+    store.otherSaves('project', P, 'shared', 'a\nb', 'u-me')
+    let lose = true
+    const save = async (baseRevision, body) => {
+      const res = await store.api.savePage({ page: 'project', id: P, kind: 'shared', baseRevision, body })
+      if (lose) { lose = false; throw new Error('Could not reach the database, so the answer was lost.') }
+      return res
+    }
+    mountPage(store, { save })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    type('a\nb\nc')
+    fireEvent.blur(box())
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Not saved'))
+    expect(store.pageText('project', P, 'shared')).toBe('a\nb\nc')
+    type('a\nb\nc d')
+    fireEvent.blur(box())
+    await waitFor(() => expect(store.pageText('project', P, 'shared')).toBe('a\nb\nc d'))
+    expect(box().value).toBe('a\nb\nc d')
+  })
+
+  it('a live read that comes back after a save is older, and is not taken', async () => {
+    const store = createMemoryNotesApi()
+    store.otherSaves('project', P, 'shared', 'a')
+    let holdReads = false
+    const reads = []
+    const load = () => (holdReads
+      ? new Promise((resolve) => reads.push(resolve))
+      : store.api.readPage({ page: 'project', id: P, kind: 'shared' }))
+    const props = { pageKey: `test:${P}:shared`, label: 'Notes', load,
+      save: (baseRevision, body) => store.api.savePage({ page: 'project', id: P, kind: 'shared', baseRevision, body }) }
+    const view = render(<NotesPage key="p" live={0} {...props} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy())
+    holdReads = true
+    view.rerender(<NotesPage key="p" live={1} {...props} />)
+    await waitFor(() => expect(reads).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    type('ab')
+    fireEvent.blur(box())
+    await waitFor(() => expect(store.pageText('project', P, 'shared')).toBe('ab'))
+    await act(async () => { reads[0]({ id: null, body: 'a', revision: 1, updatedAt: null, updatedBy: null }) })
+    expect(box().value).toBe('ab')
+  })
+
+  it('two live reads answered out of order: the newer page stays, the older one is not taken', async () => {
+    const store = createMemoryNotesApi()
+    store.otherSaves('project', P, 'shared', 'one')
+    let holdReads = false
+    const reads = []
+    const load = () => (holdReads
+      ? new Promise((resolve) => reads.push(resolve))
+      : store.api.readPage({ page: 'project', id: P, kind: 'shared' }))
+    const props = { pageKey: `test:${P}:shared`, label: 'Notes', load,
+      save: (baseRevision, body) => store.api.savePage({ page: 'project', id: P, kind: 'shared', baseRevision, body }) }
+    const view = render(<NotesPage key="p" live={0} {...props} />)
+    await waitFor(() => expect(screen.getByText('one')).toBeTruthy())
+    holdReads = true
+    view.rerender(<NotesPage key="p" live={1} {...props} />)
+    view.rerender(<NotesPage key="p" live={2} {...props} />)
+    await waitFor(() => expect(reads).toHaveLength(2))
+    await act(async () => { reads[1]({ id: null, body: 'three', revision: 3, updatedAt: null, updatedBy: null }) })
+    await waitFor(() => expect(screen.getByText('three')).toBeTruthy())
+    await act(async () => { reads[0]({ id: null, body: 'two', revision: 2, updatedAt: null, updatedBy: null }) })
+    expect(screen.queryByText('two')).toBeNull()
+    expect(screen.getByText('three')).toBeTruthy()
+  })
+
+  it('a page written with \\r\\n merges line by line, not as a whole new page', async () => {
+    const store = createMemoryNotesApi()
+    store.otherSaves('project', P, 'shared', 'Billboard\r\nkickoff Monday\r\nbudget 80k\r\nwrap party')
+    mountPage(store)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    store.otherSaves('project', P, 'shared', 'Billboard\r\nkickoff Monday\r\nbudget 90k (Lee)\r\nwrap party')
+    type(`${box().value}\nSam: venue booked`)
+    fireEvent.blur(box())
+    await waitFor(() => expect(store.pageText('project', P, 'shared')).toBe('Billboard\nkickoff Monday\nbudget 90k (Lee)\nwrap party\nSam: venue booked'))
+  })
+})
+
+describe('NotesPage — read only and absent', () => {
   it('read only: no Edit and no box; an empty page says what it is', async () => {
     const store = createMemoryNotesApi()
     mountPage(store, { canWrite: false, save: null, emptyTitle: 'The assistant has not written anything yet.', label: 'AI memory' })

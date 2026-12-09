@@ -1,36 +1,58 @@
 // =============================================================================
 // CompanyNotes — the one notes page for the company as a whole, which the
 // assistant reads (the assistant's track, build 5). Read and changed by
-// admins and company managers (her answer Q9, "Managers too"); the database
-// decides on the live membership row, this only presents.
+// admins and company managers (her answer Q9, "Managers too"). The token's
+// role decides only whether to ask; the database is asked first, on the live
+// membership row (is_live_workspace_admin_or_manager), so a person demoted
+// within the hour is not shown an empty page to write in.
 //
-//   CompanyNotes        the page itself; the Admin terminal's Assistant
-//                       section (build 9) embeds it
-//   CompanyNotesButton  "Company notes" for the Pipeline pane (build 3's),
-//                       opening the page in a side panel; drawn only for
-//                       admins and company managers
+// The Admin terminal's Assistant section (build 9) embeds it; the Pipeline
+// pane opens it in CompanyNotesPanel (NotesPanel.jsx). Both load it on
+// first use.
 // =============================================================================
 
-import { useRef, useState } from 'react'
-import { X } from 'lucide-react'
-import { Button } from '../../ui/Button'
-import { Drawer } from '../../ui/Drawer'
-import { IconButton } from '../../ui/IconButton'
+import { useEffect, useState } from 'react'
 import { EmptyState } from '../../ui/EmptyState'
+import { Loading } from '../../ui/Loading'
 import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
+import { useRabbitProjects } from '../../tools/rabbit_v0.1.0/state/rabbitLive'
 import { usePermissions } from '../../permissions/usePermissions'
 import { NotesPage } from './NotesPage'
 import { notesHere, NOTES_NEED_CLOUD } from './notesHere'
 import { notesApi } from './notesApi'
 
 const mayKeep = (perms) => !!perms?.ready && (perms.role === 'admin' || perms.role === 'manager')
+const ASKING = { ready: false, ok: false, error: null }
 
 export function CompanyNotes({ api = notesApi, nameOf = null, describe = true }) {
   const perms = usePermissions()
-  const rabbit = useRabbit()
-  if (!mayKeep(perms) || !perms.workspaceId) return null
-  if (!notesHere(rabbit, perms)) return <EmptyState compact title={NOTES_NEED_CLOUD} />
-  const ws = perms.workspaceId
+  // The store's mode only: not R.A.B.B.I.T.'s whole context, which changes with every edit there.
+  const rabbit = useRabbitProjects(useRabbit)
+  const ws = perms?.workspaceId ?? null
+  const byToken = mayKeep(perms) && !!ws
+  const here = notesHere(rabbit, perms)
+  const [gate, setGate] = useState(ASKING)
+
+  useEffect(() => {
+    if (!byToken || !here) return undefined
+    let live = true
+    setGate(ASKING)
+    Promise.resolve().then(() => api.canKeepCompanyNotes(ws)).then(
+      (ok) => { if (live) setGate({ ready: true, ok: ok === true, error: null }) },
+      (err) => { if (live) setGate({ ready: true, ok: false, error: err?.message || String(err) }) },
+    )
+    return () => { live = false }
+  }, [api, ws, byToken, here])
+
+  if (!byToken) return null
+  if (!here) return <EmptyState compact title={NOTES_NEED_CLOUD} />
+  if (!gate.ready) return <Loading label="Opening notes" />
+  if (gate.error) {
+    return <p className="text-caption" style={{ color: 'var(--color-ink-3)' }}>Could not ask who may keep the company notes: {gate.error}</p>
+  }
+  if (!gate.ok) {
+    return <p className="text-caption" style={{ color: 'var(--color-ink-3)' }}>Only admins and company managers keep the company notes.</p>
+  }
   return (
     <div className="flex flex-col gap-2">
       {describe && (
@@ -49,33 +71,3 @@ export function CompanyNotes({ api = notesApi, nameOf = null, describe = true })
     </div>
   )
 }
-
-export function CompanyNotesButton({ api }) {
-  const perms = usePermissions()
-  const [open, setOpen] = useState(false)
-  const openerRef = useRef(null)
-  if (!mayKeep(perms)) return null
-  const close = () => {
-    setOpen(false)
-    openerRef.current?.focus()
-  }
-  return (
-    <>
-      <Button ref={openerRef} variant="secondary" size="sm" onClick={() => setOpen(true)}>Company notes</Button>
-      {open && (
-        <Drawer
-          open
-          onClose={close}
-          width="xl"
-          title="Company notes"
-          label="Company notes"
-          actions={<IconButton size="sm" icon={X} title="Close" onClick={close} />}
-        >
-          <CompanyNotes {...(api ? { api } : {})} />
-        </Drawer>
-      )}
-    </>
-  )
-}
-
-export default CompanyNotes

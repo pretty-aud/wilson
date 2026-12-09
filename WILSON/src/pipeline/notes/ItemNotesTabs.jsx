@@ -14,12 +14,16 @@
 //                     projects, AI memory for admins
 //                     (can_access_client_notes).
 //   My notes          a project, for everyone who can open it: their own page.
-//   History           a project: company admins and managers, and its money
-//                     audience (the database returns what each may read); a
-//                     client: admins (its history has no project).
+//   History           a project: company admins and managers (the history's
+//                     read rule; the database narrows the money rows to the
+//                     money audience); a client: admins (its history has no
+//                     project). A project's manager who is a basic user in
+//                     the company does not read History.
 //
-// The answer to "may I?" arrives late rather than early: the Notes tab
-// appears once the database says yes, never shown and then taken away.
+// Nothing is drawn or asked before the person's permissions are known. The
+// answer to "may I?" arrives late rather than early: with no tab asked for,
+// the panel waits for it and opens on the first tab the person may read,
+// rather than opening one and jumping to another.
 // Cloud only: a project kept on this computer has no notes here, and says so.
 // =============================================================================
 
@@ -28,6 +32,7 @@ import { Tabs } from '../../ui/Tabs'
 import { Loading } from '../../ui/Loading'
 import { EmptyState } from '../../ui/EmptyState'
 import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
+import { useRabbitProjects } from '../../tools/rabbit_v0.1.0/state/rabbitLive'
 import { usePermissions } from '../../permissions/usePermissions'
 import { useWorkspaceMembers } from '../../components/TeamMembers/useWorkspaceMembers'
 import { NotesPage } from './NotesPage'
@@ -40,8 +45,10 @@ const CLOSED = { ready: false, shared: false, memory: false, error: null }
 
 export function ItemNotesTabs({ kind = 'project', id, initialTab = null, live = 0, api = notesApi }) {
   const perms = usePermissions()
-  const rabbit = useRabbit()
-  const { members } = useWorkspaceMembers()
+  // The store's mode only: not R.A.B.B.I.T.'s whole context, which changes
+  // with every edit there and would redraw these tabs, on screen or off.
+  const rabbit = useRabbitProjects(useRabbit)
+  const { members, loading: membersLoading } = useWorkspaceMembers()
   const panelId = useId()
   const isProject = kind === 'project'
   const here = notesHere(rabbit, perms)
@@ -70,9 +77,10 @@ export function ItemNotesTabs({ kind = 'project', id, initialTab = null, live = 
   }, [members])
 
   if (!here) return <EmptyState compact title={NOTES_NEED_CLOUD} />
+  if (!perms?.ready) return <Loading label="Opening notes" />
 
-  const role = perms?.role
-  const historyShown = isProject ? (role === 'admin' || role === 'manager' || gate.shared) : role === 'admin'
+  const role = perms.role
+  const historyShown = isProject ? (role === 'admin' || role === 'manager') : role === 'admin'
   const items = [
     gate.shared && { id: 'notes', label: 'Notes' },
     gate.memory && { id: 'memory', label: 'AI memory' },
@@ -80,9 +88,10 @@ export function ItemNotesTabs({ kind = 'project', id, initialTab = null, live = 
     historyShown && { id: 'history', label: 'History' },
   ].filter(Boolean)
   const ids = items.map((i) => i.id)
-  // A tab asked for by name waits for the answer that decides whether it is drawn.
-  const waiting = !gate.ready && (chosen === 'notes' || chosen === 'memory' || (chosen === 'history' && !historyShown))
-  const active = ids.includes(chosen) ? chosen : (waiting ? null : (ids[0] ?? null))
+  // No tab asked for, or one the database's answer decides: wait for that
+  // answer rather than open one tab and jump to another.
+  const waiting = !gate.ready && (chosen == null || chosen === 'notes' || chosen === 'memory')
+  const active = waiting ? null : (ids.includes(chosen) ? chosen : (ids[0] ?? null))
 
   let body
   if (active == null) {
@@ -115,16 +124,15 @@ export function ItemNotesTabs({ kind = 'project', id, initialTab = null, live = 
       />
     )
   } else if (active === 'mine') {
-    body = <MyNotesTab projectId={id} perms={perms} nameOf={nameOf} api={api} />
+    body = <MyNotesTab key={`mine:${id}`} projectId={id} perms={perms} nameOf={nameOf} namesReady={!membersLoading} api={api} />
   } else {
     body = (
       <HistoryTab
+        key={`history:${kind}:${id}`}
         kind={kind}
         id={id}
         perms={perms}
         readsNotes={gate.shared}
-        mayChangeDeal={isProject && gate.shared}
-        rabbitRevert={rabbit?.revertHistoryEntry ?? null}
         api={api}
       />
     )
@@ -132,7 +140,7 @@ export function ItemNotesTabs({ kind = 'project', id, initialTab = null, live = 
 
   return (
     <div className="flex flex-col gap-3">
-      {items.length > 0 && (
+      {!waiting && items.length > 0 && (
         <Tabs items={items} value={active} onChange={setChosen} panelId={panelId} label="Notes and history" />
       )}
       {gate.error && (
@@ -142,5 +150,3 @@ export function ItemNotesTabs({ kind = 'project', id, initialTab = null, live = 
     </div>
   )
 }
-
-export default ItemNotesTabs

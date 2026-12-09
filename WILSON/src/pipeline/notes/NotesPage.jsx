@@ -14,7 +14,7 @@
 // instance).
 // =============================================================================
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import AnswerLink from '../../components/AnswerLink'
@@ -38,14 +38,14 @@ const MD_COMPONENTS = {
   p: ({ node: _node, ...props }) => <p style={PARAGRAPH} {...props} />,
 }
 
-/** A page's text as it reads: markdown, links through AnswerLink, pictures as links. */
-export function MarkdownView({ text }) {
+/** A page's text as it reads: markdown, links through AnswerLink, pictures as links. Parsed again only when the text changes. */
+export const MarkdownView = memo(function MarkdownView({ text }) {
   return (
     <div className="lesson-content">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>{text}</ReactMarkdown>
     </div>
   )
-}
+})
 
 /** "Saved by Dana, Dec 9, 2026, 9:04 AM": the verb, the name when it is known, the time. */
 export function savedByLine(meta, nameOf, verb = 'Saved') {
@@ -139,6 +139,9 @@ export function NotesPage({
     page.flush()
     setEditing(false)
     setReturnFocus(true)
+    // An empty page stays a box to write in: leave it, so the next Escape
+    // reaches the panel.
+    if (page.text === '') areaRef.current?.blur()
   }
 
   if (!writing) {
@@ -164,11 +167,12 @@ export function NotesPage({
           <Button variant="secondary" size="sm" onClick={done}>Done</Button>
         </div>
       )}
-      {/* Escape is the page's own (see the head of this file): it saves and
-          closes the box, and never reaches the kit's put-back. */}
+      {/* Escape is the page's own while writing (see the head of this file):
+          it saves and closes the box, and never reaches the kit's put-back.
+          Not writing (an empty page nobody started), it is left alone. */}
       <div
         onKeyDownCapture={(e) => {
-          if (e.key !== 'Escape') return
+          if (e.key !== 'Escape' || !editing) return
           e.preventDefault()
           e.stopPropagation()
           done()
@@ -190,5 +194,3 @@ export function NotesPage({
     </div>
   )
 }
-
-export default NotesPage

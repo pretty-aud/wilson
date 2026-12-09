@@ -77,14 +77,42 @@ describe('My notes — the door', () => {
     expect(store.doorLog).toEqual([])
   })
 
-  it('an admin\'s choice of another person calls the door once, logs it, and shows that page read only', async () => {
+  it('choosing a person in the list only chooses: arrow keys through every name open nobody\'s page', async () => {
+    const store = createMemoryNotesApi({ role: 'admin' })
+    store.ownPage(P, 'u-lee', 'Lee: rough cut notes')
+    store.ownPage(P, 'u-kim', 'Kim: lens list')
+    render(<MyNotesTab projectId={P} perms={{ userId: 'u-me', role: 'admin' }} nameOf={nameOf} api={store.api} />)
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Whose notes' }).disabled).toBe(false))
+    const select = screen.getByRole('combobox', { name: 'Whose notes' })
+    fireEvent.change(select, { target: { value: 'u-lee' } })
+    fireEvent.change(select, { target: { value: 'u-kim' } })
+    fireEvent.change(select, { target: { value: 'u-lee' } })
+    await settled()
+    expect(doorCalls(store)).toEqual([])
+    expect(store.doorLog).toEqual([])
+    expect(screen.queryByText('Lee: rough cut notes')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Read this page' })).toBeTruthy()
+  })
+
+  it('names not known yet: the list waits, so an admin never opens a page whose owner they cannot see', async () => {
+    const store = createMemoryNotesApi({ role: 'admin' })
+    store.ownPage(P, 'u-lee', 'Lee: rough cut notes')
+    render(<MyNotesTab projectId={P} perms={{ userId: 'u-me', role: 'admin' }} nameOf={() => null} namesReady={false} api={store.api} />)
+    await waitFor(() => expect(store.called()).toContain('listPagesForAdmin'))
+    await settled()
+    expect(screen.getByRole('combobox', { name: 'Whose notes' }).disabled).toBe(true)
+  })
+
+  it('"Read this page" calls the door once, logs it, and shows that page read only', async () => {
     const store = createMemoryNotesApi({ role: 'admin' })
     store.ownPage(P, 'u-lee', 'Lee: rough cut notes')
     render(<MyNotesTab projectId={P} perms={{ userId: 'u-me', role: 'admin' }} nameOf={nameOf} api={store.api} />)
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Whose notes' }).disabled).toBe(false))
     fireEvent.change(screen.getByRole('combobox', { name: 'Whose notes' }), { target: { value: 'u-lee' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Read this page' }))
     await waitFor(() => expect(screen.getByText('Lee: rough cut notes')).toBeTruthy())
     expect(doorCalls(store)).toEqual([['readPageAsAdmin', P, 'u-lee']])
+    expect(screen.queryByRole('button', { name: 'Read this page' })).toBeNull()
     expect(store.doorLog).toEqual([{ projectId: P, owner: 'u-lee', by: 'u-me' }])
     expect(screen.getByText("You are reading Lee's page. Your reading is in the company log.")).toBeTruthy()
     expect(screen.getByText(LINE)).toBeTruthy()

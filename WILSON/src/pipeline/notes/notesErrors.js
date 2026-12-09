@@ -22,7 +22,8 @@ export class NotesError extends Error {
 /** A database answer in words. `doing`: 'read' or 'save'. */
 export function notesError(error, doing = 'save') {
   if (error instanceof NotesError) return error
-  const code = error?.code ?? null
+  // No code (a network failure reads as an empty one): the database did not answer.
+  const code = error?.code || null
   if (ABSENT_CODES.has(code)) return new NotesError(NOTES_ABSENT, { code, absent: true })
   if (code === '42501') {
     return new NotesError(doing === 'read' ? 'You may not read this page.' : 'You may not change this page.', { code })

@@ -31,15 +31,13 @@ export function createNotesFixtures({ userId, appRole, projectId, workspaceId, m
       diff: { body: { old: '', new: '2026-12-09: the rough cut is due Friday; the grade follows.' }, revision: { old: 0, new: 1 } } },
   ]
 
-  // What the database returns: the project's own row to company admins and
-  // managers; a notes page's rows to the project's money audience only.
-  const readable = history.filter((h) => moneyAudience || (appRole === 'manager' && h.entity_type === 'projects'))
+  // The store answers history as the database does (memoryNotesApi.js).
   const store = createMemoryNotesApi({
     me: userId,
     role: appRole,
     may: { projectNotes: moneyAudience, clientShared: moneyAudience, clientMemory: appRole === 'admin' },
-    history: readable,
-    recent: readable,
+    history,
+    recent: history,
   })
   store.otherSaves('project', projectId, 'shared', 'Kickoff went well.\n\nThe client wants the rough cut by **Friday**.', first?.user_id)
   store.otherSaves('project', projectId, 'memory', '2026-12-09: the rough cut is due Friday; the grade follows.', null)

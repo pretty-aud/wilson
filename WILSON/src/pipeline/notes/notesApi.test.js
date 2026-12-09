@@ -148,12 +148,70 @@ describe('history reads', () => {
   })
 })
 
+describe('the gates a screen asks first', () => {
+  it('the deal, the company page, a client\'s page: their functions and arguments', async () => {
+    const { api, queries } = apiWith(() => ({ data: true, error: null }))
+    expect(await api.canChangeDeal(P)).toBe(true)
+    expect(await api.canKeepCompanyNotes(W)).toBe(true)
+    expect(await api.canReadClientNotes(C, 'memory')).toBe(true)
+    expect(queries.map((q) => [q.rpc, q.args])).toEqual([
+      ['can_access_project_deal', { p_project: P }],
+      ['is_live_workspace_admin_or_manager', { ws: W }],
+      ['can_access_client_notes', { p_client: C, p_kind: 'memory' }],
+    ])
+  })
+  it('anything but a true is a no', async () => {
+    const { api } = apiWith(() => ({ data: null, error: null }))
+    expect(await api.canChangeDeal(P)).toBe(false)
+  })
+})
+
+describe('reading a page normalises its line endings, and a save without text keeps none', () => {
+  it('\\r\\n and \\r read as \\n', async () => {
+    const { api } = apiWith(() => ({ data: { id: 'n1', kind: 'shared', body: 'a\r\nb\rc', revision: 2 }, error: null }))
+    expect((await api.readPage({ page: 'project', id: P, kind: 'shared' })).body).toBe('a\nb\nc')
+  })
+  it('a save\'s answer with no text says so (null), never an empty page', async () => {
+    const { api } = apiWith(() => ({ data: { saved: true, revision: 3 }, error: null }))
+    expect((await api.savePage({ page: 'project', id: P, kind: 'shared', baseRevision: 2, body: 'x' })).body).toBeNull()
+  })
+})
+
+describe('the kinds of notes pages, for Recent activity', () => {
+  it('asks both notes tables for the ids given (uuids only), and maps each to its kind', async () => {
+    const { api, queries } = apiWith((q) => ({ data: q.table === 'project_notes' ? [{ id: U, kind: 'memory' }] : [], error: null }))
+    const kinds = await api.listNoteKinds([U, U, 'nope'])
+    expect(kinds.get(U)).toBe('memory')
+    expect(queries.map((q) => [q.table, q.ops])).toEqual([
+      ['project_notes', [['select', 'id, kind'], ['in', 'id', [U]]]],
+      ['client_notes', [['select', 'id, kind'], ['in', 'id', [U]]]],
+    ])
+  })
+})
+
 describe('runRevert', () => {
-  it('a field: an update of that row only, and a refusal when nothing came back', async () => {
+  it('a field: an update of that row, only while it still holds the change; nothing came back is said in words', async () => {
     const { api, queries } = apiWith(() => ({ data: [], error: null }))
-    await expect(api.runRevert({ kind: 'patch', table: 'project_payments', id: 'r1', patch: { amount: 1000 } }))
-      .rejects.toThrow('That change could not be taken back: the row is gone, or you may not change it.')
-    expect(queries[0].ops).toEqual([['update', { amount: 1000 }], ['eq', 'id', 'r1'], ['select', 'id']])
+    await expect(api.runRevert({ kind: 'patch', table: 'project_payments', id: 'r1', patch: { amount: 1000, paid_on: '2026-12-01' }, expect: { amount: 1200, paid_on: null } }))
+      .rejects.toThrow('That change could not be taken back: it was changed again since, the row is gone, or you may not change it.')
+    expect(queries[0].ops).toEqual([
+      ['update', { amount: 1000, paid_on: '2026-12-01' }], ['eq', 'id', 'r1'],
+      ['eq', 'amount', 1200], ['is', 'paid_on', null], ['select', 'id'],
+    ])
+  })
+  it('a project\'s client or stage: the guard\'s own sentence is kept; the row-security wording is not', async () => {
+    const guard = apiWith(() => ({ data: null, error: { code: '42501', message: 'Only an admin of the company or this project\'s manager may change its client or stage.' } })).api
+    await expect(guard.runRevert({ kind: 'project-sales', id: P, patch: { sales_stage: 'bidding' }, expect: { sales_stage: 'active' } }))
+      .rejects.toThrow('Only an admin of the company or this project\'s manager may change its client or stage.')
+    const rls = apiWith(() => ({ data: null, error: { code: '42501', message: 'new row violates row-level security policy for table "project_links"' } })).api
+    await expect(rls.runRevert({ kind: 'recreate', table: 'project_links', row: { id: 'r1' } })).rejects.toThrow('You may not change this.')
+  })
+  it('a channel link back on a channel that now belongs to something else; a missing function; a payment, not "this page"', async () => {
+    const dup = (table) => apiWith(() => ({ data: null, error: { code: '23505', message: 'dup' } })).api.runRevert({ kind: 'recreate', table, row: { id: 'r1' } })
+    await expect(dup('slack_channel_links')).rejects.toThrow('That Slack channel now belongs to something else.')
+    await expect(dup('project_payments')).rejects.toThrow('It is already back.')
+    const absent = apiWith(() => ({ data: null, error: { code: 'PGRST202', message: 'no function' } })).api
+    await expect(absent.runRevert({ kind: 'client', fn: 'client_trash', id: C })).rejects.toThrow('This change cannot be taken back on this server yet.')
   })
   it('a removed row made again keeps its id; one already back says so', async () => {
     const { api, queries } = apiWith(() => ({ data: null, error: { code: '23505', message: 'duplicate' } }))
@@ -177,6 +235,22 @@ describe('runRevert', () => {
     const saveCalls = queries.filter((q) => q.rpc === 'note_save')
     expect(saveCalls.map((q) => [q.args.p_base_revision, q.args.p_body])).toEqual([[7, 'a\nlater'], [8, 'a\nlater\nlatest']])
     expect(saveCalls[0].args).toMatchObject({ p_page: 'project', p_id: P, p_kind: 'shared' })
+  })
+  it('a notes change whose lines were written over since: refused, never doubled', async () => {
+    const { api, queries } = apiWith((q) => (q.table === 'project_notes'
+      ? { data: { project_id: P, kind: 'shared', body: 'Bid: 300', revision: 5 }, error: null }
+      : { data: null, error: null }))
+    await expect(api.runRevert({ kind: 'notes', table: 'project_notes', id: 'n1', before: 'Bid: 100', after: 'Bid: 200' }))
+      .rejects.toThrow('That change cannot be taken out: the page was written over there since. Change it in Notes.')
+    expect(queries.filter((q) => q.rpc)).toEqual([])
+  })
+  it('the AI memory is not changed by a person here, whatever the plan says', async () => {
+    const { api, queries } = apiWith((q) => (q.table === 'project_notes'
+      ? { data: { project_id: P, kind: 'memory', body: 'a\nadded', revision: 2 }, error: null }
+      : { data: null, error: null }))
+    await expect(api.runRevert({ kind: 'notes', table: 'project_notes', id: 'm1', before: 'a', after: 'a\nadded' }))
+      .rejects.toThrow('The AI memory is read here, not changed.')
+    expect(queries.filter((q) => q.rpc)).toEqual([])
   })
   it('a notes change already gone from the page: nothing saved', async () => {
     const { api, queries } = apiWith((q) => (q.table === 'project_notes'

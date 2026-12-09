@@ -7,17 +7,22 @@
 // is a NEW ordinary change by the same person, recorded in history like any
 // other: the database gets no revert function.
 //
-//   A changed field     its value before the change is written back
+//   A changed field     its value before the change is written back, only
+//                       while the field still holds what the change wrote
+//                       (`expect`): a later change, money included, is never
+//                       overwritten by an older one's undo
 //   A row made          removed again (a client: moved to its Trash)
 //   A row removed       made again, under its old id (the contract allows it)
 //   A client trashed    restored, and a restore trashed again (admins)
 //   A notes page        the change is taken out of the page as it is NOW,
-//                       by the same merge two writers use: later writing
-//                       stays, and where it touched the same lines both
-//                       versions are kept, so nothing typed since is lost
+//                       where nothing touched its lines since (merge3,
+//                       strict); otherwise it is refused, never doubled
+//   The AI memory       not taken back here: the tab is read only
 //   R.A.B.B.I.T.'s kinds  through R.A.B.B.I.T.'s own revert, as the drawer
 //                       does; on a project row, the client and the stage
-//                       go straight to the row (the money rule's columns)
+//                       go straight to the row (the money rule's columns).
+//                       A client's name alone is not taken back here: on a
+//                       linked project it follows its client.
 // =============================================================================
 
 import { softDeleteTransition } from '../../tools/rabbit_v0.1.0/components/editHistoryFormat'
@@ -45,34 +50,41 @@ const SALES_FIELDS = new Set(['client_id', 'client_name', 'sales_stage'])
 
 const unsupported = (reason) => ({ kind: 'unsupported', reason })
 
-function inversePatch(diff) {
+// Each changed field back to its old value, and what it must still hold.
+function inverse(diff) {
   const patch = {}
+  const expect = {}
   for (const [k, cell] of Object.entries(diff || {})) {
     if (NEVER_SEND.has(k)) continue
     if (!cell || typeof cell !== 'object' || !('old' in cell)) continue
     patch[k] = cell.old
+    expect[k] = 'new' in cell ? cell.new : null
   }
-  return patch
+  return { patch, expect }
 }
 
 /**
- * The plan for one entry:
+ * The plan for one entry. `pageKind`: a notes page's kind when the caller
+ * knows it ('shared' or 'memory').
  *   { kind: 'notes', table, id, before, after }
- *   { kind: 'patch', table, id, patch }
+ *   { kind: 'patch', table, id, patch, expect }
  *   { kind: 'remove', table, id }
  *   { kind: 'recreate', table, row }
  *   { kind: 'client', fn: 'client_trash' | 'client_restore', id }
- *   { kind: 'project-sales', id, patch, rest }   rest: R.A.B.B.I.T.'s entry for the other fields, or null
- *   { kind: 'rabbit' }                           R.A.B.B.I.T.'s own revert, as the drawer
+ *   { kind: 'project-sales', id, patch, expect, rest }   rest: R.A.B.B.I.T.'s entry for the other fields, or null
+ *   { kind: 'rabbit', entry }                            R.A.B.B.I.T.'s own revert of `entry`, as the drawer
  *   { kind: 'noop' } | { kind: 'unsupported', reason }
  */
-export function planPipelineRevert(entry) {
+export function planPipelineRevert(entry, { pageKind = null } = {}) {
   const table = entry?.entity_type
   const id = entry?.entity_id
   if (!table || !id) return unsupported('malformed history entry')
 
   if (NOTES_KINDS.has(table)) {
     if (table === 'company_notes') return unsupported('the company page is taken back from its own screen')
+    if ((pageKind ?? entry.diff?.new?.kind ?? entry.diff?.old?.kind) === 'memory') {
+      return unsupported('the AI memory is read here, not changed')
+    }
     if (entry.action === 'update') {
       const body = entry.diff?.body
       if (!body || typeof body !== 'object') return { kind: 'noop' }
@@ -85,19 +97,24 @@ export function planPipelineRevert(entry) {
   }
 
   if (table === 'projects') {
-    if (entry.action !== 'update' || softDeleteTransition(entry)) return { kind: 'rabbit' }
-    const sales = {}
+    if (entry.action !== 'update' || softDeleteTransition(entry)) return { kind: 'rabbit', entry }
+    const diff = entry.diff || {}
+    // A client's name changed with no change of client: the name of a linked
+    // project follows its client, so it is not put back from here.
+    const nameOnly = 'client_name' in diff && !('client_id' in diff)
+    const salesDiff = {}
     const restDiff = {}
-    for (const [k, cell] of Object.entries(entry.diff || {})) {
-      if (SALES_FIELDS.has(k)) {
-        if (cell && typeof cell === 'object' && 'old' in cell) sales[k] = cell.old
-      } else {
-        restDiff[k] = cell
-      }
+    for (const [k, cell] of Object.entries(diff)) {
+      if (nameOnly && k === 'client_name') continue
+      if (SALES_FIELDS.has(k)) salesDiff[k] = cell
+      else restDiff[k] = cell
     }
-    if (!Object.keys(sales).length) return { kind: 'rabbit' }
-    const rest = Object.keys(inversePatch(restDiff)).length ? { ...entry, diff: restDiff } : null
-    return { kind: 'project-sales', id, patch: sales, rest }
+    const sales = inverse(salesDiff)
+    const restLeft = Object.keys(inverse(restDiff).patch).length > 0
+    const rest = restLeft ? { ...entry, diff: restDiff } : null
+    if (Object.keys(sales.patch).length) return { kind: 'project-sales', id, patch: sales.patch, expect: sales.expect, rest }
+    if (rest) return { kind: 'rabbit', entry: rest }
+    return nameOnly ? unsupported('the client\'s name follows the client: rename the client to change it') : { kind: 'rabbit', entry }
   }
 
   const caps = TABLES[table]
@@ -108,8 +125,8 @@ export function planPipelineRevert(entry) {
     if (turn === 'deleted') return table === 'clients' ? { kind: 'client', fn: 'client_restore', id } : unsupported('no restore path')
     if (turn === 'restored') return table === 'clients' ? { kind: 'client', fn: 'client_trash', id } : unsupported('no trash path')
     if (!caps.patch) return unsupported(`a ${table} row is not changed in place`)
-    const patch = inversePatch(entry.diff)
-    return Object.keys(patch).length ? { kind: 'patch', table, id, patch } : { kind: 'noop' }
+    const { patch, expect } = inverse(entry.diff)
+    return Object.keys(patch).length ? { kind: 'patch', table, id, patch, expect } : { kind: 'noop' }
   }
   if (entry.action === 'create') {
     if (table === 'clients') return { kind: 'client', fn: 'client_trash', id }

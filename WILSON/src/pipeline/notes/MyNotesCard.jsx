@@ -7,11 +7,12 @@
 
 import { Button } from '../../ui/Button'
 import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
+import { useRabbitProjects } from '../../tools/rabbit_v0.1.0/state/rabbitLive'
 import { usePermissions } from '../../permissions/usePermissions'
 import { notesHere, NOTES_NEED_CLOUD } from './notesHere'
 
 export function MyNotesCard({ onOpen }) {
-  const rabbit = useRabbit()
+  const rabbit = useRabbitProjects(useRabbit)
   const perms = usePermissions()
   if (!notesHere(rabbit, perms)) {
     return <p className="text-dense" style={{ color: 'var(--color-ink-3)' }}>{NOTES_NEED_CLOUD}</p>
@@ -23,5 +24,3 @@ export function MyNotesCard({ onOpen }) {
     </div>
   )
 }
-
-export default MyNotesCard

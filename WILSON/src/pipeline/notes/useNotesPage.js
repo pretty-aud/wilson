@@ -1,42 +1,47 @@
 // =============================================================================
-// useNotesPage — one notes page in one window (the assistant's track, build 5):
-// read it, keep what the person types, save it, and merge when someone else
-// saved first, so that two writers never overwrite each other.
+// useNotesPage — one notes page (the assistant's track, build 5): read it,
+// keep what the person types, save it, and merge when someone else saved
+// first, so that two writers never overwrite each other.
 //
-//   Saving   after 1.2 seconds without typing, and at once when the text box
-//            is left (flush), through the caller's `save(baseRevision, body)`,
-//            which saves only while the page is still at baseRevision.
+// ONE SAVE LOOP PER PAGE. The page's state and its save loop live in a
+// session kept for the page's key (who, which page) for as long as the app
+// runs, not in a component. A panel that closes with unsaved words goes on
+// saving them; a panel that opens again on the page shows the same session
+// (the words still being saved, or the ones a failed save kept) and never
+// starts a second loop beside the first, which would save the same words
+// twice. A page with nothing pending is read afresh when it opens.
+//
+//   Saving   1.2 seconds after the last key, and at once when the box is
+//            left or the panel closed (flush), through `save(baseRevision,
+//            body)`, which saves only while the page is still at
+//            baseRevision. Words typed while a save is out wait for the
+//            1.2 seconds again: saves are not sent back to back.
 //   Merging  a refused save brings back the newer page. Its text and this
-//            window's are merged from the text both started from (merge3:
-//            changes in different places both land; on the same lines both
-//            are kept) and saved again on top of the newer revision, up to
-//            four times in a row before it says so.
-//   Never lost  what was typed and not saved stays in this window, and in a
-//            draft kept for the session under the page's key: closing the
-//            panel, or a failed save, does not lose it, and the page opens
-//            with it again and saves it.
-//
-// One page per mounted instance: the caller gives the component a React key
-// for the page, so a different page is a fresh instance and nothing of one
-// page's save can land in another's.
+//            window's are merged from the text both started from (merge3)
+//            and saved again on top of the newer revision, up to four times
+//            in a row before it says so. The merged words are drawn at once,
+//            so a key pressed next lands on them; a key that still met the
+//            old words is merged onto the new ones.
+//   Lost answers  a save whose answer never came (the network failed) may
+//            have been stored. If a later save is refused with exactly those
+//            words, they are this window's own, taken as the base, not
+//            merged as someone else's.
+//   Live     refresh() reads the page again when it changed elsewhere, and
+//            takes it only if it is newer than what this window has, while
+//            nothing is unsaved or saving.
 //
 // The save line's four words (her plan): Saved, Not saved yet, Saving, Not
 // saved (with what failed, and Try again).
 // =============================================================================
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useReducer, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { merge3 } from './notesMerge'
 import { NotesError } from './notesErrors'
 
 export const SAVE_DELAY_MS = 1200
 const MAX_CONFLICTS = 4
 const MAX_ROUNDS = 12
-
-// Unsaved text by page key, for this session only: never written to disk.
-const drafts = new Map()
-
-/** Tests only. */
-export function __resetNotesDrafts() { drafts.clear() }
 
 export const SAVE_WORDS = Object.freeze({
   saved: 'Saved',
@@ -45,202 +50,256 @@ export const SAVE_WORDS = Object.freeze({
   failed: 'Not saved',
 })
 
+// The sessions, by page key, for this run of the app: never written to disk.
+const sessions = new Map()
+
+/** Tests only. */
+export function __resetNotesDrafts() {
+  for (const s of sessions.values()) clearTimeout(s.timer)
+  sessions.clear()
+}
+
+function sessionFor(key) {
+  let s = sessions.get(key)
+  if (!s) {
+    s = {
+      key,
+      status: 'new', // new | loading | ready | error | absent
+      loadError: null,
+      text: '',
+      shown: '', // what the text box last drew
+      base: '',
+      revision: 0,
+      meta: { revision: 0, updatedAt: null, updatedBy: null },
+      saveState: 'saved',
+      saveError: null,
+      saving: false,
+      pending: null, // a save asked for while one was out: 'timer' or 'flush'
+      timer: null,
+      uncertain: new Set(), // words sent whose answer never came
+      loadSeq: 0,
+      saveSeq: 0,
+      load: null,
+      save: null,
+      replace: null,
+      views: new Set(),
+    }
+    sessions.set(key, s)
+  }
+  return s
+}
+
+const dirty = (s) => s.text !== s.base
+const notify = (s) => { for (const draw of s.views) draw() }
+
+function setMeta(s, page) {
+  s.meta = { revision: page.revision, updatedAt: page.updatedAt ?? null, updatedBy: page.updatedBy ?? null }
+}
+
+function setSaveState(s, state, error = null) {
+  s.saveState = state
+  s.saveError = error
+  notify(s)
+}
+
+// Words that did not come from the keyboard (a merge, the page as stored, a
+// newer page): drawn at once, so the next key lands on them.
+function replace(s, next) {
+  if (next === s.text) return
+  s.replace?.(s.text, next)
+  s.text = next
+  if (s.views.size) flushSync(() => notify(s))
+}
+
+function schedule(s) {
+  clearTimeout(s.timer)
+  s.timer = setTimeout(() => { s.timer = null; runSave(s, 'timer') }, SAVE_DELAY_MS)
+}
+
+async function runSave(s, how = 'flush') {
+  if (how === 'flush') { clearTimeout(s.timer); s.timer = null }
+  if (s.saving) {
+    s.pending = how === 'flush' || s.pending === 'flush' ? 'flush' : 'timer'
+    return
+  }
+  if (!dirty(s)) {
+    if (s.saveState !== 'saved') setSaveState(s, 'saved')
+    return
+  }
+  if (typeof s.save !== 'function') return
+  s.saving = true
+  setSaveState(s, 'saving')
+  try {
+    let conflicts = 0
+    for (let round = 0; round < MAX_ROUNDS && dirty(s); round++) {
+      const sent = s.text
+      s.saveSeq++
+      let res
+      try {
+        res = await s.save(s.revision, sent)
+      } catch (err) {
+        // No answer from the database (the network): the words may be stored.
+        if (err?.code == null && !err?.absent) s.uncertain.add(sent)
+        throw err
+      }
+      if (res?.saved) {
+        s.uncertain.clear()
+        const stored = typeof res.body === 'string' ? res.body : sent
+        s.base = stored
+        s.revision = res.revision
+        setMeta(s, res)
+        if (s.text === sent) replace(s, stored)
+        // Typed while it saved: the 1.2 seconds decide, unless the panel is shut.
+        if (dirty(s) && s.views.size) break
+        continue
+      }
+      if (typeof res?.body !== 'string') throw new NotesError('The page came back without its text. Try again.')
+      const newer = res.body
+      if (s.uncertain.has(newer)) {
+        // This window's own earlier save, whose answer was lost: the base now.
+        s.uncertain.clear()
+        s.base = newer
+        s.revision = res.revision
+        setMeta(s, res)
+        continue
+      }
+      // Someone saved first: merge from the text both started from.
+      conflicts++
+      const merged = merge3(s.base, s.text, newer)
+      s.base = newer
+      s.revision = res.revision
+      setMeta(s, res)
+      replace(s, merged)
+      if (conflicts >= MAX_CONFLICTS && dirty(s)) {
+        throw new NotesError('Someone else keeps saving this page. Your text is kept here: try again.')
+      }
+    }
+    setSaveState(s, dirty(s) ? 'dirty' : 'saved')
+    if (dirty(s)) schedule(s)
+  } catch (err) {
+    setSaveState(s, 'failed', err?.message || String(err))
+  } finally {
+    s.saving = false
+    const pending = s.pending
+    s.pending = null
+    if (dirty(s)) {
+      if (pending === 'flush' || (!s.views.size && s.saveState !== 'failed')) runSave(s, 'flush')
+      else if (pending === 'timer') schedule(s)
+    }
+    notify(s)
+  }
+}
+
+async function loadInto(s) {
+  const seq = ++s.loadSeq
+  s.status = 'loading'
+  s.loadError = null
+  notify(s)
+  try {
+    const page = await s.load()
+    if (seq !== s.loadSeq) return
+    if (s.saving || dirty(s)) {
+      // Words typed meanwhile keep the session; their save merges with the page.
+      s.status = 'ready'
+      notify(s)
+      return
+    }
+    s.base = page.body
+    s.text = page.body
+    s.revision = page.revision
+    setMeta(s, page)
+    s.saveState = 'saved'
+    s.saveError = null
+    s.status = 'ready'
+  } catch (err) {
+    if (seq !== s.loadSeq) return
+    s.loadError = err?.message || String(err)
+    s.status = err?.absent ? 'absent' : 'error'
+  }
+  notify(s)
+}
+
+async function refresh(s) {
+  if (s.status !== 'ready' || s.saving || dirty(s) || typeof s.load !== 'function') return
+  const savesBefore = s.saveSeq
+  let page
+  try {
+    page = await s.load()
+  } catch {
+    return // a failed quiet read changes nothing; the next save or opening says what failed
+  }
+  if (s.saving || dirty(s) || s.saveSeq !== savesBefore) return
+  if (!(page.revision > s.revision)) return // only a newer page
+  s.base = page.body
+  s.revision = page.revision
+  setMeta(s, page)
+  replace(s, page.body)
+  notify(s)
+}
+
 export function useNotesPage({ pageKey, load, save, onReplace = null }) {
-  const [status, setStatus] = useState('loading') // loading | ready | error | absent
-  const [loadError, setLoadError] = useState(null)
-  const [text, setTextState] = useState('')
-  const [meta, setMeta] = useState({ revision: 0, updatedAt: null, updatedBy: null })
-  const [saveState, setSaveState] = useState('saved')
-  const [saveError, setSaveError] = useState(null)
+  const [s] = useState(() => sessionFor(pageKey))
+  const [, draw] = useReducer((n) => n + 1, 0)
 
-  const textRef = useRef('')
-  const baseRef = useRef('')
-  const revRef = useRef(0)
-  const savingRef = useRef(false)
-  const againRef = useRef(false)
-  const timerRef = useRef(null)
-  const mountedRef = useRef(true)
-  const loadRef = useRef(load)
-  const saveRef = useRef(save)
-  const replaceRef = useRef(onReplace)
-  const runSaveRef = useRef(null)
-  const loadSeqRef = useRef(0)
-
+  // The newest view's ways to read and save, and to keep the caret.
   useEffect(() => {
-    loadRef.current = load
-    saveRef.current = save
-    replaceRef.current = onReplace
+    s.load = load
+    s.save = save
+    s.replace = onReplace
   })
 
-  const keep = useCallback(() => {
-    if (textRef.current === baseRef.current) drafts.delete(pageKey)
-    else drafts.set(pageKey, { text: textRef.current, base: baseRef.current, revision: revRef.current })
-  }, [pageKey])
-
-  // Text that did not come from the keyboard (a merge, the page as stored).
-  const replaceText = useCallback((next) => {
-    if (next === textRef.current) return
-    replaceRef.current?.(textRef.current, next)
-    textRef.current = next
-    if (mountedRef.current) setTextState(next)
-  }, [])
-
-  const noteMeta = useCallback((page) => {
-    if (mountedRef.current) setMeta({ revision: page.revision, updatedAt: page.updatedAt ?? null, updatedBy: page.updatedBy ?? null })
-  }, [])
-
-  const runSave = useCallback(async () => {
-    clearTimeout(timerRef.current)
-    timerRef.current = null
-    if (savingRef.current) { againRef.current = true; return }
-    if (textRef.current === baseRef.current) {
-      drafts.delete(pageKey)
-      if (mountedRef.current) { setSaveState('saved'); setSaveError(null) }
-      return
-    }
-    savingRef.current = true
-    if (mountedRef.current) { setSaveState('saving'); setSaveError(null) }
-    try {
-      let conflicts = 0
-      for (let round = 0; round < MAX_ROUNDS && textRef.current !== baseRef.current; round++) {
-        const sent = textRef.current
-        const res = await saveRef.current(revRef.current, sent)
-        if (res.saved) {
-          baseRef.current = res.body
-          revRef.current = res.revision
-          noteMeta(res)
-          // The page as stored, when nothing was typed while it saved.
-          if (textRef.current === sent) replaceText(res.body)
-          continue
-        }
-        // Someone saved first: merge from the text both started from.
-        conflicts++
-        const merged = merge3(baseRef.current, textRef.current, res.body)
-        baseRef.current = res.body
-        revRef.current = res.revision
-        noteMeta(res)
-        replaceText(merged)
-        keep()
-        if (conflicts >= MAX_CONFLICTS && textRef.current !== baseRef.current) {
-          throw new NotesError('Someone else keeps saving this page. Your text is kept here: try again.')
-        }
-      }
-      keep()
-      if (mountedRef.current) setSaveState(textRef.current === baseRef.current ? 'saved' : 'dirty')
-      if (textRef.current !== baseRef.current && mountedRef.current) {
-        timerRef.current = setTimeout(() => runSaveRef.current?.(), SAVE_DELAY_MS)
-      }
-    } catch (err) {
-      keep()
-      if (mountedRef.current) {
-        setSaveState('failed')
-        setSaveError(err?.message || String(err))
-      }
-    } finally {
-      savingRef.current = false
-      if (againRef.current) {
-        againRef.current = false
-        if (textRef.current !== baseRef.current) runSaveRef.current?.()
-      }
-    }
-  }, [pageKey, keep, noteMeta, replaceText])
-
-  useEffect(() => { runSaveRef.current = runSave }, [runSave])
-
-  const reload = useCallback(async () => {
-    const seq = ++loadSeqRef.current
-    setStatus('loading')
-    setLoadError(null)
-    try {
-      const page = await loadRef.current()
-      if (!mountedRef.current || seq !== loadSeqRef.current) return
-      const draft = drafts.get(pageKey)
-      noteMeta(page)
-      if (draft && draft.text !== page.body) {
-        // Typed here before and not saved: keep it, and save it now (a merge
-        // if the page moved on meanwhile).
-        baseRef.current = draft.base
-        revRef.current = draft.revision
-        textRef.current = draft.text
-        setTextState(draft.text)
-        setStatus('ready')
-        setSaveState('dirty')
-        runSaveRef.current?.()
-        return
-      }
-      drafts.delete(pageKey)
-      baseRef.current = page.body
-      revRef.current = page.revision
-      textRef.current = page.body
-      setTextState(page.body)
-      setSaveState('saved')
-      setStatus('ready')
-    } catch (err) {
-      if (!mountedRef.current || seq !== loadSeqRef.current) return
-      setLoadError(err?.message || String(err))
-      setStatus(err?.absent ? 'absent' : 'error')
-    }
-  }, [pageKey, noteMeta])
+  useLayoutEffect(() => { s.shown = s.text })
 
   useEffect(() => {
-    mountedRef.current = true
-    reload()
-    return () => {
-      mountedRef.current = false
-      clearTimeout(timerRef.current)
-      // Leaving with unsaved text: save it now; the draft keeps it if that fails.
-      if (textRef.current !== baseRef.current) {
-        keep()
-        runSaveRef.current?.()
-      }
+    sessions.set(pageKey, s)
+    s.views.add(draw)
+    if (dirty(s) || s.saving) {
+      // Words still being saved, or kept by a failed save: shown, and saved.
+      if (s.status !== 'ready') { s.status = 'ready'; notify(s) }
+      if (!s.saving) runSave(s, 'flush')
+    } else {
+      loadInto(s)
     }
-  }, [reload, keep])
+    return () => {
+      s.views.delete(draw)
+      // Leaving with unsaved words: the session saves them now, alone.
+      if (dirty(s)) runSave(s, 'flush')
+    }
+  }, [s, pageKey])
 
-  const setText = useCallback((next) => {
-    const value = String(next ?? '')
-    textRef.current = value
-    setTextState(value)
-    keep()
-    clearTimeout(timerRef.current)
-    timerRef.current = null
-    if (value === baseRef.current) {
-      if (!savingRef.current) { setSaveState('saved'); setSaveError(null) }
+  const setText = useCallback((value) => {
+    let next = String(value ?? '')
+    // A key that met words the box had not drawn yet lands on the new ones.
+    if (s.shown !== s.text) next = merge3(s.shown, next, s.text)
+    s.text = next
+    s.shown = next
+    if (!dirty(s)) {
+      clearTimeout(s.timer)
+      s.timer = null
+      if (!s.saving) { s.saveState = 'saved'; s.saveError = null }
+      notify(s)
       return
     }
-    if (!savingRef.current) { setSaveState('dirty'); setSaveError(null) }
-    timerRef.current = setTimeout(() => runSaveRef.current?.(), SAVE_DELAY_MS)
-  }, [keep])
+    if (!s.saving) { s.saveState = 'dirty'; s.saveError = null }
+    notify(s)
+    schedule(s)
+  }, [s])
 
-  const flush = useCallback(() => runSaveRef.current?.(), [])
-
-  // Someone saved this page elsewhere (a live event): read it again, quietly.
-  // Not while this window has unsaved text or is saving: its next save merges.
-  const refresh = useCallback(async () => {
-    if (status !== 'ready' || savingRef.current || textRef.current !== baseRef.current) return
-    try {
-      const page = await loadRef.current()
-      if (!mountedRef.current || savingRef.current || textRef.current !== baseRef.current) return
-      if (page.revision === revRef.current) return
-      baseRef.current = page.body
-      revRef.current = page.revision
-      noteMeta(page)
-      replaceText(page.body)
-    } catch {
-      // A failed quiet read changes nothing; the next save or opening says what failed.
-    }
-  }, [status, noteMeta, replaceText])
+  const flush = useCallback(() => { runSave(s, 'flush') }, [s])
+  const reload = useCallback(() => loadInto(s), [s])
+  const doRefresh = useCallback(() => refresh(s), [s])
 
   return {
-    status,
-    loadError,
-    text,
+    status: s.status === 'new' ? 'loading' : s.status,
+    loadError: s.loadError,
+    text: s.text,
     setText,
-    meta,
-    saveState,
-    saveError,
+    meta: s.meta,
+    saveState: s.saveState,
+    saveError: s.saveError,
     flush,
     retry: flush,
     reload,
-    refresh,
+    refresh: doRefresh,
   }
 }

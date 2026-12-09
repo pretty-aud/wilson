@@ -34,17 +34,42 @@ import { NotesError, notesError, ABSENT_CODES } from './notesErrors'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HISTORY_LIMIT = 100
 
+const CHANGED_SINCE = 'That change could not be taken back: it was changed again since, the row is gone, or you may not change it.'
+const WRITTEN_OVER = 'That change cannot be taken out: the page was written over there since. Change it in Notes.'
+
+// A refused revert in words. Not a notes page's sentences: the row is a
+// payment, a link, a deal, a channel's link, a client or a project. A
+// database guard's own sentence (who may change a project's client or
+// stage) is kept; the row-security wording is not.
+function revertError(error, table) {
+  const code = error?.code ?? null
+  if (ABSENT_CODES.has(code)) return new NotesError('This change cannot be taken back on this server yet.', { code, absent: true })
+  if (code === '23505') {
+    return new NotesError(table === 'slack_channel_links' ? 'That Slack channel now belongs to something else.' : 'It is already back.', { code })
+  }
+  if (code === '23503') return new NotesError('It cannot come back: what it belonged to is gone.', { code })
+  if (code === '42501') {
+    const own = error?.message && !/row-level security|permission denied|^not allowed$/i.test(error.message) ? error.message : null
+    return new NotesError(own || 'You may not change this.', { code })
+  }
+  return new NotesError(error?.message || String(error), { code })
+}
+
 const PAGES = {
   project: { table: 'project_notes', key: 'project_id', columns: 'id, kind, body, revision, updated_at, updated_by' },
   client: { table: 'client_notes', key: 'client_id', columns: 'id, kind, body, revision, updated_at, updated_by' },
   company: { table: 'company_notes', key: 'workspace_id', columns: 'body, revision, updated_at, updated_by' },
 }
 
+// A page's lines end in \n: words written elsewhere with \r\n would otherwise
+// differ from the text box's on every line, and a merge would double them.
+const plainLines = (text) => String(text).replace(/\r\n?/g, '\n')
+
 // A page that does not exist yet is empty text at revision 0 (the contract).
 function pageOf(row) {
   return {
     id: row?.id ?? null,
-    body: row?.body ?? '',
+    body: typeof row?.body === 'string' ? plainLines(row.body) : '',
     revision: Number(row?.revision ?? 0),
     updatedAt: row?.updated_at ?? null,
     updatedBy: row?.updated_by ?? null,
@@ -52,9 +77,11 @@ function pageOf(row) {
   }
 }
 
+// A save's answer. Its text only when the database gave one: a save that
+// came back without it keeps the words that were sent, never empty ones.
 function savedOf(row) {
   if (!row || typeof row !== 'object') throw new NotesError('The save came back with no page.')
-  return { saved: row.saved === true, ...pageOf(row) }
+  return { saved: row.saved === true, ...pageOf(row), body: typeof row.body === 'string' ? plainLines(row.body) : null }
 }
 
 function needUuid(id, what) {
@@ -88,6 +115,16 @@ export function createNotesApi(getClient = () => supabase) {
     /** May I read this client's page of this kind? ('shared': admins and its projects' managers; 'memory': admins.) */
     async canReadClientNotes(clientId, kind) {
       return rpcBoolean('can_access_client_notes', { p_client: needUuid(clientId, 'client'), p_kind: kind })
+    },
+
+    /** May I change this project's sales record (its deal, payments, links, client and stage)? */
+    async canChangeDeal(projectId) {
+      return rpcBoolean('can_access_project_deal', { p_project: needUuid(projectId, 'project') })
+    },
+
+    /** May I keep the company's notes page? (A live admin or company manager, read now, not from the token.) */
+    async canKeepCompanyNotes(workspaceId) {
+      return rpcBoolean('is_live_workspace_admin_or_manager', { ws: needUuid(workspaceId, 'company') })
     },
 
     /** One shared page: { page: 'project'|'client'|'company', id, kind }. */
@@ -203,6 +240,22 @@ export function createNotesApi(getClient = () => supabase) {
       return data ?? []
     },
 
+    /** The kind ('shared' or 'memory') of the notes pages with these ids that I may read (Recent activity's words). */
+    async listNoteKinds(ids) {
+      const wanted = [...new Set(ids)].filter((x) => typeof x === 'string' && UUID.test(x))
+      const out = new Map()
+      if (!wanted.length) return out
+      for (const table of ['project_notes', 'client_notes']) {
+        const { data, error } = await db().from(table).select('id, kind').in('id', wanted)
+        if (error) {
+          if (ABSENT_CODES.has(error.code)) continue
+          throw notesError(error, 'read')
+        }
+        for (const r of data ?? []) out.set(r.id, r.kind)
+      }
+      return out
+    },
+
     /** The ids of a project's or client's shared pages and their kind (for History's words). */
     async listPageIds({ page, id }) {
       const p = PAGES[page]
@@ -218,40 +271,38 @@ export function createNotesApi(getClient = () => supabase) {
 
     /**
      * Carry out a revert plan (historyRevert.js) as the person. A write the
-     * database refuses, or that finds its row gone, says so in words. The
-     * answer: { changed: boolean }.
+     * database refuses, or that finds its row gone or changed since, says so
+     * in words. The answer: { changed: boolean }.
      */
     async runRevert(plan) {
       switch (plan?.kind) {
         case 'notes': return revertNotes(plan)
-        case 'patch': {
-          const { data, error } = await db().from(plan.table).update(plan.patch).eq('id', plan.id).select('id')
-          if (error) throw notesError(error, 'save')
-          if (!data?.length) throw new NotesError('That change could not be taken back: the row is gone, or you may not change it.')
-          return { changed: true }
-        }
+        case 'patch':
         case 'project-sales': {
-          const { data, error } = await db().from('projects').update(plan.patch).eq('id', plan.id).select('id')
-          if (error) throw notesError(error, 'save')
-          if (!data?.length) throw new NotesError('That change could not be taken back: the project is gone, or you may not change it.')
+          // Only while every field still holds what the change wrote: an older
+          // change's undo never overwrites a newer value.
+          const table = plan.kind === 'patch' ? plan.table : 'projects'
+          let q = db().from(table).update(plan.patch).eq('id', plan.id)
+          for (const [k, v] of Object.entries(plan.expect || {})) q = v == null ? q.is(k, null) : q.eq(k, v)
+          const { data, error } = await q.select('id')
+          if (error) throw revertError(error, table)
+          if (!data?.length) throw new NotesError(CHANGED_SINCE)
           return { changed: true }
         }
         case 'remove': {
           const { data, error } = await db().from(plan.table).delete().eq('id', plan.id).select('id')
-          if (error) throw notesError(error, 'save')
+          if (error) throw revertError(error, plan.table)
           if (!data?.length) throw new NotesError('Nothing to remove: it is already gone, or you may not change it.')
           return { changed: true }
         }
         case 'recreate': {
           const { error } = await db().from(plan.table).insert(plan.row).select('id')
-          if (error?.code === '23505') throw new NotesError('It is already back.', { code: error.code })
-          if (error?.code === '23503') throw new NotesError('It cannot come back: what it belonged to is gone.', { code: error.code })
-          if (error) throw notesError(error, 'save')
+          if (error) throw revertError(error, plan.table)
           return { changed: true }
         }
         case 'client': {
           const { error } = await db().rpc(plan.fn, { p_client: needUuid(plan.id, 'client') })
-          if (error) throw notesError(error, 'save')
+          if (error) throw revertError(error, 'clients')
           return { changed: true }
         }
         default:
@@ -262,16 +313,20 @@ export function createNotesApi(getClient = () => supabase) {
 
   // A notes change taken out of the page as it is now: merge3 with the
   // change's after as the base, its before as the version wanted, and the
-  // page now as the other writer. Saved only on top of the revision read.
+  // page now as the other writer, strictly: where the change's own lines
+  // were written over since, it is refused, never doubled. Saved only on top
+  // of the revision read. The AI memory is not changed by a person here.
   async function revertNotes(plan) {
     const parentKey = plan.table === 'project_notes' ? 'project_id' : 'client_id'
     const { data: row, error } = await db().from(plan.table)
       .select(`${parentKey}, kind, body, revision`).eq('id', plan.id).maybeSingle()
     if (error) throw notesError(error, 'read')
     if (!row) throw new NotesError('That page is gone, or you may not read it.')
+    if (row.kind === 'memory') throw new NotesError('The AI memory is read here, not changed.')
     let current = { body: row.body ?? '', revision: Number(row.revision ?? 0) }
     for (let i = 0; i < 4; i++) {
-      const target = merge3(plan.after, plan.before, current.body)
+      const target = merge3(plan.after, plan.before, current.body, { strict: true })
+      if (target == null) throw new NotesError(WRITTEN_OVER)
       if (target === current.body) return { changed: false }
       const { data, error: saveError } = await db().rpc('note_save', {
         p_page: plan.table === 'project_notes' ? 'project' : 'client',

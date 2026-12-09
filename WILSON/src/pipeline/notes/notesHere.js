@@ -11,6 +11,3 @@ export function notesHere(rabbit, perms) {
 }
 
 export const NOTES_NEED_CLOUD = 'Notes need the cloud: they are kept in your company\'s workspace.'
-
-/** The notes panel's module, loaded on its first opening (LazyPart's `load`). */
-export const loadNotesPanel = () => import('./NotesPanel')

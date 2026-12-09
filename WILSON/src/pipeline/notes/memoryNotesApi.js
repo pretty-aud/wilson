@@ -11,6 +11,11 @@
 
 const DAY = '2026-12-09T09:00:00Z'
 
+// The history's read rule, as the database holds it: company admins and
+// managers only; a project's money rows only for its money audience; a
+// client's rows only for admins.
+const MONEY_ROWS = new Set(['project_deals', 'project_payments', 'project_notes', 'slack_channel_links'])
+
 export function createMemoryNotesApi({
   me = 'u-me',
   role = 'admin',
@@ -36,9 +41,14 @@ export function createMemoryNotesApi({
     return next
   }
 
+  const readsHistory = role === 'admin' || role === 'manager'
+  const readable = (h) => readsHistory && (!MONEY_ROWS.has(h.entity_type) || gates.projectNotes)
+
   const api = {
     async canReadProjectNotes(projectId) { rec('canReadProjectNotes', projectId); return gates.projectNotes },
     async canReadClientNotes(clientId, kind) { rec('canReadClientNotes', clientId, kind); return kind === 'memory' ? gates.clientMemory : gates.clientShared },
+    async canChangeDeal(projectId) { rec('canChangeDeal', projectId); return gates.projectNotes },
+    async canKeepCompanyNotes(workspaceId) { rec('canKeepCompanyNotes', workspaceId); return gates.companyNotes ?? readsHistory },
     async readPage({ page, id, kind }) {
       rec('readPage', page, id, kind ?? null)
       return { ...(pages.get(pageKey(page, id, kind)) || empty()) }
@@ -75,8 +85,11 @@ export function createMemoryNotesApi({
       const p = personal.get(`${projectId}:${userId}`)
       return p ? { ...p } : null
     },
-    async listProjectHistory(projectId) { rec('listProjectHistory', projectId); return history.filter((h) => h.project_id === projectId) },
-    async listClientHistory(clientId, childIds) { rec('listClientHistory', clientId, childIds); return history.filter((h) => h.client_id === clientId || h.entity_id === clientId) },
+    async listProjectHistory(projectId) { rec('listProjectHistory', projectId); return history.filter((h) => h.project_id === projectId && readable(h)) },
+    async listClientHistory(clientId, childIds) {
+      rec('listClientHistory', clientId, childIds)
+      return role === 'admin' ? history.filter((h) => h.client_id === clientId || h.entity_id === clientId) : []
+    },
     async listClientLinkIds(clientId) { rec('listClientLinkIds', clientId); return [] },
     async listPageIds({ page, id }) {
       rec('listPageIds', page, id)
@@ -87,7 +100,13 @@ export function createMemoryNotesApi({
       }
       return out
     },
-    async listRecentActivity(workspaceId, limit) { rec('listRecentActivity', workspaceId, limit); return recent.slice(0, limit) },
+    async listRecentActivity(workspaceId, limit) { rec('listRecentActivity', workspaceId, limit); return recent.filter(readable).slice(0, limit) },
+    async listNoteKinds(ids) {
+      rec('listNoteKinds', ids)
+      const out = new Map()
+      for (const [key, p] of pages) if (p.id && ids.includes(p.id) && gates.projectNotes) out.set(p.id, key.split(':')[2])
+      return out
+    },
     async runRevert(plan) { rec('runRevert', plan); return { changed: true } },
   }
 

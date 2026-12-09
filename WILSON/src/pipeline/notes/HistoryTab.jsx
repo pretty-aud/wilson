@@ -6,38 +6,40 @@
 // drawer). It shows what the database returns to this person: a project's
 // own row and its commercial side (deal, payments, links, notes, a Slack
 // channel's link), or a client's row, links, notes and channel. The database
-// decides: a company manager does not read the rows of a project's money
-// unless they manage it, and a client's history is for admins. So a short
-// list, or an empty one, is an ordinary answer, said in its own words.
+// decides: History is for company admins and managers; the rows of a
+// project's money (its deal, payments, notes, channel's link) only for its
+// money audience; a client's history only for admins. So a short list, or an
+// empty one, is an ordinary answer, said in its own words.
 //
-// Revert is offered on a row this person reads and may change back
-// (historyRevert.js plans it, notesApi.runRevert carries it out as them);
-// R.A.B.B.I.T.'s own kinds go through R.A.B.B.I.T.'s revert, as the drawer.
+// Revert is offered on a row this person may also change back: a project's
+// sales record and notes for its money audience (asked of the database:
+// can_access_project_deal), a client's rows for admins, R.A.B.B.I.T.'s own
+// kinds by R.A.B.B.I.T.'s rule and through R.A.B.B.I.T.'s revert. Never on
+// the AI memory, which is read here, not changed.
 // =============================================================================
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { HistoryList } from '../../tools/rabbit_v0.1.0/components/EditHistoryDrawer'
 import { canRevertEntry, revertActionLabel } from '../../tools/rabbit_v0.1.0/components/editHistoryRevert'
+import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
 import { kindLabel, pipelineLinesOf, pipelineSummaryOf } from './historyKinds'
 import { planPipelineRevert, pipelineRevertLabel } from './historyRevert'
 import { notesApi } from './notesApi'
-
-const revertLabelOf = (entry) => {
-  const plan = planPipelineRevert(entry)
-  return plan.kind === 'rabbit' ? revertActionLabel(entry) : pipelineRevertLabel(plan)
-}
 
 export function HistoryTab({
   kind,
   id,
   perms,
   readsNotes = false,
-  mayChangeDeal = false,
-  rabbitRevert = null,
+  rabbitRevert: revertOverride = null,
   api = notesApi,
 }) {
+  // R.A.B.B.I.T.'s own revert, read only while History is shown.
+  const rabbit = useRabbit()
+  const rabbitRevert = revertOverride ?? rabbit?.revertHistoryEntry ?? null
   const [rows, setRows] = useState([])
   const [pageKinds, setPageKinds] = useState(() => new Map())
+  const [mayDeal, setMayDeal] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [revertingId, setRevertingId] = useState(null)
@@ -57,12 +59,22 @@ export function HistoryTab({
     try {
       // A notes page's id says whether an entry is the Notes or the AI
       // memory; asked only of someone who may read the notes.
-      const pages = readsNotes ? await api.listPageIds({ page: kind, id }) : new Map()
-      const data = kind === 'project'
-        ? await api.listProjectHistory(id)
-        : await api.listClientHistory(id, [...pages.keys(), ...(await api.listClientLinkIds(id))])
+      let pages
+      let data
+      let deal = false
+      if (kind === 'project') {
+        ;[pages, data, deal] = await Promise.all([
+          readsNotes ? api.listPageIds({ page: kind, id }) : new Map(),
+          api.listProjectHistory(id),
+          api.canChangeDeal(id).catch(() => false),
+        ])
+      } else {
+        pages = readsNotes ? await api.listPageIds({ page: kind, id }) : new Map()
+        data = await api.listClientHistory(id, [...pages.keys(), ...(await api.listClientLinkIds(id))])
+      }
       if (!mountedRef.current || seq !== seqRef.current) return
       setPageKinds(pages)
+      setMayDeal(deal === true)
       setRows(Array.isArray(data) ? data : [])
     } catch (err) {
       if (mountedRef.current && seq === seqRef.current) setError(err?.message || String(err))
@@ -75,36 +87,39 @@ export function HistoryTab({
 
   const isAdmin = perms?.role === 'admin'
   const mayRabbit = typeof rabbitRevert === 'function' && !!perms?.can?.('rabbit.history.revert')
+  const planOf = useCallback((entry) => planPipelineRevert(entry, { pageKind: pageKinds.get(entry.entity_id) ?? null }), [pageKinds])
 
-  // Whom a revert is offered to. A row of the money rule's kinds, or a
-  // client's, is read only by people who may also change it; a project row's
-  // client and stage are the money rule's; a client's Trash is an admin's;
-  // R.A.B.B.I.T.'s own kinds keep R.A.B.B.I.T.'s rule.
   const canRevert = useCallback((entry) => {
-    const plan = planPipelineRevert(entry)
+    const plan = planOf(entry)
     switch (plan.kind) {
-      case 'rabbit': return mayRabbit && canRevertEntry(entry)
-      case 'project-sales': return mayChangeDeal && (!plan.rest || (mayRabbit && canRevertEntry(plan.rest)))
+      case 'rabbit': return mayRabbit && canRevertEntry(plan.entry)
+      case 'project-sales': return mayDeal && (!plan.rest || (mayRabbit && canRevertEntry(plan.rest)))
       case 'client': return isAdmin
-      case 'notes':
+      case 'notes': return kind === 'project' ? readsNotes : isAdmin
       case 'patch':
       case 'remove':
-      case 'recreate': return true
+      case 'recreate': return kind === 'project' ? mayDeal : isAdmin
       default: return false
     }
-  }, [isAdmin, mayChangeDeal, mayRabbit])
+  }, [planOf, mayRabbit, mayDeal, isAdmin, kind, readsNotes])
 
   const onRevert = useCallback(async (entry) => {
     if (revertingId != null) return
     setRevertingId(entry.id)
     setRevertError(null)
     try {
-      const plan = planPipelineRevert(entry)
+      const plan = planOf(entry)
       if (plan.kind === 'rabbit') {
-        await rabbitRevert(entry)
+        await rabbitRevert(plan.entry)
       } else {
         await api.runRevert(plan)
-        if (plan.kind === 'project-sales' && plan.rest) await rabbitRevert(plan.rest)
+        if (plan.kind === 'project-sales' && plan.rest) {
+          try {
+            await rabbitRevert(plan.rest)
+          } catch (err) {
+            throw new Error(`The client and stage were put back; the rest could not be: ${err?.message || err}`)
+          }
+        }
       }
       if (mountedRef.current) await load()
     } catch (err) {
@@ -112,7 +127,12 @@ export function HistoryTab({
     } finally {
       if (mountedRef.current) setRevertingId(null)
     }
-  }, [api, load, rabbitRevert, revertingId])
+  }, [api, load, planOf, rabbitRevert, revertingId])
+
+  const revertLabelOf = useCallback((entry) => {
+    const plan = planOf(entry)
+    return plan.kind === 'rabbit' ? revertActionLabel(plan.entry) : pipelineRevertLabel(plan)
+  }, [planOf])
 
   const labelOf = useCallback((entry) => {
     if (entry.entity_type === 'projects' || entry.entity_type === 'clients') return null
@@ -141,5 +161,3 @@ export function HistoryTab({
     </div>
   )
 }
-
-export default HistoryTab

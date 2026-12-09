@@ -35,9 +35,9 @@ import ProjectListPanel from './ProjectListPanel'
 import ProjectDetailPanel from './ProjectDetailPanel'
 import { Banner, Button, Field, Input } from '../../ui'
 import { hasLocalServer } from '../../lib/localData'
-// The assistant's track, build 5: a project's notes panel, loaded on first use.
-import { LazyPart } from '../LazyPageBoundary'
-import { notesHere, loadNotesPanel } from '../../pipeline/notes/notesHere'
+// The assistant's track, build 5: a project's notes panel (its tabs load on first use, inside it).
+import { notesHere } from '../../pipeline/notes/notesHere'
+import { NotesPanel } from '../../pipeline/notes/NotesPanel'
 import '../Resources/resources.css'
 
 function isMediaMime(t) {
@@ -100,7 +100,7 @@ export default function ProjectsPage({ onNavigate }) {
     return () => { cancelled = true }
   }, [cloud, getAdapter])
   const [deleteConfirm, setDeleteConfirm] = useState(null)
-  // The project whose notes panel is open, or null.
+  // The id of the project whose notes panel is open, or null.
   const [notesFor, setNotesFor] = useState(null)
   const [saveError, setSaveError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -174,6 +174,7 @@ export default function ProjectsPage({ onNavigate }) {
     try {
       await deleteProject(id)
       setDeleteConfirm(null)
+      if (notesFor === id) setNotesFor(null)
       if (activeId === id) {
         setActiveId(null)
         setView('list')
@@ -602,7 +603,7 @@ export default function ProjectsPage({ onNavigate }) {
         onBack={() => { setView('list'); setActiveId(null); setNotesFor(null) }}
         onUpdate={updateActive}
         onOpenInRabbit={() => onNavigate?.('rabbit')}
-        onOpenNotes={notesHere(ctx, perms) ? () => setNotesFor({ id: activeProject.id, title: activeProject.title }) : null}
+        onOpenNotes={notesHere(ctx, perms) ? () => setNotesFor(activeProject.id) : null}
         onDelete={() => handleDeleteProject(activeProject.id)}
         deleteConfirm={deleteConfirm === activeProject.id}
         onRequestDelete={canDelete ? () => setDeleteConfirm(activeProject.id) : null}
@@ -632,10 +633,8 @@ export default function ProjectsPage({ onNavigate }) {
         saveError={saveError}
         storageWarning={false}
       />
-      {notesFor?.id === activeProject.id && (
-        <LazyPart load={loadNotesPanel} title="Notes" waiting="Opening notes…">
-          {({ NotesPanel }) => <NotesPanel id={notesFor.id} name={notesFor.title} onClose={() => setNotesFor(null)} />}
-        </LazyPart>
+      {notesFor === activeProject.id && (
+        <NotesPanel id={activeProject.id} name={activeProject.title} onClose={() => setNotesFor(null)} />
       )}
       </>
     )
