@@ -12,7 +12,10 @@
 //
 // It fails CLOSED: `ready` false and `allowed` false until permissions are
 // ready and the answer is in, so money appears a beat late and is never shown
-// and snatched back. Cloud only: the caller draws none of it elsewhere.
+// and snatched back. Cloud only: the caller draws none of it elsewhere. A
+// check that could not be made is no "no": `failed` is true, the controls say
+// so (not a rule that may not be this person's), and it is asked again when
+// the window or the network comes back.
 // =============================================================================
 
 import { useEffect, useState } from 'react'
@@ -25,28 +28,50 @@ import { usePipelineData } from '../data/PipelineDataContext'
  * @param {string|null} p.projectId
  * @param {boolean} [p.seatKnown]          the caller knows this person's seat on the project
  * @param {string|null} [p.projectRole]    that seat ('manager', 'reviewer', 'member', or null for none)
- * @returns {{ ready: boolean, allowed: boolean }}
+ * @returns {{ ready: boolean, allowed: boolean, failed: boolean }}
  */
 export function useMoneyAccess({ projectId, seatKnown = false, projectRole = null }) {
   const perms = usePermissions()
   const data = usePipelineData()
   const quick = perms.ready && (perms.role === 'admin' || seatKnown)
   const key = perms.ready && !quick && projectId ? `${projectId}|${perms.userId || ''}|${perms.role || ''}` : null
-  const [asked, setAsked] = useState({ key: null, allowed: false })
+  const [asked, setAsked] = useState({ key: null, allowed: false, failed: false })
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     if (!key) return undefined
     let alive = true
     data.canAccessProjectDeal(projectId).then(
-      (ok) => { if (alive) setAsked({ key, allowed: ok === true }) },
-      () => { if (alive) setAsked({ key, allowed: false }) },
+      (ok) => { if (alive) setAsked({ key, allowed: ok === true, failed: false }) },
+      () => { if (alive) setAsked({ key, allowed: false, failed: true }) },
     )
     return () => { alive = false }
-  }, [key, data, projectId])
+  }, [key, data, projectId, attempt])
 
-  if (!perms.ready || !projectId) return { ready: false, allowed: false }
-  if (quick) return { ready: true, allowed: canSeeProjectMoney({ appRole: perms.role, projectRole: seatKnown ? projectRole : null }) }
-  return asked.key === key ? { ready: true, allowed: asked.allowed } : { ready: false, allowed: false }
+  const failedNow = asked.key === key && asked.failed
+  useEffect(() => {
+    if (!failedNow) return undefined
+    const again = () => setAttempt(n => n + 1)
+    window.addEventListener('focus', again)
+    window.addEventListener('online', again)
+    return () => {
+      window.removeEventListener('focus', again)
+      window.removeEventListener('online', again)
+    }
+  }, [failedNow])
+
+  if (!perms.ready || !projectId) return NOT_YET
+  if (quick) return { ready: true, allowed: canSeeProjectMoney({ appRole: perms.role, projectRole: seatKnown ? projectRole : null }), failed: false }
+  return asked.key === key ? { ready: true, allowed: asked.allowed, failed: asked.failed } : NOT_YET
+}
+
+const NOT_YET = Object.freeze({ ready: false, allowed: false, failed: false })
+
+export const CHECK_FAILED_REASON = 'Could not check who may change this. It is checked again when you come back to this window.'
+
+/** Why a money control is greyed: the rule, or the check that could not be made. */
+export function moneyReason(money, rule) {
+  return money?.failed ? CHECK_FAILED_REASON : rule
 }
 
 /** The database's sentence for a client or stage this person may not change. */

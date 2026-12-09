@@ -28,6 +28,9 @@ import { ProjectPanel } from './panels/ProjectPanel'
 import { CompanyNotesButton, CompanyNotesPanel } from './notes/NotesPanel'
 import './pipeline.css'
 
+// Every table on the pipeline topic (fn_sales_thin_broadcast).
+const LIVE_TABLES = ['clients', 'client_links', 'workspace_table_views', 'project_deals', 'project_payments', 'project_links']
+
 const VIEWS = [
   { id: 'overview', label: 'Overview' },
   { id: 'clients', label: 'Clients' },
@@ -68,8 +71,10 @@ export default function PipelinePane({ shown = true }) {
   }, [])
   const panels = useMemo(() => ({ openClient, openProject, closePanel }), [openClient, openProject, closePanel])
 
-  // A request from elsewhere (openPipeline): its view, then its panel.
+  // A request from elsewhere (openPipeline): its view, then its panel; taken
+  // only while the pane is on screen, so a hidden one never opens a panel.
   useEffect(() => {
+    if (!shown) return undefined
     const take = () => {
       const req = takePendingPipeline()
       if (!req) return
@@ -80,7 +85,7 @@ export default function PipelinePane({ shown = true }) {
     take()
     window.addEventListener(OPEN_PIPELINE, take)
     return () => window.removeEventListener(OPEN_PIPELINE, take)
-  }, [openClient, openProject])
+  }, [shown, openClient, openProject])
 
   // The company's pipeline topic, while shown: ids only; each table's number
   // moves and its readers read again.
@@ -92,6 +97,13 @@ export default function PipelinePane({ shown = true }) {
       setLive(l => ({ ...l, [event.table]: (l[event.table] || 0) + 1 }))
     })
   }, [data, shown, workspaceId])
+  // Back on screen after the topic was closed: whatever it missed is read
+  // again, by the table and by an open panel alike.
+  const wasShown = useRef(shown)
+  useEffect(() => {
+    if (shown && !wasShown.current) setLive(l => Object.fromEntries([...new Set([...LIVE_TABLES, ...Object.keys(l)])].map(t => [t, (l[t] || 0) + 1])))
+    wasShown.current = shown
+  }, [shown])
 
   // The item on screen, said when it changes (never a null over nothing).
   const announced = useRef(null)

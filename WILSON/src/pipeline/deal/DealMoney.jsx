@@ -14,12 +14,12 @@
 // figure: "$80,000 at 60%". Amounts are in the project's own currency.
 // =============================================================================
 
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Plus, X } from 'lucide-react'
 import { Badge, Button, Field, IconButton, Input, useOptionalToast } from '../../ui'
-import { formatMoney } from '../../tools/rabbit_v0.1.0/components/CurrencyDisplay'
+import { moneyText } from '../ui/moneyList'
 import { usePipelineData } from '../data/PipelineDataContext'
-import { wordsOf } from '../data/errors'
+import { PIPELINE_UNAVAILABLE_WORDS, wordsOf } from '../data/errors'
 import { FIELD_HINT, FIELD_LABEL, isOpenBid } from '../data/fields'
 import { overBy, paymentState, paymentTotals } from '../../../supabase/functions/_shared/pipelineCompute.ts'
 import { useViewerClock } from '../viewerClock'
@@ -102,93 +102,119 @@ function PaymentInput({ value, onSave, type = 'text', label }) {
  * @param {string|null} p.stage                 its stage: the award chance shows while the bid is open
  * @param {{ bid?: number|null, actual?: number|null }|null} [p.rabbitFigures]  R.A.B.B.I.T.'s own, when known
  * @param {number} [p.refreshKey]               a live change of the deal or the payments moved it
+ * @param {string|null} [p.title]               the project's title, for a refusal said after the panel closed
  */
-export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFigures = null, refreshKey = 0 }) {
+export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFigures = null, refreshKey = 0, title = null }) {
   const data = usePipelineData()
   const toast = useOptionalToast()
   // Overdue and the totals are the calculations file's, on the person's own day.
   const clock = useViewerClock()
   const [deal, setDeal] = useState({ status: 'loading', row: null, error: null })
   const [pays, setPays] = useState({ status: 'loading', rows: [], error: null })
-  const [failure, setFailure] = useState(null)
-  const money = (v) => formatMoney(v, currency, { fractionDigits: 0 })
+  const money = (v) => moneyText(v, currency)
 
+  // The figures as the server last answered them: a refused edit goes back to
+  // these, never to another edit's figure that was itself never saved.
+  const savedRow = useRef(null)
   useEffect(() => {
     let alive = true
+    const unread = (err) => (err?.code === 'pipeline_unavailable' ? 'unavailable' : 'failed')
     data.getDeal(projectId).then(
-      (row) => { if (alive) setDeal({ status: 'ready', row, error: null }) },
-      (err) => { if (alive) setDeal({ status: 'failed', row: null, error: wordsOf(err) }) },
+      (row) => { if (alive) { savedRow.current = row; setDeal({ status: 'ready', row, error: null }) } },
+      (err) => { if (alive) setDeal({ status: unread(err), row: null, error: wordsOf(err) }) },
     )
     data.listPayments(projectId).then(
       (rows) => { if (alive) setPays({ status: 'ready', rows, error: null }) },
-      (err) => { if (alive) setPays({ status: 'failed', rows: [], error: wordsOf(err) }) },
+      (err) => { if (alive) setPays({ status: unread(err), rows: [], error: wordsOf(err) }) },
     )
     return () => { alive = false }
   }, [data, projectId, refreshKey])
 
-  // A typed number: shown at once, put back with the reason when refused.
-  const saveDeal = useCallback(async (key, value) => {
-    const before = deal.row
-    setFailure(null)
+  // One message per field, so a second refusal never hides the first. A
+  // refusal that answers after the panel has closed goes to the app's toast.
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const [failures, setFailures] = useState({})
+  const clear = (key) => setFailures(f => (key in f ? Object.fromEntries(Object.entries(f).filter(([k]) => k !== key)) : f))
+  const say = (key, words) => {
+    if (mounted.current) setFailures(f => ({ ...f, [key]: words }))
+    else toast?.push({ tone: 'danger', title: title ? `${title}: ${words}` : words, duration: 15000 })
+  }
+
+  // A typed number: shown at once. Refused, only that figure goes back, and
+  // only while it still holds what this edit sent.
+  async function saveDeal(key, value) {
+    clear(key)
     setDeal(d => ({ ...d, row: { ...(d.row || { project_id: projectId }), [key]: value } }))
     try {
       const row = await data.saveDeal(projectId, { [key]: value })
-      setDeal({ status: 'ready', row, error: null })
+      savedRow.current = row
+      // Only this figure from the answer: another edit still on its way keeps
+      // what was typed in it (a live change reads the whole row again).
+      setDeal(d => ({ status: 'ready', row: { ...(d.row || {}), id: row.id, project_id: row.project_id, [key]: row[key] ?? null }, error: null }))
     } catch (err) {
-      setDeal(d => ({ ...d, row: before }))
-      setFailure(`${FIELD_LABEL[key]} was not saved: ${wordsOf(err)}`)
+      const back = savedRow.current?.[key] ?? null
+      setDeal(d => (d.row && d.row[key] === value ? { ...d, row: { ...d.row, [key]: back } } : d))
+      say(key, `${FIELD_LABEL[key]} was not saved: ${wordsOf(err)}`)
     }
-  }, [data, projectId, deal.row])
+  }
 
   const setPayment = (id, f) => setPays(s => ({ ...s, rows: s.rows.map(r => (r.id === id ? f(r) : r)) }))
   async function savePayment(row, key, value) {
-    setFailure(null)
+    const slot = `payment:${row.id}:${key}`
+    clear(slot)
     const before = row[key]
     setPayment(row.id, r => ({ ...r, [key]: value }))
     try {
       const saved = await data.updatePayment(row.id, { [key]: value })
-      setPayment(row.id, () => saved)
+      setPayment(row.id, r => ({ ...r, [key]: saved[key] }))
     } catch (err) {
-      setPayment(row.id, r => ({ ...r, [key]: before }))
-      setFailure(`The payment was not saved: ${wordsOf(err)}`)
+      setPayment(row.id, r => (r[key] === value ? { ...r, [key]: before } : r))
+      say(slot, `The payment ${row.label || money(row.amount)} was not saved: ${wordsOf(err)}`)
     }
   }
   async function addPayment() {
-    setFailure(null)
+    clear('payments')
     try {
       const next = Math.max(-1, ...pays.rows.map(r => Number(r.sort_order) || 0)) + 1
       const row = await data.addPayment(projectId, { label: '', amount: 0, sort_order: next })
       setPays(s => ({ ...s, rows: [...s.rows, row] }))
     } catch (err) {
-      setFailure(`The payment was not added: ${wordsOf(err)}`)
+      say('payments', `The payment was not added: ${wordsOf(err)}`)
     }
   }
   async function removePayment(row) {
-    setFailure(null)
+    clear('payments')
     try {
       const gone = await data.removePayment(row.id)
       setPays(s => ({ ...s, rows: s.rows.filter(r => r.id !== row.id) }))
-      toast?.push({
+      const toastId = toast?.push({
         tone: 'info',
         title: `Removed the payment ${gone.label || money(gone.amount)}.`,
         action: (
           <Button size="sm" variant="ghost" onClick={async () => {
+            // Used once: the toast goes, so a second press cannot add it twice.
+            toast.dismiss(toastId)
             try {
               const { id, label, amount, due, invoiced_on, paid_on, sort_order } = gone
               const back = await data.addPayment(projectId, { id, label, amount, due, invoiced_on, paid_on, sort_order })
               setPays(s => ({ ...s, rows: [...s.rows, back] }))
             } catch (err) {
-              setFailure(`The payment was not put back: ${wordsOf(err)}`)
+              say('payments', `The payment was not put back: ${wordsOf(err)}`)
             }
           }}>Undo</Button>
         ),
       })
     } catch (err) {
-      setFailure(`The payment was not removed: ${wordsOf(err)}`)
+      say('payments', `The payment was not removed: ${wordsOf(err)}`)
     }
   }
 
   if (deal.status === 'loading' || pays.status === 'loading') return <p className="pipe-muted">Loading the deal…</p>
+  // A server without the deal tables yet: quiet words, and no field to type in.
+  if (deal.status === 'unavailable' || pays.status === 'unavailable') return <p className="pipe-muted">{PIPELINE_UNAVAILABLE_WORDS}</p>
+  // A deal that could not be read: no empty fields that look like no figures.
+  if (deal.status === 'failed') return <p className="pipe-field-error" role="alert">The deal could not be read: {deal.error}</p>
   const bid = deal.row?.bid_budget ?? null
   const actual = deal.row?.actual_budget ?? null
   const chance = deal.row?.award_chance ?? null
@@ -202,7 +228,6 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
 
   return (
     <div className="pipe-deal">
-      {deal.status === 'failed' && <p className="pipe-field-error" role="alert">The deal could not be read: {deal.error}</p>}
       <div className="pipe-deal-numbers">
         <div className="pipe-deal-number">
           <NumberField label={FIELD_LABEL.bid_budget} hint={FIELD_HINT.bid_budget} value={bid}
@@ -243,7 +268,7 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
       <div className="pipe-payments">
         <div className="pipe-section-head">
           <span className="pipe-section-title">Payments</span>
-          <Button size="sm" variant="ghost" Icon={Plus} onClick={addPayment}>Add payment</Button>
+          {pays.status === 'ready' && <Button size="sm" variant="ghost" Icon={Plus} onClick={addPayment}>Add payment</Button>}
         </div>
         {pays.status === 'failed' ? (
           <p className="pipe-field-error" role="alert">The payments could not be read: {pays.error}</p>
@@ -289,7 +314,7 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
           </>
         )}
       </div>
-      {failure && <p className="pipe-field-error" role="alert">{failure}</p>}
+      {Object.entries(failures).map(([key, words]) => <p key={key} className="pipe-field-error" role="alert">{words}</p>)}
     </div>
   )
 }

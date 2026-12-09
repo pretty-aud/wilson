@@ -10,16 +10,15 @@
 // deals it allowed are read. Nobody else gets a figure, a dash or a lock.
 // =============================================================================
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
-import { CellSelect, Drawer, Field, IconButton, Input, StatusBadge, Stat, useInlineText } from '../../ui'
+import { CellSelect, Drawer, Field, IconButton, Input, StatusBadge, Stat, useFocusBack, useInlineText, useOptionalToast } from '../../ui'
 import { usePermissions } from '../../permissions/usePermissions'
 import { useWorkspaceMembers } from '../../components/TeamMembers/useWorkspaceMembers'
-import { formatMoney } from '../../tools/rabbit_v0.1.0/components/CurrencyDisplay'
 import { clientFigures } from '../../../supabase/functions/_shared/pipelineCompute.ts'
 import { usePipelineData } from '../data/PipelineDataContext'
 import { useViewerClock } from '../viewerClock'
-import { moneyList } from '../ui/moneyList'
+import { moneyList, moneyText } from '../ui/moneyList'
 import { wordsOf } from '../data/errors'
 import { FIELD_LABEL, SLACK_NOT_CONNECTED_WORDS, STAGE_TONE, stageLabel } from '../data/fields'
 import { usePipelineLive, usePipelinePanels } from '../PipelinePanels'
@@ -42,6 +41,10 @@ export function ClientPanel({ clientId, focusName = false, onClose }) {
   const wm = useWorkspaceMembers()
   const [state, setState] = useState({ status: 'loading', client: null, error: null })
   const [failure, setFailure] = useState(null)
+  const toast = useOptionalToast()
+  // A refusal that answers after the panel closed goes to the app's toast.
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const liveClients = live.clients || 0
 
   useEffect(() => {
@@ -66,10 +69,12 @@ export function ClientPanel({ clientId, focusName = false, onClose }) {
       const saved = await data.updateClient(client.id, { [key]: next })
       setState(s => ({ ...s, client: saved }))
     } catch (err) {
-      setState(s => ({ ...s, client: s.client ? { ...s.client, [key]: before } : s.client }))
-      setFailure(`${FIELD_LABEL[key]} was not saved: ${wordsOf(err)}`)
+      setState(s => ({ ...s, client: s.client && s.client[key] === next ? { ...s.client, [key]: before } : s.client }))
+      const words = `${FIELD_LABEL[key]} of ${client.name} was not saved: ${wordsOf(err)}`
+      if (mounted.current) setFailure(words)
+      else toast?.push({ tone: 'danger', title: words, duration: 15000 })
     }
-  }, [client, data])
+  }, [client, data, toast])
 
   const editedBy = useMemo(() => {
     if (!client?.updated_at) return null
@@ -138,8 +143,10 @@ export function ClientPanel({ clientId, focusName = false, onClose }) {
 function ClientName({ client, focusName, onSave }) {
   const [typing, setTyping] = useState(focusName)
   const [draft, setDraft] = useState(client.name)
+  // Naming ends on the name, never on the page (the kit's focus-back).
+  const backRef = useFocusBack(typing)
   const words = useInlineText({ value: client.name, onCommit: onSave, label: 'Client name' })
-  if (!typing) return words
+  if (!typing) return <span ref={backRef} tabIndex={-1}>{words}</span>
   return (
     <Input size="sm" value={draft} onChange={setDraft} autoFocus aria-label="Client name"
       onFocus={(e) => e.target.select()}
@@ -175,18 +182,29 @@ function ClientProjects({ clientId, clientName, isAdmin, onOpen }) {
   useEffect(() => {
     let alive = true
     ;(async () => {
+      let projects
       try {
-        const projects = await data.listClientProjects(clientId)
+        projects = await data.listClientProjects(clientId)
+      } catch (err) {
+        if (alive) setState({ status: 'failed', projects: [], deals: {}, dealsError: null, error: wordsOf(err) })
+        return
+      }
+      // The bid budgets on their own: a deals read that fails never hides
+      // the projects, and a server without the deal tables has none to show.
+      const deals = {}
+      let dealsError = null
+      try {
         const ids = projects.map(p => p.id)
         // Each project's money gate first; an admin's answer is known.
         const allowed = isAdmin ? ids : (await Promise.all(ids.map(id => data.canAccessProjectDeal(id).then(ok => (ok ? id : null), () => null)))).filter(Boolean)
+        // Nothing is asked for a panel that has gone.
+        if (!alive) return
         const rows = allowed.length ? await data.listDealsFor(allowed) : []
-        const deals = {}
         for (const d of rows) deals[d.project_id] = d
-        if (alive) setState({ status: 'ready', projects, deals, error: null })
       } catch (err) {
-        if (alive) setState({ status: 'failed', projects: [], deals: {}, error: wordsOf(err) })
+        if (err?.code !== 'pipeline_unavailable') dealsError = wordsOf(err)
       }
+      if (alive) setState({ status: 'ready', projects, deals, dealsError, error: null })
     })()
     return () => { alive = false }
   }, [data, clientId, isAdmin, liveDeals])
@@ -212,6 +230,8 @@ function ClientProjects({ clientId, clientName, isAdmin, onOpen }) {
       ) : state.projects.length === 0 ? (
         <p className="pipe-muted">No projects yet</p>
       ) : (
+        <>
+        {state.dealsError && <p className="pipe-field-error" role="alert">The bid budgets could not be read: {state.dealsError}</p>}
         <ul className="pipe-project-list">
           {state.projects.map(p => {
             const deal = state.deals[p.id]
@@ -221,12 +241,13 @@ function ClientProjects({ clientId, clientName, isAdmin, onOpen }) {
                 <button type="button" className="pipe-project-name" onClick={() => onOpen(p.id)}>{p.title || 'Untitled project'}</button>
                 {label && <StatusBadge tone={STAGE_TONE[p.sales_stage]} label={label} />}
                 {deal && deal.bid_budget != null && (
-                  <span className="pipe-project-money">{formatMoney(deal.bid_budget, p.budget_currency || 'USD')}</span>
+                  <span className="pipe-project-money">{moneyText(deal.bid_budget, p.budget_currency)}</span>
                 )}
               </li>
             )
           })}
         </ul>
+        </>
       )}
       <NewProjectForClient clientId={clientId} clientName={clientName} onCreated={onOpen} />
     </div>

@@ -137,6 +137,19 @@ describe('what a request sends', () => {
     expect(log).toHaveLength(1)
   })
 
+  it('many projects\' deals and payments: their ids in batches of 200, so no request\'s address grows past a gateway\'s', async () => {
+    const ids = Array.from({ length: 450 }, (_, i) => `p${i}`)
+    const { data, log } = recording(() => ({ data: [], error: null }))
+    await data.listPaymentsFor(ids)
+    await data.listDealsFor([...ids, 'p0', null])
+    const sizes = log.map(q => [q.table, op(q, 'in')[2].length])
+    expect(sizes).toEqual([
+      ['project_payments', 200], ['project_payments', 200], ['project_payments', 50],
+      ['project_deals', 200], ['project_deals', 200], ['project_deals', 50],
+    ])
+    expect(await data.listDealsFor([])).toEqual([])
+  })
+
   it('a list longer than one answer is read whole, a page at a time, in one order', async () => {
     const page = (from) => Array.from({ length: from === 0 ? 1000 : 3 }, (_, i) => ({ id: `p${from + i}`, client_id: 'c1' }))
     const { data, log } = recording((q) => ({ data: page(op(q, 'range')[1]), error: null }))
