@@ -24,7 +24,7 @@ import { FIELD_LABEL, SLACK_NOT_CONNECTED_WORDS, STAGES, STAGE_LABEL, STAGE_TONE
 import { Pill } from '../ui/Pill'
 import { DealMoney } from './DealMoney'
 import { LinksEditor } from './LinksEditor'
-import { CLIENT_STAGE_REASON, LINKS_REASON } from './useMoneyAccess'
+import { CLIENT_STAGE_REASON, LINKS_REASON, moneyReason } from './useMoneyAccess'
 import { useProjectSales } from './useProjectSales'
 import '../pipeline.css'
 
@@ -40,7 +40,7 @@ const STAGE_OPTIONS = STAGES.map(s => ({ value: s, label: STAGE_LABEL[s], tone: 
  */
 export function ProjectCommercialFields({ projectId, money, currency = 'USD', rabbitFigures = null, live = null }) {
   const data = usePipelineData()
-  const { status, sales, setSales } = useProjectSales(projectId)
+  const { status, sales, setSales, error } = useProjectSales(projectId)
   const [failure, setFailure] = useState(null)
 
   async function setStage(stage) {
@@ -57,6 +57,9 @@ export function ProjectCommercialFields({ projectId, money, currency = 'USD', ra
   const own = (table) => (live ? live[table] || 0 : 0)
   return (
     <div className="pipe-commercial">
+      {status === 'failed' ? (
+        <p className="pipe-field-error" role="alert">The stage could not be read: {error}</p>
+      ) : (
       <Field label={FIELD_LABEL.sales_stage}>
         <Pill
           value={stage}
@@ -65,11 +68,12 @@ export function ProjectCommercialFields({ projectId, money, currency = 'USD', ra
           placeholder="Not in the pipeline"
           readOnly={!money.ready || status !== 'ready'}
           allowed={money.allowed}
-          reason={CLIENT_STAGE_REASON}
+          reason={moneyReason(money, CLIENT_STAGE_REASON)}
           clearLabel={stage ? 'No stage' : null}
           onChange={setStage}
         />
       </Field>
+      )}
       {failure && <p className="pipe-field-error" role="alert">{failure}</p>}
 
       {money.ready && money.allowed && (
@@ -79,12 +83,13 @@ export function ProjectCommercialFields({ projectId, money, currency = 'USD', ra
           stage={stage}
           rabbitFigures={rabbitFigures}
           refreshKey={own('project_deals') + own('project_payments')}
+          title={sales?.title || null}
         />
       )}
 
       <div className="pipe-section">
         <span className="pipe-section-title">Links</span>
-        <LinksEditor kind="project" parentId={projectId} ready={money.ready} allowed={money.allowed} reason={LINKS_REASON}
+        <LinksEditor kind="project" parentId={projectId} ready={money.ready} allowed={money.allowed} reason={moneyReason(money, LINKS_REASON)}
           refreshKey={own('project_links')} />
       </div>
 

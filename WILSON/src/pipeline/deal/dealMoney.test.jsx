@@ -1,0 +1,150 @@
+/** @vitest-environment jsdom */
+// =============================================================================
+// A deal's money while it is being typed (review round 1): two edits refused
+// while both are on their way each go back to the saved figure and each say
+// so; a refusal that answers after the panel has closed is said by the app's
+// toast; a money check that could not be made says that, never a rule that
+// may not be this person's, and is asked again when the window comes back.
+// =============================================================================
+
+import { describe, it, expect, afterEach, vi } from 'vitest'
+import { render, cleanup, screen, waitFor, act, fireEvent } from '@testing-library/react'
+import { useState } from 'react'
+
+const perms = vi.hoisted(() => ({ current: null }))
+vi.mock('../../cloud/auth/supabaseClient', () => ({ supabase: {}, hydrateSupabase: async () => {} }))
+vi.mock('../../permissions/usePermissions', () => ({ usePermissions: () => perms.current }))
+vi.mock('../../components/TeamMembers/useWorkspaceMembers', () => ({ useWorkspaceMembers: () => ({ members: [] }), isOwnAvatarUrl: () => false }))
+
+const { createFakePipelineData } = await import('../data/fakePipelineData')
+const { PipelineDataProvider } = await import('../data/PipelineDataContext')
+const { DealMoney } = await import('./DealMoney')
+const { CHECK_FAILED_REASON, CLIENT_STAGE_REASON } = await import('./useMoneyAccess')
+const { ProjectPanel } = await import('../panels/ProjectPanel')
+const { ToastProvider } = await import('../../ui')
+
+afterEach(cleanup)
+
+const ADMIN = { ready: true, role: 'admin', userId: 'u-dana', workspaceId: 'ws-1', can: () => true }
+const BASIC = { ready: true, role: 'user', userId: 'u-sam', workspaceId: 'ws-1', can: () => false }
+const PROJECT = { id: 'p-acme', title: 'Billboard launch', status: 'active', client_id: null, client_name: null, sales_stage: 'bidding', budget_currency: 'USD' }
+const world = () => createFakePipelineData({
+  dealAccess: ['p-acme'],
+  projects: [{ ...PROJECT }],
+  deals: [{ id: 'd1', project_id: 'p-acme', bid_budget: 80000, actual_budget: 70000, award_chance: 60 }],
+})
+const field = (name) => screen.getByRole('spinbutton', { name: new RegExp(name) })
+// A folder run shares the machine with other files: answers may take longer.
+const SLOW = { timeout: 3000 }
+const type = (input, value) => { fireEvent.change(input, { target: { value } }); fireEvent.blur(input) }
+
+describe('two figures refused while both are on their way', () => {
+  it('each goes back to its own saved figure, and each refusal is said', async () => {
+    perms.current = ADMIN
+    const fake = world()
+    render(<PipelineDataProvider value={fake}><DealMoney projectId="p-acme" stage="bidding" /></PipelineDataProvider>)
+    await waitFor(() => expect(field('Bid budget').value).toBe('80000'), SLOW)
+    // From here the database refuses this person's deal writes.
+    fake.world.dealAccess.delete('p-acme')
+    const held = fake.hold('saveDeal')
+    type(field('Bid budget'), '90000')
+    type(field('Actual budget'), '75000')
+    await act(async () => { held.release() })
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2), SLOW)
+    expect(field('Bid budget').value).toBe('80000')
+    expect(field('Actual budget').value).toBe('70000')
+    expect(screen.getByText(/^Bid budget was not saved:/)).toBeTruthy()
+    expect(screen.getByText(/^Actual budget was not saved:/)).toBeTruthy()
+  })
+
+  it('one refused while another is saved: the saved one stays, the refused one goes back', async () => {
+    perms.current = ADMIN
+    const fake = world()
+    render(<PipelineDataProvider value={fake}><DealMoney projectId="p-acme" stage="bidding" /></PipelineDataProvider>)
+    await waitFor(() => expect(field('Bid budget').value).toBe('80000'), SLOW)
+    fake.refuseNext('saveDeal', { code: '42501', message: 'new row violates row-level security policy' })
+    type(field('Bid budget'), '90000')
+    type(field('Actual budget'), '75000')
+    await screen.findByText(/^Bid budget was not saved:/, {}, SLOW)
+    await waitFor(() => expect(field('Actual budget').value).toBe('75000'), SLOW)
+    expect(field('Bid budget').value).toBe('80000')
+    expect(fake.world.deals[0]).toMatchObject({ bid_budget: 80000, actual_budget: 75000 })
+  })
+})
+
+describe('a refusal that answers after the panel has closed', () => {
+  function Host() {
+    const [open, setOpen] = useState(true)
+    return (
+      <>
+        {open && <DealMoney projectId="p-acme" stage="bidding" title="Billboard launch" />}
+        <button type="button" onClick={() => setOpen(false)}>Close the panel</button>
+      </>
+    )
+  }
+
+  it('is said by the app\'s toast, with the project\'s name', async () => {
+    perms.current = ADMIN
+    const fake = world()
+    render(<ToastProvider><PipelineDataProvider value={fake}><Host /></PipelineDataProvider></ToastProvider>)
+    await waitFor(() => expect(field('Bid budget').value).toBe('80000'), SLOW)
+    fake.world.dealAccess.delete('p-acme')
+    const held = fake.hold('saveDeal')
+    type(field('Bid budget'), '90000')
+    fireEvent.click(screen.getByRole('button', { name: 'Close the panel' }))
+    expect(screen.queryByRole('spinbutton')).toBeNull()
+    await act(async () => { held.release() })
+    await screen.findByText(/^Billboard launch: Bid budget was not saved:/, {}, SLOW)
+  })
+})
+
+describe('a money check that could not be made', () => {
+  it('says so on the greyed controls, never the rule; asked again when the window comes back, it lets the money in', async () => {
+    perms.current = BASIC
+    const fake = world()
+    fake.refuseNext('canAccessProjectDeal', { code: '08006', message: 'connection failure' })
+    render(<PipelineDataProvider value={fake}><ProjectPanel projectId="p-acme" onClose={() => {}} /></PipelineDataProvider>)
+    await waitFor(() => expect(document.querySelector(`[title="${CHECK_FAILED_REASON}"]`)).not.toBeNull(), SLOW)
+    expect(document.querySelector(`[title="${CLIENT_STAGE_REASON}"]`)).toBeNull()
+    expect(screen.queryByText('Bid budget')).toBeNull()
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    await screen.findByText('Bid budget', {}, SLOW)
+    expect(document.querySelector(`[title="${CHECK_FAILED_REASON}"]`)).toBeNull()
+  })
+})
+
+describe('what the deal says in other cases (review round 1)', () => {
+  it('cents are shown when an amount has them: a small overrun is never "Over by $0"', async () => {
+    const { moneyText } = await import('../ui/moneyList')
+    expect(moneyText(0.4, 'USD')).toBe('$0.40')
+    expect(moneyText(80000, 'USD')).toBe('$80,000')
+    expect(moneyText(1250.5, 'USD')).toBe('$1,250.50')
+    perms.current = ADMIN
+    const fake = createFakePipelineData({
+      dealAccess: ['p-acme'], projects: [{ ...PROJECT }],
+      deals: [{ id: 'd1', project_id: 'p-acme', bid_budget: 1000, actual_budget: 1000.4, award_chance: null }],
+    })
+    render(<PipelineDataProvider value={fake}><DealMoney projectId="p-acme" stage="active" /></PipelineDataProvider>)
+    await screen.findByText('Over by $0.40', {}, SLOW)
+  })
+
+  it('a server without the deal tables: quiet words, and no field to type in', async () => {
+    perms.current = ADMIN
+    const fake = world()
+    fake.refuseNext('getDeal', { code: '42P01', message: 'relation "public.project_deals" does not exist' })
+    render(<PipelineDataProvider value={fake}><DealMoney projectId="p-acme" stage="bidding" /></PipelineDataProvider>)
+    await screen.findByText('Clients and deals are not on this server yet.', {}, SLOW)
+    expect(screen.queryByRole('spinbutton')).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('a client and stage that could not be read are said, never drawn as "No client" or "Not in the pipeline"', async () => {
+    perms.current = ADMIN
+    const fake = world()
+    fake.refuseNext('getProjectSales', { code: '08006', message: 'connection failure' })
+    const { ClientField } = await import('./ClientField')
+    render(<PipelineDataProvider value={fake}><ClientField projectId="p-acme" money={{ ready: true, allowed: true, failed: false }} /></PipelineDataProvider>)
+    await screen.findByText(/^The client could not be read:/, {}, SLOW)
+    expect(screen.queryByText('No client')).toBeNull()
+  })
+})
