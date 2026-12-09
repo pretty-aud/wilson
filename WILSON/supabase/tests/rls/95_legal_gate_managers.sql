@@ -1566,14 +1566,15 @@ SELECT is(
   'WHEN ''files'' THEN IF public.file_row_is_money((to_jsonb(NEW) ->> ''is_financial'')::boolean, to_jsonb(NEW) ->> ''storage_path'') OR public.file_row_is_money((to_jsonb(OLD) ->> ''is_financial'')::boolean, to_jsonb(OLD) ->> ''storage_path'') THEN RETURN NULL; END IF; -- 0116: a catalogue check writes many rows and says so once (0117): none of them -- goes on the channel. An ordinary file''s marker is never this. IF COALESCE(current_setting(''wilson.network_share_writer'', true), '''') = ''check:'' || (v_row ->> ''project_id'') THEN RETURN NULL; END IF; v_project := (v_row ->> ''project_id'')::uuid;',
   '🚨 the files arm of fn_realtime_broadcast is 0088''s, whole: every money row — a Legal row included — returns before the broadcast; and 0116''s early return for a catalogue check'); -- 170
 
--- The audit tables carry exactly their one trigger each, and the
+-- The audit tables carry exactly their triggers (edit_history: 0088's snapshot and, since 0140, the stamp of
+-- where a change came from), and the
 -- fixed-at-add trigger on files is ENABLED (a disabled one exists and lets a
 -- Legal row leave LEGAL in one UPDATE — review round 2, finding 5).
 SELECT ok(
-  (SELECT string_agg(tgname, ', ' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = 'public.edit_history'::regclass AND NOT tgisinternal) = 'trg_edit_history_money'
+  (SELECT string_agg(tgname, ', ' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = 'public.edit_history'::regclass AND NOT tgisinternal) = 'trg_edit_history_money, trg_edit_history_stamp'
   AND (SELECT string_agg(tgname, ', ' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = 'public.file_events'::regclass AND NOT tgisinternal) = 'trg_file_events_money, trg_file_events_private'
   AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.files'::regclass AND tgname = 'trg_files_legal_fixed' AND tgenabled = 'O'),
-  'edit_history carries its one snapshot trigger, file_events its two (0088''s money, 0116''s private time); trg_files_legal_fixed is enabled');            -- 171
+  'edit_history carries its snapshot trigger and 0140''s stamp, file_events its two (0088''s money, 0116''s private time); trg_files_legal_fixed is enabled');            -- 171
 
 -- No storage.objects policy outside the sixteen names Legal, a Legal
 -- classifier or a gate; every PERMISSIVE one outside them that reads a key's

@@ -1,0 +1,87 @@
+// =============================================================================
+// The Pipeline pane: what the Dashboard's Pipeline tab shows (loaded the first
+// time it is shown, PipelineTab.jsx). Its own tab bar switches its views; a
+// client's or a project's name anywhere in it opens that one's side panel.
+//
+// The views: Clients (the clients table). The Overview mounts here as the
+// first view, and the notes tabs inside the two side panels.
+//
+// Reads only while shown: the pane follows the company's pipeline topic while
+// it is on screen, and each view reads again when it comes back.
+// =============================================================================
+
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Tabs } from '../ui'
+import { usePermissions } from '../permissions/usePermissions'
+import { usePipelineData } from './data/PipelineDataContext'
+import { PipelinePanelsContext, PipelineLiveContext } from './PipelinePanels'
+import { OPEN_PIPELINE, takePendingPipeline } from './openPipeline'
+import ClientsView from './clients/ClientsView'
+import { ClientPanel } from './panels/ClientPanel'
+import { ProjectPanel } from './panels/ProjectPanel'
+import './pipeline.css'
+
+const VIEWS = [
+  { id: 'clients', label: 'Clients' },
+]
+
+const PANE_ID = 'pipeline-view'
+
+export default function PipelinePane({ shown = true }) {
+  const data = usePipelineData()
+  const perms = usePermissions()
+  const [view, setView] = useState(VIEWS[0].id)
+  const [panel, setPanel] = useState(null)
+
+  const openClient = useCallback((id, opts = {}) => { if (id) setPanel({ kind: 'client', id, focusName: !!opts.focusName }) }, [])
+  const openProject = useCallback((id) => { if (id) setPanel({ kind: 'project', id }) }, [])
+  const closePanel = useCallback(() => setPanel(null), [])
+  const panels = useMemo(() => ({ openClient, openProject, closePanel }), [openClient, openProject, closePanel])
+
+  // A request from elsewhere (openPipeline): its view, then its panel.
+  useEffect(() => {
+    const take = () => {
+      const req = takePendingPipeline()
+      if (!req) return
+      if (req.view && VIEWS.some(v => v.id === req.view)) setView(req.view)
+      if (req.projectId) openProject(req.projectId)
+      else if (req.clientId) openClient(req.clientId)
+    }
+    take()
+    window.addEventListener(OPEN_PIPELINE, take)
+    return () => window.removeEventListener(OPEN_PIPELINE, take)
+  }, [openClient, openProject])
+
+  // The company's pipeline topic, while shown: ids only; each table's number
+  // moves and its readers read again.
+  const [live, setLive] = useState({})
+  const workspaceId = perms.workspaceId
+  useEffect(() => {
+    if (!shown || !workspaceId) return undefined
+    return data.subscribePipeline(workspaceId, (event) => {
+      setLive(l => ({ ...l, [event.table]: (l[event.table] || 0) + 1 }))
+    })
+  }, [data, shown, workspaceId])
+
+  const current = VIEWS.find(v => v.id === view) || VIEWS[0]
+  return (
+    <PipelinePanelsContext.Provider value={panels}>
+      <PipelineLiveContext.Provider value={live}>
+        <div className="pipe-pane">
+          <div className="pipe-pane-bar">
+            <Tabs label="Pipeline views" panelId={PANE_ID} items={VIEWS} value={current.id} onChange={setView} />
+          </div>
+          <div className="pipe-pane-body" id={PANE_ID} role="tabpanel" aria-label={`${current.label} view`}>
+            {current.id === 'clients' && <ClientsView shown={shown} />}
+          </div>
+        </div>
+        {panel?.kind === 'client' && (
+          <ClientPanel key={`client:${panel.id}`} clientId={panel.id} focusName={panel.focusName} onClose={closePanel} />
+        )}
+        {panel?.kind === 'project' && (
+          <ProjectPanel key={`project:${panel.id}`} projectId={panel.id} onClose={closePanel} />
+        )}
+      </PipelineLiveContext.Provider>
+    </PipelinePanelsContext.Provider>
+  )
+}
