@@ -34,6 +34,8 @@ import {
 } from '../../../ui'
 import '../views/rabbitFiles.css'
 import { useRabbit } from '../state/RabbitProvider'
+import { useProjectAccess } from '../state/useProjectAccess'
+import GatedAction from '../../../permissions/GatedAction'
 import FileThumbnail, { extensionOf } from './FileThumbnail'
 import VideoPreview from './VideoPreview'
 import { fileSlugify } from '../entityNaming'
@@ -127,6 +129,13 @@ export default function FileManager({
   onFileUpdated,
 }) {
   const ctx = useRabbit()
+  // Build 6 (0151): a file is the central rule's to add, delete or annotate
+  // (project.entity.write): a reviewer never could, and since 0151 a company
+  // user on a project with no team cannot. Greyed with the reason (Session 29),
+  // and every write funnel refuses too. The Local Server stays open (noRoles).
+  const { canWrite, writeReason } = useProjectAccess()
+  const canWriteRef = useRef(canWrite)
+  canWriteRef.current = canWrite
   const [viewMode, setViewMode] = useState('table')
   const [copying, setCopying] = useState(false)
   const [copyProgress, setCopyProgress] = useState(null) // { fileName, percent }
@@ -491,6 +500,7 @@ export default function FileManager({
   // S24 — Electron's renderer is Chromium, so the desktop bridge was never
   // needed to pick a file and requiring it is what made this desktop-only.
   const handleAddCloudFiles = useCallback(async (fileList) => {
+    if (!canWriteRef.current) return
     if (!fileList?.length || !ctx?.uploadFile) return
     // 🚨 SNAPSHOT THE FILES SYNCHRONOUSLY, BEFORE ANY await. THIS LINE'S
     // POSITION IS THE WHOLE FEATURE. The picker's onChange does
@@ -678,6 +688,7 @@ export default function FileManager({
 
   // ── Add files: managed / Local Server ──
   const handleAddManagedFiles = useCallback(async () => {
+    if (!canWriteRef.current) return
     const api = window.electronAPI?.rabbit
     if (!api) return
     const filePaths = await api.pickFiles()
@@ -864,10 +875,10 @@ export default function FileManager({
   // ── Delete handler ──
   // W9 (B4): the question is the kit Dialog, not `window.confirm`. Asking and
   // doing are two steps now; what is asked and what is done are unchanged.
-  const handleDelete = useCallback((file) => setDeleteTarget(file), [])
+  const handleDelete = useCallback((file) => { if (canWriteRef.current) setDeleteTarget(file) }, [])
   const confirmDelete = useCallback(async () => {
     const file = deleteTarget
-    if (!file) return
+    if (!file || !canWriteRef.current) return
     setDeleting(true)
     try {
       // Cloud deletes are SOFT (0014) — deleteFile sets deleted_at and the
@@ -898,6 +909,7 @@ export default function FileManager({
 
   // ── Notes editing ──
   const handleSaveNotes = useCallback(async (fileId) => {
+    if (!canWriteRef.current) return
     try {
       await ctx.updateManagedFile(fileId, { notes: notesDraft })
       onFileUpdated?.()
@@ -941,16 +953,18 @@ export default function FileManager({
               }}
             />
           )}
-          <Button
-            variant="primary"
-            size="sm"
-            Icon={Plus}
-            loading={copying}
-            loadingLabel={managed ? 'Copying…' : 'Uploading…'}
-            onClick={() => (managed ? handleAddManagedFiles() : cloudInputRef.current?.click())}
-          >
-            Add files
-          </Button>
+          <GatedAction allowed={canWrite} reason={writeReason}>
+            <Button
+              variant="primary"
+              size="sm"
+              Icon={Plus}
+              loading={copying}
+              loadingLabel={managed ? 'Copying…' : 'Uploading…'}
+              onClick={() => (managed ? handleAddManagedFiles() : cloudInputRef.current?.click())}
+            >
+              Add files
+            </Button>
+          </GatedAction>
           <Tabs
             label="File view"
             panelId={panelId}
@@ -1120,14 +1134,16 @@ export default function FileManager({
                         <IconButton Icon={X} size="sm" title="Cancel note" onClick={() => setEditingNotes(null)} />
                       </span>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => { setEditingNotes(f.id); setNotesDraft(f.notes || '') }}
-                        className="rb-fm-notes"
-                        data-empty={f.notes ? undefined : 'true'}
-                      >
-                        {f.notes || 'Add notes…'}
-                      </button>
+                      <GatedAction allowed={canWrite} reason={writeReason}>
+                        <button
+                          type="button"
+                          onClick={() => { setEditingNotes(f.id); setNotesDraft(f.notes || '') }}
+                          className="rb-fm-notes"
+                          data-empty={f.notes ? undefined : 'true'}
+                        >
+                          {f.notes || 'Add notes…'}
+                        </button>
+                      </GatedAction>
                     )}
                   </span>
                 </Td>
@@ -1151,7 +1167,9 @@ export default function FileManager({
                       onClick={() => (managed ? handleDownload(f) : handleCloudDownload(f))}
                     />
                     {mode === 'full' && (
-                      <IconButton Icon={Trash2} size="sm" danger title={`Delete ${name}`} onClick={() => handleDelete(f)} />
+                      <GatedAction allowed={canWrite} reason={writeReason}>
+                        <IconButton Icon={Trash2} size="sm" danger title={`Delete ${name}`} onClick={() => handleDelete(f)} />
+                      </GatedAction>
                     )}
                   </span>
                 </Td>
@@ -1216,7 +1234,9 @@ export default function FileManager({
                   onClick={() => (managed ? handleDownload(f) : handleCloudDownload(f))}
                 />
                 {mode === 'full' && (
-                  <IconButton Icon={Trash2} size="sm" danger title={`Delete ${displayName(f)}`} onClick={() => handleDelete(f)} />
+                  <GatedAction allowed={canWrite} reason={writeReason}>
+                    <IconButton Icon={Trash2} size="sm" danger title={`Delete ${displayName(f)}`} onClick={() => handleDelete(f)} />
+                  </GatedAction>
                 )}
               </div>
             </div>

@@ -15,6 +15,7 @@ import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/re
 vi.mock('../../../cloud/auth/supabaseClient', () => ({ supabase: {}, hydrateSupabase: async () => {} }))
 const ctx = {}
 vi.mock('../state/RabbitProvider', () => ({ useRabbit: () => ctx }))
+vi.mock('../../../permissions/usePermissions', () => ({ usePermissions: () => ({ role: 'admin', ready: true }) }))
 vi.mock('../../../lib/localServerFetch.js', () => ({ localFetch: async () => ({ ok: false }) }))
 
 const { default: FileManager } = await import('./FileManager')
