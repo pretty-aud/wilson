@@ -720,9 +720,10 @@ SELECT is(public.moth_can_write_target('project', 'aaaa1111-0000-0000-0000-00000
 -- MATRIX project.entity.write | user | none | true | false | false | false
 SELECT is(COALESCE(public.can_write_project('aaaa1111-0000-0000-0000-000000001144'), false), false, 'MATRIX project.entity.write | user | none | true | false | false | false');
 SELECT is(public.moth_can_write_target('project', 'aaaa1111-0000-0000-0000-000000001144'), false, 'MATRIX moth_can_write_target project.entity.write | user | none | true | false | false | false');
--- MATRIX project.entity.write | user | none | false | false | false | true
-SELECT is(COALESCE(public.can_write_project('aaaa1111-0000-0000-0000-000000001145'), false), true, 'MATRIX project.entity.write | user | none | false | false | false | true');
-SELECT is(public.moth_can_write_target('project', 'aaaa1111-0000-0000-0000-000000001145'), true, 'MATRIX moth_can_write_target project.entity.write | user | none | false | false | false | true');
+-- 0151: a project with no team is the admins' and company managers' alone.
+-- MATRIX project.entity.write | user | none | false | false | false | false
+SELECT is(COALESCE(public.can_write_project('aaaa1111-0000-0000-0000-000000001145'), false), false, 'MATRIX project.entity.write | user | none | false | false | false | false');
+SELECT is(public.moth_can_write_target('project', 'aaaa1111-0000-0000-0000-000000001145'), false, 'MATRIX moth_can_write_target project.entity.write | user | none | false | false | false | false');
 -- MATRIX project.entity.write | user | manager | true | true | true | true
 SELECT is(COALESCE(public.can_write_project('aaaa1111-0000-0000-0000-000000001136'), false), true, 'MATRIX project.entity.write | user | manager | true | true | true | true');
 SELECT is(public.moth_can_write_target('project', 'aaaa1111-0000-0000-0000-000000001136'), true, 'MATRIX moth_can_write_target project.entity.write | user | manager | true | true | true | true');
@@ -765,8 +766,9 @@ SELECT is(COALESCE(public.can_edit_shot_lists('aaaa1111-0000-0000-0000-000000001
 SELECT is(COALESCE(public.can_edit_shot_lists('aaaa1111-0000-0000-0000-000000001143'), false), true, 'MATRIX project.shotlist.write | user | reviewer | true | false | false | true');
 -- MATRIX project.shotlist.write | user | none | true | false | false | false
 SELECT is(COALESCE(public.can_edit_shot_lists('aaaa1111-0000-0000-0000-000000001144'), false), false, 'MATRIX project.shotlist.write | user | none | true | false | false | false');
--- MATRIX project.shotlist.write | user | none | false | false | false | true
-SELECT is(COALESCE(public.can_edit_shot_lists('aaaa1111-0000-0000-0000-000000001145'), false), true, 'MATRIX project.shotlist.write | user | none | false | false | false | true');
+-- 0151: shot lists close with the project.
+-- MATRIX project.shotlist.write | user | none | false | false | false | false
+SELECT is(COALESCE(public.can_edit_shot_lists('aaaa1111-0000-0000-0000-000000001145'), false), false, 'MATRIX project.shotlist.write | user | none | false | false | false | false');
 -- MATRIX project.shotlist.write | user | manager | true | true | true | true
 SELECT is(COALESCE(public.can_edit_shot_lists('aaaa1111-0000-0000-0000-000000001136'), false), true, 'MATRIX project.shotlist.write | user | manager | true | true | true | true');
 -- MATRIX project.shotlist.write | user | none | true | true | false | false
