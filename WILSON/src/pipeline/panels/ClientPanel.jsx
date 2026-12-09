@@ -131,7 +131,7 @@ export function ClientPanel({ clientId, focusName = false, onClose }) {
             </Field>
           </div>
 
-          <ClientProjects clientId={client.id} clientName={client.name} isAdmin={perms.ready && perms.role === 'admin'} onOpen={openProject} />
+          <ClientProjects clientId={client.id} clientName={client.name} isAdmin={perms.ready && perms.role === 'admin'} permsReady={!!perms.ready} userId={perms.userId} workspaceId={perms.workspaceId} onOpen={openProject} />
 
           <div className="pipe-section">
             <span className="pipe-section-title">Links</span>
@@ -193,8 +193,12 @@ function PropText({ client, field, onSave }) {
   )
 }
 
-/** The client's projects, with each one's stage; a bid budget only where its own gate said yes. */
-function ClientProjects({ clientId, clientName, isAdmin, onOpen }) {
+/**
+ * The client's projects, with each one's stage; a bid budget only where its
+ * own gate said yes. Her answer: a person who is not an admin sees only the
+ * projects they manage; an admin sees every one.
+ */
+function ClientProjects({ clientId, clientName, isAdmin, permsReady, userId, workspaceId, onOpen }) {
   const data = usePipelineData()
   const live = usePipelineLive()
   const [state, setState] = useState({ status: 'loading', projects: [], deals: {}, error: null })
@@ -202,11 +206,15 @@ function ClientProjects({ clientId, clientName, isAdmin, onOpen }) {
   const clock = useViewerClock()
 
   useEffect(() => {
+    if (!permsReady) return undefined
     let alive = true
     ;(async () => {
       let projects
       try {
-        projects = await data.listClientProjects(clientId)
+        // No list answered is no project managed, never every project.
+        const seats = isAdmin ? undefined : await data.listMyManagerSeats(userId, workspaceId)
+        const only = isAdmin ? undefined : Array.isArray(seats) ? seats : []
+        projects = await data.listClientProjects(clientId, only)
       } catch (err) {
         if (alive) setState({ status: 'failed', projects: [], deals: {}, dealsError: null, error: wordsOf(err) })
         return
@@ -233,7 +241,7 @@ function ClientProjects({ clientId, clientName, isAdmin, onOpen }) {
       if (alive) setState({ status: 'ready', projects, deals, dealsError, error: null })
     })()
     return () => { alive = false }
-  }, [data, clientId, isAdmin, liveDeals])
+  }, [data, clientId, isAdmin, permsReady, userId, workspaceId, liveDeals])
 
   // The client's revenue (the calculations file's), over the deals this
   // person may read: drawn only when at least one was theirs to read.
@@ -254,7 +262,7 @@ function ClientProjects({ clientId, clientName, isAdmin, onOpen }) {
       ) : state.status === 'failed' ? (
         <p className="pipe-field-error" role="alert">The projects could not be read: {state.error}</p>
       ) : state.projects.length === 0 ? (
-        <p className="pipe-muted">No projects yet</p>
+        <p className="pipe-muted">{isAdmin ? 'No projects yet' : 'No projects that you manage'}</p>
       ) : (
         <>
         {state.dealsError && <p className="pipe-field-error" role="alert">The bid budgets could not be read: {state.dealsError}</p>}

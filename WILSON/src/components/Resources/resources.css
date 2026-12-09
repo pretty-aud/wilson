@@ -670,6 +670,8 @@
   .pl-card { flex: 1; min-height: 0; }
   .pj-title-cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .pj-title-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  /* The client and, on the cloud, its stage badge (the assistant's track, build 3): one row, wrapping in a narrow column. */
+  .pj-client-cell { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 
   /* -- The status column -------------------------------------------------
      F-R02, the worst measured defect on the surface: `#16a34a` / `#dc2626` on

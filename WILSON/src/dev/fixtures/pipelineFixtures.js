@@ -33,7 +33,9 @@ import {
 
 // The database's own sentences (0141's guard; the trash function's refusal).
 const GUARD_WORDS = 'Only an admin of the company or this project\'s manager may change its client or stage.'
-const TRASH_WORDS = 'Only an admin of the company can move a client to the trash or bring it back.'
+const TRASH_WORDS = 'Only an admin of the company can put a client in the Trash.'
+const RESTORE_WORDS = 'Only an admin of the company can take a client out of the Trash.'
+const LINK_WORDS = 'That client cannot be linked to this project.'
 const RLS = (table) => ({ code: '42501', message: `new row violates row-level security policy for table "${table}"` })
 
 const DAY = 86_400_000
@@ -55,7 +57,7 @@ const C = PIPELINE_IDS.clients
 const P = PIPELINE_IDS.projects
 
 /**
- * The dataset's people and projects in the shared fixture store: the six new
+ * The dataset's people and projects in the shared fixture store: the seven new
  * projects (with their seats; the Billboard teaser has none), Salt Hours'
  * client and stage, the person's seats by variant, the last change per
  * project, and one Salt Hours asset assigned to someone. Call after the
@@ -149,10 +151,12 @@ export function pipelineDataset({ userId, saltHoursId, workspaceId, madeBy = use
       config: { sorts: [{ field: 'industry', dir: 'asc' }], filters: [], fields: [], leading: [], group: null },
       revision: 1, revised_by: userId, created_at: ago(20), created_by: userId, updated_at: ago(20), updated_by: userId,
     }],
+    // A reminder is about a project or a client, never both (0146's reminders_one_subject_chk).
+    // The first is due three hours ago and not done, so the pet shows it (build 8).
     reminders: [
-      { id: pid('0106', 1), workspace_id: workspaceId, user_id: userId, body: 'Call Sam at Acme about the storefront bid', due_at: ago(-1), done_at: null, project_id: P.acmeStorefront, client_id: C.acme, created_at: ago(3) },
-      { id: pid('0106', 2), workspace_id: workspaceId, user_id: userId, body: 'Send Zenith the final invoice', due_at: ago(-3), done_at: null, project_id: P.zenithDocumentary, client_id: C.zenith, created_at: ago(5) },
-      { id: pid('0106', 3), workspace_id: workspaceId, user_id: userId, body: 'Check the Billboard teaser brief with Lee', due_at: ago(1), done_at: ago(1), project_id: P.billboardTeaser, client_id: C.billboard, created_at: ago(6) },
+      { id: pid('0106', 1), workspace_id: workspaceId, user_id: userId, body: 'Call Sam at Acme about the storefront bid', due_at: new Date(nowMs - 3 * 3_600_000).toISOString(), done_at: null, project_id: P.acmeStorefront, client_id: null, created_at: ago(3) },
+      { id: pid('0106', 2), workspace_id: workspaceId, user_id: userId, body: 'Send Zenith the final invoice', due_at: ago(-3), done_at: null, project_id: null, client_id: C.zenith, created_at: ago(5) },
+      { id: pid('0106', 3), workspace_id: workspaceId, user_id: userId, body: 'Check the Billboard teaser brief with Lee', due_at: ago(1), done_at: ago(1), project_id: P.billboardTeaser, client_id: null, created_at: ago(6) },
     ],
     nextSteps: [{
       project_id: saltHoursId, workspace_id: workspaceId, written_at: ago(2),
@@ -191,7 +195,10 @@ export function createPipelineFixtures({ store, userId, appRole, workspaceId, sa
   const maySeeClient = (c) => !!c && !c.deleted_at && (isAdmin || c.created_by === userId || clientManagedByMe(c.id))
   const mayWriteClient = (c) => maySeeClient(c) && (isAdmin || isCompanyManager || c.created_by === userId || clientManagedByMe(c.id))
   const clientOf = (id) => w.clients.find((c) => c.id === id) || null
-  const sales = (p) => ({ id: p.id, title: p.title, status: p.status, client_id: p.client_id ?? null, client_name: p.client_name ?? null, sales_stage: p.sales_stage ?? null, budget_currency: p.budget_currency || 'USD', start_date: p.start_date ?? null, end_date: p.end_date ?? null, updated_at: p.updated_at ?? null })
+  // 0146's reminders rule: a person reads their own reminders whose project
+  // they can open and whose client they can see. The other builds read this array.
+  w.reminders = w.reminders.filter((r) => (r.project_id == null || visibleProject(projectOf(r.project_id))) && (r.client_id == null || maySeeClient(clientOf(r.client_id))))
+  const sales = (p) => ({ id: p.id, title: p.title, status: p.status, client_id: p.client_id ?? null, client_name: p.client_name ?? null, sales_stage: p.sales_stage ?? null, budget_currency: p.budget_currency || 'USD', start_date: p.start_date ?? null, end_date: p.end_date ?? null, updated_at: p.updated_at ?? null, budget_margin_pct: p.budget_margin_pct ?? null, budget_contingency_pct: p.budget_contingency_pct ?? null, budget_agency_enabled: p.budget_agency_enabled ?? null, budget_agency_pct: p.budget_agency_pct ?? null })
   const linkList = (kind) => (kind === 'client' ? { list: w.clientLinks, parent: 'client_id' } : kind === 'project' ? { list: w.projectLinks, parent: 'project_id' } : null)
   const mayReadParent = (kind, id) => (kind === 'client' ? maySeeClient(clientOf(id)) : visibleProject(projectOf(id)))
   const mayWriteParent = (kind, id) => (kind === 'client' ? mayWriteClient(clientOf(id)) : mayAccessProjectMoney(id))
@@ -247,13 +254,13 @@ export function createPipelineFixtures({ store, userId, appRole, workspaceId, sa
     async trashClient(clientId) {
       if (!isAdmin) throw pipelineError({ code: '42501', message: TRASH_WORDS })
       const c = clientOf(clientId)
-      if (!c || c.deleted_at) return
+      if (!c || c.deleted_at) throw pipelineError({ code: '22023', message: 'That client is not in the company, or is already in the Trash.' })
       c.deleted_at = stamp()
       w.trashed.push({ id: c.id, name: c.name, deleted_at: c.deleted_at, deleted_by: userId })
       emit('clients', 'UPDATE', c)
     },
     async restoreClient(clientId) {
-      if (!isAdmin) throw pipelineError({ code: '42501', message: TRASH_WORDS })
+      if (!isAdmin) throw pipelineError({ code: '42501', message: RESTORE_WORDS })
       const c = clientOf(clientId)
       if (!c || !c.deleted_at) throw pipelineError({ code: '22023', message: 'That client is not in the company\'s Trash.' })
       if (takenName(c.name, c.id)) throw pipelineError({ code: '23505', message: 'duplicate key' }, { duplicate: 'A live client already has this name: rename one of them first.' })
@@ -263,26 +270,53 @@ export function createPipelineFixtures({ store, userId, appRole, workspaceId, sa
     },
     async listTrashedClients() { return isAdmin ? copy(w.trashed) : [] },
     async clientsFromProjectNames() {
-      if (!isAdmin) throw pipelineError({ code: '42501', message: 'Only an admin of the company can do this.' })
+      if (!isAdmin) throw pipelineError({ code: '42501', message: "Only an admin of the company can make client records from the projects' names." })
+      // 0141's clients_from_project_names: the company's live shared projects
+      // (never a private one) with a typed name and no client. Per name, any
+      // capitals, spaces trimmed: the live client of that name, else one made
+      // with the spelling most of them use (ties: the first in order; none for
+      // a name too long or with a control character). Then the projects whose
+      // typed name is exactly that client's are linked; every name still
+      // unlinked is listed to link by hand, in order.
+      const open = () => liveProjects().filter((p) => !p.is_private && !p.client_id && String(p.client_name ?? '').trim())
+      const inOrder = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+      const groups = new Map()
+      for (const p of open()) {
+        const spelling = String(p.client_name).trim()
+        const g = groups.get(spelling.toLowerCase()) || new Map()
+        g.set(spelling, (g.get(spelling) || 0) + 1)
+        groups.set(spelling.toLowerCase(), g)
+      }
       let created = 0
       let linked = 0
-      for (const p of liveProjects().filter((x) => !x.client_id && String(x.client_name ?? '').trim())) {
-        let c = w.clients.find((x) => !x.deleted_at && fold(x.name) === fold(p.client_name))
-        if (!c) { c = await api.createClient({ name: p.client_name }); created += 1; c = clientOf(c.id) }
-        p.client_id = c.id
-        p.client_name = c.name
-        linked += 1
+      for (const k of [...groups.keys()].sort(inOrder)) {
+        let c = w.clients.find((x) => !x.deleted_at && String(x.name).trim().toLowerCase() === k)
+        if (!c) {
+          const [spelling] = [...groups.get(k)].sort((a, b) => b[1] - a[1] || inOrder(a[0], b[0]))[0]
+          if (spelling.length > 200 || [...spelling].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) continue
+          c = clientOf((await api.createClient({ name: spelling })).id)
+          created += 1
+        }
+        for (const p of open()) if (p.client_name === c.name) { p.client_id = c.id; linked += 1 }
       }
-      return { created, linked, toLinkByHand: [] }
+      const left = new Map()
+      for (const p of open()) left.set(p.client_name, (left.get(p.client_name) || 0) + 1)
+      return { created, linked, toLinkByHand: [...left].sort((a, b) => inOrder(a[0], b[0])).map(([name, projects]) => ({ name, projects })) }
     },
 
     async getProjectSales(projectId) { const p = projectOf(projectId); return visibleProject(p) ? copy(sales(p)) : null },
-    async listClientProjects(clientId) {
-      return copy(projects().filter((p) => p.client_id === clientId).map(sales).sort((a, b) => fold(a.title).localeCompare(fold(b.title))))
+    async listClientProjects(clientId, onlyIds) {
+      const kept = (p) => !Array.isArray(onlyIds) || onlyIds.includes(p.id)
+      return copy(projects().filter((p) => p.client_id === clientId && kept(p)).map(sales).sort((a, b) => fold(a.title).localeCompare(fold(b.title))))
     },
-    async countClientProjects() {
+    async listProjectStages() {
+      const out = {}
+      for (const p of projects()) out[p.id] = { sales_stage: p.sales_stage ?? null, client_id: p.client_id ?? null, client_name: p.client_name ?? null }
+      return out
+    },
+    async countClientProjects(onlyIds) {
       const counts = {}
-      for (const p of projects()) if (p.client_id) counts[p.client_id] = (counts[p.client_id] || 0) + 1
+      for (const p of projects()) if (p.client_id && (!Array.isArray(onlyIds) || onlyIds.includes(p.id))) counts[p.client_id] = (counts[p.client_id] || 0) + 1
       return counts
     },
     async setProjectClient(projectId, clientId) {
@@ -290,7 +324,8 @@ export function createPipelineFixtures({ store, userId, appRole, workspaceId, sa
       if (!visibleProject(p)) throw refusedError()
       if (!mayAccessProjectMoney(projectId)) throw pipelineError({ code: '42501', message: GUARD_WORDS })
       const c = clientId ? clientOf(clientId) : null
-      if (clientId && (!c || c.deleted_at)) throw pipelineError({ code: '23503', message: 'missing client' })
+      // 0141's guard: a client this person cannot see, or one in the Trash.
+      if (clientId && !maySeeClient(c)) throw pipelineError({ code: '42501', message: LINK_WORDS })
       p.client_id = c ? c.id : null
       if (c) p.client_name = c.name
       touch(projectId)
@@ -449,6 +484,7 @@ export function createPipelineFixtures({ store, userId, appRole, workspaceId, sa
     world: w,
     /** The rules, for the other builds' stand-ins: never written twice. */
     mayAccessProjectMoney,
+    maySeeClient: (clientId) => maySeeClient(clientOf(clientId)),
     canOpenPipeline,
     projects,
     /** A change on the pipeline topic (ids only), as the database broadcasts it. */

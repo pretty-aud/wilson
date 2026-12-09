@@ -111,10 +111,15 @@ export function createFakePipelineData(seed = {}) {
     },
 
     async getProjectSales(projectId) { return copy(w.projects.find(p => p.id === projectId) || null) },
-    async listClientProjects(clientId) { return copy(w.projects.filter(p => p.client_id === clientId)) },
-    async countClientProjects() {
+    async listClientProjects(clientId, onlyIds) { return copy(w.projects.filter(p => p.client_id === clientId && (!Array.isArray(onlyIds) || onlyIds.includes(p.id)))) },
+    async listProjectStages() {
+      const out = {}
+      for (const p of w.projects) out[p.id] = { sales_stage: p.sales_stage ?? null, client_id: p.client_id ?? null, client_name: p.client_name ?? null }
+      return out
+    },
+    async countClientProjects(onlyIds) {
       const counts = {}
-      for (const p of w.projects) if (p.client_id) counts[p.client_id] = (counts[p.client_id] || 0) + 1
+      for (const p of w.projects) if (p.client_id && (!Array.isArray(onlyIds) || onlyIds.includes(p.id))) counts[p.client_id] = (counts[p.client_id] || 0) + 1
       return counts
     },
     async setProjectClient(projectId, clientId) {

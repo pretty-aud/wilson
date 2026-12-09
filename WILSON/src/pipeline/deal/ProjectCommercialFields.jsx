@@ -26,6 +26,7 @@ import { DealMoney } from './DealMoney'
 import { LinksEditor } from './LinksEditor'
 import { CLIENT_STAGE_REASON, LINKS_REASON, moneyReason } from './useMoneyAccess'
 import { useProjectSales } from './useProjectSales'
+import { useProjectLive } from './useProjectLive'
 import '../pipeline.css'
 
 const STAGE_OPTIONS = STAGES.map(s => ({ value: s, label: STAGE_LABEL[s], tone: STAGE_TONE[s] }))
@@ -35,10 +36,9 @@ const STAGE_OPTIONS = STAGES.map(s => ({ value: s, label: STAGE_LABEL[s], tone: 
  * @param {string} p.projectId
  * @param {{ ready: boolean, allowed: boolean }} p.money   useMoneyAccess's answer
  * @param {string} [p.currency]                           the project's budget currency
- * @param {{ bid?: number|null, actual?: number|null }|null} [p.rabbitFigures]
  * @param {object} [p.live]                               usePipelineLive()'s numbers, where the host has them
  */
-export function ProjectCommercialFields({ projectId, money, currency = 'USD', rabbitFigures = null, live = null }) {
+export function ProjectCommercialFields({ projectId, money, currency = 'USD', live = null }) {
   const data = usePipelineData()
   // A failed read can be read again (Try again); a message said about one
   // project is not left on the next.
@@ -56,9 +56,17 @@ export function ProjectCommercialFields({ projectId, money, currency = 'USD', ra
     }
   }
 
+  // The Pipeline pane hands its numbers in; elsewhere (Resources > Projects,
+  // the Control panel) the card listens for its own project.
+  // Only the money audience may join the company's pipeline topic (its read
+  // rule is can_open_pipeline; the money audience is inside it): anyone else
+  // reads on open, and is never refused a join.
+  const projectLive = useProjectLive(live || !(money.ready && money.allowed) ? null : projectId)
+  const counts = live || projectLive
+
   if (status === 'unavailable') return null
   const stage = sales?.sales_stage || null
-  const own = (table) => (live ? live[table] || 0 : 0)
+  const own = (table) => counts[table] || 0
   return (
     <div className="pipe-commercial">
       {status === 'failed' ? (
@@ -91,7 +99,7 @@ export function ProjectCommercialFields({ projectId, money, currency = 'USD', ra
           projectId={projectId}
           currency={sales?.budget_currency || currency}
           stage={stage}
-          rabbitFigures={rabbitFigures}
+          budgetProject={sales}
           refreshKey={own('project_deals') + own('project_payments')}
           title={sales?.title || null}
         />

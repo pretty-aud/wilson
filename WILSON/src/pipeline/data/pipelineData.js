@@ -34,7 +34,9 @@ export const LINK_SELECT = 'id, label, url, sort_order'
 export const DEAL_SELECT = 'id, project_id, bid_budget, actual_budget, award_chance'
 export const PAYMENT_SELECT = 'id, project_id, label, amount, due, invoiced_on, paid_on, sort_order'
 export const VIEW_SELECT = 'id, table_key, name, position, config, revision, revised_by, created_at, created_by, updated_at, updated_by'
-export const PROJECT_SALES_SELECT = 'id, title, status, client_id, client_name, sales_stage, budget_currency, start_date, end_date, updated_at'
+// The budget settings (margin, contingency, agency fee) are read by everyone
+// who can open the project; R.A.B.B.I.T.'s figures beside a deal need them.
+export const PROJECT_SALES_SELECT = 'id, title, status, client_id, client_name, sales_stage, budget_currency, start_date, end_date, updated_at, budget_margin_pct, budget_contingency_pct, budget_agency_enabled, budget_agency_pct'
 // The Pipeline: the deals this person may read, each with its project (a
 // project in the pipeline has a stage).
 export const PIPELINE_DEALS_SELECT = 'id, project_id, bid_budget, actual_budget, award_chance, projects!inner(id, title, status, sales_stage, client_id, client_name, budget_currency, start_date, end_date, project_type, created_at)'
@@ -48,6 +50,17 @@ const BAD_LINK = 'A link\'s address must start with http:// or https://.'
  * @param {object} deps
  * @param {() => Promise<object|null>} deps.getClient  the signed-in supabase client, or null when signed out
  */
+/**
+ * The rows whose project is one of `onlyIds`; every row when no list is given.
+ * A person who is not an admin sees, for each client, only the projects they
+ * manage (her answer): the views pass that person's manager seats.
+ */
+function keepOnly(list, onlyIds) {
+  if (!Array.isArray(onlyIds)) return list
+  const only = new Set(onlyIds)
+  return list.filter((p) => only.has(p.id))
+}
+
 export function createPipelineData({ getClient }) {
   async function db() {
     const client = await getClient()
@@ -96,6 +109,60 @@ export function createPipelineData({ getClient }) {
       out.push(...await everyRow(() => makeQuery(batch)))
     }
     return out
+  }
+
+  // The live channels, one per company (subscribePipeline below).
+  const channels = new Map()
+
+  // The company's private pipeline topic: ids only; answers its stop.
+  // A company's channel still leaving, by company: until the server has
+  // answered its leave, the realtime client hands back that same channel for
+  // the topic, and a leaving channel never joins again. A new one waits.
+  const leaving = new Map()
+
+  function openChannel(workspaceId, onEvent) {
+    let stopped = false
+    let channel = null
+    let client = null
+    ;(async () => {
+      try {
+        client = await getClient()
+      } catch {
+        return
+      }
+      if (!client || stopped || !workspaceId) return
+      // A private channel is authorized with the person's token.
+      try { await client.realtime.setAuth() } catch { /* the join says so */ }
+      // The company's last channel, if it is still leaving, is gone first.
+      await leaving.get(workspaceId)
+      if (stopped) return
+      channel = client.channel(`rabbit:pipeline:${workspaceId}`, { config: { private: true } })
+      for (const op of ['INSERT', 'UPDATE', 'DELETE']) {
+        channel.on('broadcast', { event: op }, (msg) => {
+          const p = msg?.payload
+          if (!p || typeof p.table !== 'string') return
+          const rec = p.record || p.old_record || {}
+          onEvent({
+            table: p.table,
+            op: p.operation || op,
+            id: rec.id ?? null,
+            clientId: rec.client_id ?? null,
+            projectId: rec.project_id ?? null,
+          })
+        })
+      }
+      channel.subscribe()
+    })()
+    return () => {
+      stopped = true
+      if (channel) {
+        try { channel.unsubscribe() } catch { /* already down */ }
+        let gone
+        try { gone = Promise.resolve(client?.removeChannel?.(channel)).catch(() => {}) } catch { gone = Promise.resolve() }
+        leaving.set(workspaceId, gone)
+        gone.then(() => { if (leaving.get(workspaceId) === gone) leaving.delete(workspaceId) })
+      }
+    }
   }
 
   async function rpc(name, args, context) {
@@ -160,12 +227,14 @@ export function createPipelineData({ getClient }) {
     async listMyManagerSeats(userId, workspaceId) {
       if (!userId || !workspaceId) return []
       const client = await db()
-      const list = await rows(client.from('project_members')
+      // Every page: the Clients view counts and lists a client's projects by these.
+      const list = await everyRow(() => client.from('project_members')
         .select('project_id, projects!inner(id)')
         .eq('user_id', userId).eq('project_role', 'manager')
         .eq('projects.workspace_id', workspaceId)
         .is('projects.personal_owner_id', null)
-        .is('projects.deleted_at', null))
+        .is('projects.deleted_at', null)
+        .order('project_id'))
       return list.map(r => r.project_id).filter(Boolean)
     },
 
@@ -230,18 +299,39 @@ export function createPipelineData({ getClient }) {
       return list[0] || null
     },
 
-    /** The projects linked to a client that this person can open. */
-    async listClientProjects(clientId) {
+    /**
+     * The projects linked to a client that this person can open; with
+     * `onlyIds`, only those of them (a non-admin's managed projects).
+     */
+    async listClientProjects(clientId, onlyIds) {
+      if (Array.isArray(onlyIds) && onlyIds.length === 0) return []
       const client = await db()
-      return rows(client.from('projects').select(PROJECT_SALES_SELECT).eq('client_id', clientId).order('title'))
+      return keepOnly(await rows(client.from('projects').select(PROJECT_SALES_SELECT).eq('client_id', clientId).order('title')), onlyIds)
     },
 
-    /** How many projects each client has that this person can open: `{ [clientId]: n }`. */
-    async countClientProjects() {
+    /**
+     * Every project's stage and client this person can open (not money):
+     * `{ [projectId]: { sales_stage, client_id, client_name } }`, for the
+     * read-only places (the Projects list, Summary's gallery cards).
+     */
+    async listProjectStages() {
+      const client = await db()
+      const list = await everyRow(() => client.from('projects').select('id, client_id, client_name, sales_stage').order('id'))
+      const out = {}
+      for (const p of list) out[p.id] = { sales_stage: p.sales_stage ?? null, client_id: p.client_id ?? null, client_name: p.client_name ?? null }
+      return out
+    },
+
+    /**
+     * How many projects each client has that this person can open:
+     * `{ [clientId]: n }`; with `onlyIds`, counting only those of them.
+     */
+    async countClientProjects(onlyIds) {
+      if (Array.isArray(onlyIds) && onlyIds.length === 0) return {}
       const client = await db()
       const list = await everyRow(() => client.from('projects').select('id, client_id').not('client_id', 'is', null).order('id'))
       const counts = {}
-      for (const p of list) counts[p.client_id] = (counts[p.client_id] || 0) + 1
+      for (const p of keepOnly(list, onlyIds)) counts[p.client_id] = (counts[p.client_id] || 0) + 1
       return counts
     },
 
@@ -420,41 +510,26 @@ export function createPipelineData({ getClient }) {
      * projectId })` for each change; answers the function that stops.
      */
     subscribePipeline(workspaceId, onEvent) {
-      let stopped = false
-      let channel = null
-      let client = null
-      ;(async () => {
-        try {
-          client = await getClient()
-        } catch {
-          return
-        }
-        if (!client || stopped || !workspaceId) return
-        // A private channel is authorized with the person's token.
-        try { await client.realtime.setAuth() } catch { /* the join says so */ }
-        if (stopped) return
-        channel = client.channel(`rabbit:pipeline:${workspaceId}`, { config: { private: true } })
-        for (const op of ['INSERT', 'UPDATE', 'DELETE']) {
-          channel.on('broadcast', { event: op }, (msg) => {
-            const p = msg?.payload
-            if (!p || typeof p.table !== 'string') return
-            const rec = p.record || p.old_record || {}
-            onEvent({
-              table: p.table,
-              op: p.operation || op,
-              id: rec.id ?? null,
-              clientId: rec.client_id ?? null,
-              projectId: rec.project_id ?? null,
-            })
-          })
-        }
-        channel.subscribe()
-      })()
+      if (!workspaceId || typeof onEvent !== 'function') return () => {}
+      // One channel per company for every listener: two joins of one topic
+      // on one socket close each other. The last listener to stop closes it.
+      let entry = channels.get(workspaceId)
+      if (!entry) {
+        entry = { listeners: new Set(), close: null }
+        channels.set(workspaceId, entry)
+        const shared = entry
+        // One listener's failure is its own: the others still hear the event.
+        entry.close = openChannel(workspaceId, (event) => { for (const l of [...shared.listeners]) { try { l(event) } catch { /* its own */ } } })
+      }
+      // Each subscription its own slot: one function subscribed twice is two.
+      const listener = (event) => onEvent(event)
+      entry.listeners.add(listener)
+      const mine = entry
       return () => {
-        stopped = true
-        if (channel) {
-          try { channel.unsubscribe() } catch { /* already down */ }
-          try { client?.removeChannel?.(channel) } catch { /* already gone */ }
+        mine.listeners.delete(listener)
+        if (mine.listeners.size === 0 && channels.get(workspaceId) === mine) {
+          channels.delete(workspaceId)
+          mine.close?.()
         }
       }
     },
@@ -465,7 +540,7 @@ export function createPipelineData({ getClient }) {
 export const PIPELINE_DATA_METHODS = Object.freeze([
   'canOpenPipeline', 'canAccessProjectDeal', 'listMyManagerSeats',
   'listClients', 'createClient', 'updateClient', 'trashClient', 'restoreClient', 'listTrashedClients', 'clientsFromProjectNames',
-  'getProjectSales', 'listClientProjects', 'countClientProjects', 'setProjectClient', 'setProjectStage',
+  'getProjectSales', 'listProjectStages', 'listClientProjects', 'countClientProjects', 'setProjectClient', 'setProjectStage',
   'getDeal', 'listDealsFor', 'listPipelineDeals', 'saveDeal',
   'listPayments', 'listPaymentsFor', 'addPayment', 'updatePayment', 'removePayment',
   'listLinks', 'addLink', 'updateLink', 'removeLink',

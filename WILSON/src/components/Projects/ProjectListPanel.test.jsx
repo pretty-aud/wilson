@@ -220,3 +220,36 @@ describe('S2 — a sign-in held at an offline launch', () => {
     expect(screen.getAllByRole('button', { name: /new project/i }).length).toBeGreaterThan(0)
   })
 })
+
+describe('the stage and the linked client, read-only (the assistant\'s track, build 3)', () => {
+  it('beside the client: the stage as a badge; the linked client\'s name over the typed one; nothing for no stage', () => {
+    const projects = [
+      { id: 'p1', title: 'Acme storefront film', status: 'active', client_name: 'acme inc' },
+      { id: 'p2', title: 'Studio reel', status: 'active', client_name: null },
+    ]
+    const stages = { p1: { sales_stage: 'bidding', client_id: 'c1', client_name: 'Acme' }, p2: { sales_stage: null, client_id: null, client_name: null } }
+    render(<ProjectListPanel projects={projects} onOpen={() => {}} onUpdateStatus={() => {}} stages={stages} />)
+    const row = screen.getByText('Acme storefront film').closest('tr')
+    expect(within(row).getByText('Acme')).toBeTruthy()
+    expect(within(row).getByText('Bidding')).toBeTruthy()
+    const reel = screen.getByText('Studio reel').closest('tr')
+    expect(reel.querySelector('.pj-client-cell').textContent).toBe('—')
+  })
+
+  it('off the cloud (no stages), the typed client as before and no badge', () => {
+    render(<ProjectListPanel projects={[{ id: 'p1', title: 'Acme storefront film', status: 'active', client_name: 'Acme' }]} onOpen={() => {}} onUpdateStatus={() => {}} />)
+    const row = screen.getByText('Acme storefront film').closest('tr')
+    expect(within(row).getByText('Acme')).toBeTruthy()
+    expect(within(row).queryByText('Bidding')).toBeNull()
+  })
+})
+
+describe('the client cell\'s own rule (the assistant\'s track, build 3)', () => {
+  it('lays the client and the stage badge out in one row with a gap, wrapping in a narrow column', () => {
+    const rule = css.match(/\.pj-client-cell \{([^}]*)\}/)
+    expect(rule, 'a .pj-client-cell rule').not.toBeNull()
+    expect(rule[1]).toMatch(/display: inline-flex/)
+    expect(rule[1]).toMatch(/flex-wrap: wrap/)
+    expect(rule[1]).toMatch(/gap: /)
+  })
+})

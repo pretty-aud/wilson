@@ -152,6 +152,31 @@ describe('what a request sends', () => {
     expect(await data.listDealsFor([])).toEqual([])
   })
 
+  it('one live channel per company, shared by every listener; the last one to stop closes it', async () => {
+    const handlers = {}
+    const made = []
+    const removed = []
+    const channel = { on: (type, { event }, fn) => { handlers[event] = fn; return channel }, subscribe: () => channel, unsubscribe: () => {} }
+    const client = { realtime: { setAuth: async () => {} }, channel: (topic) => { made.push(topic); return channel }, removeChannel: (c) => removed.push(c) }
+    const data = createPipelineData({ getClient: async () => client })
+    const a = []
+    const b = []
+    const stopA = data.subscribePipeline('ws1', (e) => a.push(e))
+    const stopB = data.subscribePipeline('ws1', (e) => b.push(e))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(made).toEqual(['rabbit:pipeline:ws1'])
+    const deal = { payload: { table: 'project_deals', operation: 'UPDATE', record: { id: 'd1', project_id: 'p1' } } }
+    handlers.UPDATE(deal)
+    expect([a.length, b.length]).toEqual([1, 1])
+    expect(a[0]).toEqual({ table: 'project_deals', op: 'UPDATE', id: 'd1', clientId: null, projectId: 'p1' })
+    stopA()
+    expect(removed).toEqual([])
+    handlers.UPDATE(deal)
+    expect([a.length, b.length]).toEqual([1, 2])
+    stopB()
+    expect(removed).toHaveLength(1)
+  })
+
   it('a list longer than one answer is read whole, a page at a time, in one order', async () => {
     const page = (from) => Array.from({ length: from === 0 ? 1000 : 3 }, (_, i) => ({ id: `p${from + i}`, client_id: 'c1' }))
     const { data, log } = recording((q) => ({ data: page(op(q, 'range')[1]), error: null }))
@@ -271,5 +296,93 @@ describe('the fake answers to the same names', () => {
     expect(Object.keys(real).sort()).toEqual([...PIPELINE_DATA_METHODS].sort())
     for (const m of PIPELINE_DATA_METHODS) expect(typeof fake[m], m).toBe('function')
     for (const m of MONEY_METHODS) expect(PIPELINE_DATA_METHODS).toContain(m)
+  })
+})
+
+describe('one live channel per company (review round 1)', () => {
+  it('the same function subscribed twice holds two places: stopping one keeps the other', async () => {
+    const handlers = {}
+    const channel = { on: (type, { event }, fn) => { handlers[event] = fn; return channel }, subscribe: () => channel, unsubscribe: () => {} }
+    const client = { realtime: { setAuth: async () => {} }, channel: () => channel, removeChannel: () => {} }
+    const data = createPipelineData({ getClient: async () => client })
+    const heard = []
+    const hear = (e) => heard.push(e)
+    const stopOne = data.subscribePipeline('ws1', hear)
+    data.subscribePipeline('ws1', hear)
+    await new Promise((r) => setTimeout(r, 0))
+    stopOne()
+    handlers.INSERT({ payload: { table: 'clients', operation: 'INSERT', record: { id: 'c1' } } })
+    expect(heard).toHaveLength(1)
+  })
+})
+
+describe('a client\'s projects, kept to the ones given (her answer: a non-admin sees the projects they manage)', () => {
+  it('lists and counts only the given projects; none given, every one; an empty list asks nothing', async () => {
+    const { data, log } = recording(() => ({ data: [{ id: 'p1', client_id: 'c1', title: 'A' }, { id: 'p2', client_id: 'c1', title: 'B' }], error: null }))
+    expect(await data.countClientProjects(['p1'])).toEqual({ c1: 1 })
+    expect(await data.countClientProjects()).toEqual({ c1: 2 })
+    expect((await data.listClientProjects('c1', ['p2'])).map((p) => p.id)).toEqual(['p2'])
+    expect((await data.listClientProjects('c1')).map((p) => p.id)).toEqual(['p1', 'p2'])
+    const asked = log.length
+    expect(await data.countClientProjects([])).toEqual({})
+    expect(await data.listClientProjects('c1', [])).toEqual([])
+    expect(log.length).toBe(asked)
+  })
+})
+
+describe("a company's live channel, stopped and started again at once (review round 2)", () => {
+  it("a start right after the last stop waits until the old channel is gone, then joins a new one", async () => {
+    const made = []
+    let answerLeave = null
+    const client = {
+      realtime: { setAuth: async () => {} },
+      list: [],
+      channel(topic) {
+        // As the realtime client does: the same topic hands back the channel it still holds.
+        const held = client.list.find((c) => c.topic === topic)
+        if (held) return held
+        const c = { topic, joins: 0, leaving: false, on: () => c, subscribe: () => { if (!c.leaving) c.joins += 1; return c }, unsubscribe: () => { c.leaving = true } }
+        client.list.push(c)
+        made.push(c)
+        return c
+      },
+      removeChannel(c) {
+        c.leaving = true
+        return new Promise((resolve) => { answerLeave = () => { client.list = client.list.filter((x) => x !== c); resolve('ok') } })
+      },
+    }
+    const data = createPipelineData({ getClient: async () => client })
+    const stopFirst = data.subscribePipeline('ws1', () => {})
+    await new Promise((r) => setTimeout(r, 0))
+    expect(made).toHaveLength(1)
+    stopFirst()
+    data.subscribePipeline('ws1', () => {})
+    await new Promise((r) => setTimeout(r, 0))
+    expect(made).toHaveLength(1)
+    answerLeave()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(made).toHaveLength(2)
+    expect(made[1].joins).toBe(1)
+  })
+
+  it("one listener that fails does not stop the others hearing the event", async () => {
+    const handlers = {}
+    const channel = { on: (type, { event }, fn) => { handlers[event] = fn; return channel }, subscribe: () => channel, unsubscribe: () => {} }
+    const client = { realtime: { setAuth: async () => {} }, channel: () => channel, removeChannel: () => {} }
+    const data = createPipelineData({ getClient: async () => client })
+    const heard = []
+    data.subscribePipeline('ws1', () => { throw new Error('a broken listener') })
+    data.subscribePipeline('ws1', (e) => heard.push(e))
+    await new Promise((r) => setTimeout(r, 0))
+    handlers.INSERT({ payload: { table: 'clients', operation: 'INSERT', record: { id: 'c1' } } })
+    expect(heard).toHaveLength(1)
+  })
+
+  it("manager seats are read every page, in one order", async () => {
+    const page = (from) => Array.from({ length: from === 0 ? 1000 : 2 }, (_, i) => ({ project_id: 'p' + (from + i) }))
+    const { data, log } = recording((q) => ({ data: page(op(q, 'range')[1]), error: null }))
+    expect(await data.listMyManagerSeats('u1', 'ws1')).toHaveLength(1002)
+    expect(log.map((q) => op(q, 'range').slice(1))).toEqual([[0, 999], [1000, 1999]])
+    expect(log.every((q) => op(q, 'order')[1] === 'project_id')).toBe(true)
   })
 })

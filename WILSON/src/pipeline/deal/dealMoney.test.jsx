@@ -217,3 +217,81 @@ describe('review round 2', () => {
     await screen.findByRole('button', { name: /Stage: Bidding/ }, SLOW)
   })
 })
+
+describe('a paid date ahead (build 4\'s round-2 finding)', () => {
+  it('is refused in words, and the payment stays unpaid: never paid and overdue at once', async () => {
+    perms.current = ADMIN
+    const { PAID_AHEAD_WORDS } = await import('./DealMoney')
+    const fake = createFakePipelineData({
+      dealAccess: ['p-acme'], projects: [{ ...PROJECT }],
+      deals: [{ id: 'd1', project_id: 'p-acme', bid_budget: 80000, actual_budget: null, award_chance: null }],
+      payments: [{ id: 'pay1', project_id: 'p-acme', label: 'Deposit', amount: 20000, due: '2020-01-15', invoiced_on: null, paid_on: null, sort_order: 0 }],
+    })
+    render(<PipelineDataProvider value={fake}><DealMoney projectId="p-acme" stage="active" /></PipelineDataProvider>)
+    const paid = await screen.findByLabelText('Paid date of Deposit', {}, SLOW)
+    expect(paid.getAttribute('max')).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    type(paid, '2999-01-01')
+    await screen.findByText(PAID_AHEAD_WORDS, {}, SLOW)
+    expect(fake.world.payments[0].paid_on).toBeNull()
+    expect(fake.calls.some((c) => c.method === 'updatePayment')).toBe(false)
+    // A day that has come is taken.
+    type(screen.getByLabelText('Paid date of Deposit'), '2020-02-01')
+    await waitFor(() => expect(fake.world.payments[0].paid_on).toBe('2020-02-01'), SLOW)
+  })
+})
+
+describe('live outside the Pipeline (Resources > Projects, the Control panel)', () => {
+  it('a deal changed in another window is read again here; an event for another project is not', async () => {
+    perms.current = ADMIN
+    const fake = world()
+    const { ProjectCommercialFields } = await import('./ProjectCommercialFields')
+    render(<PipelineDataProvider value={fake}><ProjectCommercialFields projectId="p-acme" money={{ ready: true, allowed: true, failed: false }} /></PipelineDataProvider>)
+    await waitFor(() => expect(field('Bid budget').value).toBe('80000'), SLOW)
+    const reads = () => fake.calls.filter((c) => c.method === 'getDeal').length
+    const before = reads()
+    fake.world.deals[0].bid_budget = 95000
+    act(() => { fake.emit({ table: 'project_deals', op: 'UPDATE', id: 'd-other', projectId: 'p-other' }) })
+    await act(async () => { await Promise.resolve() })
+    expect(reads()).toBe(before)
+    act(() => { fake.emit({ table: 'project_deals', op: 'UPDATE', id: 'd1', projectId: 'p-acme' }) })
+    await waitFor(() => expect(field('Bid budget').value).toBe('95000'), SLOW)
+  })
+})
+
+
+describe('who listens to the company\'s pipeline topic (the controller\'s round-1 point)', () => {
+  it('only the money audience: a person without money never asks to join (the database would refuse them)', async () => {
+    perms.current = BASIC
+    const { ProjectCommercialFields } = await import('./ProjectCommercialFields')
+    const outside = world()
+    render(<PipelineDataProvider value={outside}><ProjectCommercialFields projectId="p-acme" money={{ ready: true, allowed: false, failed: false }} /></PipelineDataProvider>)
+    await screen.findByRole('button', { name: /Stage/ }, SLOW).catch(() => null)
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    expect(outside.methodsCalled()).not.toContain('subscribePipeline')
+    cleanup()
+    perms.current = ADMIN
+    const inside = world()
+    render(<PipelineDataProvider value={inside}><ProjectCommercialFields projectId="p-acme" money={{ ready: true, allowed: true, failed: false }} /></PipelineDataProvider>)
+    await waitFor(() => expect(inside.methodsCalled()).toContain('subscribePipeline'), SLOW)
+  })
+})
+
+describe('the person\'s today, for a paid date', () => {
+  it('is the day in their own time zone, and today itself is taken', async () => {
+    const { todayIn } = await import('./DealMoney')
+    const at = new Date('2026-12-09T23:30:00Z')
+    expect(todayIn({ now: at, timeZone: 'Pacific/Auckland' })).toBe('2026-12-10')
+    expect(todayIn({ now: at, timeZone: 'America/Los_Angeles' })).toBe('2026-12-09')
+    perms.current = ADMIN
+    const fake = createFakePipelineData({
+      dealAccess: ['p-acme'], projects: [{ ...PROJECT }],
+      deals: [{ id: 'd1', project_id: 'p-acme', bid_budget: 80000, actual_budget: null, award_chance: null }],
+      payments: [{ id: 'pay1', project_id: 'p-acme', label: 'Deposit', amount: 20000, due: '2020-01-15', invoiced_on: null, paid_on: null, sort_order: 0 }],
+    })
+    render(<PipelineDataProvider value={fake}><DealMoney projectId="p-acme" stage="active" /></PipelineDataProvider>)
+    const paid = await screen.findByLabelText('Paid date of Deposit', {}, SLOW)
+    const today = paid.getAttribute('max')
+    type(paid, today)
+    await waitFor(() => expect(fake.world.payments[0].paid_on).toBe(today), SLOW)
+  })
+})

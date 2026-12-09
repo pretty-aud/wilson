@@ -24,8 +24,23 @@ import { FIELD_HINT, FIELD_LABEL, isOpenBid } from '../data/fields'
 import { overBy, paymentState, paymentTotals } from '../../../supabase/functions/_shared/pipelineCompute.ts'
 import { useViewerClock } from '../viewerClock'
 import { paymentBar } from './paymentFigures'
+import { RabbitFiguresReader } from './rabbitFigures'
 
 const toDraft = (v) => (v == null ? '' : String(v))
+
+export const PAID_AHEAD_WORDS = 'A payment is marked paid on the day it was paid: today or a day before.'
+
+/** The person's own today (YYYY-MM-DD), in their time zone, from its parts (no locale's layout). */
+export function todayIn(clock) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: clock?.timeZone || undefined, year: 'numeric', month: '2-digit', day: '2-digit' })
+      .formatToParts(clock?.now ?? new Date())
+    const part = (type) => parts.find((p) => p.type === type)?.value
+    return `${part('year')}-${part('month')}-${part('day')}`
+  } catch {
+    return new Date().toISOString().slice(0, 10)
+  }
+}
 
 /** A number typed in place: saved on Enter or leaving the field; Escape puts it back. */
 function NumberField({ label, hint = null, value, onSave, max = null, integer = false, suffix = null }) {
@@ -58,7 +73,7 @@ function NumberField({ label, hint = null, value, onSave, max = null, integer = 
 }
 
 /** A payment's date, saved on Enter or leaving it; emptied, it is no date. */
-function PaymentDate({ value, onSave, label }) {
+function PaymentDate({ value, onSave, label, max = undefined }) {
   const [draft, setDraft] = useState(toDraft(value))
   const [editing, setEditing] = useState(false)
   useEffect(() => { if (!editing) setDraft(toDraft(value)) }, [value, editing])
@@ -67,7 +82,7 @@ function PaymentDate({ value, onSave, label }) {
     if (next !== (value || null)) onSave(next)
   }
   return (
-    <Input type="date" size="sm" value={draft} onChange={setDraft} aria-label={label}
+    <Input type="date" size="sm" value={draft} onChange={setDraft} aria-label={label} max={max}
       onFocus={() => setEditing(true)} onBlur={() => setEditing(false)} onCommit={commit} />
   )
 }
@@ -100,11 +115,11 @@ function PaymentInput({ value, onSave, type = 'text', label }) {
  * @param {string} p.projectId
  * @param {string} p.currency                   the project's own (budget_currency)
  * @param {string|null} p.stage                 its stage: the award chance shows while the bid is open
- * @param {{ bid?: number|null, actual?: number|null }|null} [p.rabbitFigures]  R.A.B.B.I.T.'s own, when known
+ * @param {object|null} [p.budgetProject]       the project's row with its budget settings, for R.A.B.B.I.T.'s figures
  * @param {number} [p.refreshKey]               a live change of the deal or the payments moved it
  * @param {string|null} [p.title]               the project's title, for a refusal said after the panel closed
  */
-export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFigures = null, refreshKey = 0, title = null }) {
+export function DealMoney({ projectId, currency = 'USD', stage = null, budgetProject = null, refreshKey = 0, title = null }) {
   const data = usePipelineData()
   const toast = useOptionalToast()
   // Overdue and the totals are the calculations file's, on the person's own day.
@@ -112,6 +127,10 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
   const [deal, setDeal] = useState({ status: 'loading', row: null, error: null })
   const [pays, setPays] = useState({ status: 'loading', rows: [], error: null })
   const money = (v) => moneyText(v, currency)
+  // R.A.B.B.I.T.'s bid total and actual cost (the Budget tab's Topsheet), read
+  // once for this project; this card is drawn only for the money audience.
+  const [rabbitFigures, setRabbitFigures] = useState(null)
+  const today = todayIn(clock)
 
   // The figures as the server last answered them: a refused edit goes back to
   // these, never to another edit's figure that was itself never saved.
@@ -165,6 +184,9 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
   async function savePayment(row, key, value) {
     const slot = `payment:${row.id}:${key}`
     clear(slot)
+    // Paid is a day that has come: a date ahead would read as paid and
+    // overdue at once (the calculations count a payment from its paid date).
+    if (key === 'paid_on' && value && value > today) { say(slot, PAID_AHEAD_WORDS); return }
     setPayment(row.id, r => ({ ...r, [key]: value }))
     try {
       const saved = await data.updatePayment(row.id, { [key]: value })
@@ -235,6 +257,7 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
 
   return (
     <div className="pipe-deal">
+      <RabbitFiguresReader projectId={projectId} project={budgetProject} onFigures={setRabbitFigures} />
       <div className="pipe-deal-numbers">
         <div className="pipe-deal-number">
           <NumberField label={FIELD_LABEL.bid_budget} hint={FIELD_HINT.bid_budget} value={bid}
@@ -302,7 +325,7 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
                         <PaymentDate value={row.invoiced_on} label={`Invoice date of ${name}`} onSave={(v) => savePayment(row, 'invoiced_on', v)} />
                       </Field>
                       <Field label={FIELD_LABEL.paid_on}>
-                        <PaymentDate value={row.paid_on} label={`Paid date of ${name}`} onSave={(v) => savePayment(row, 'paid_on', v)} />
+                        <PaymentDate value={row.paid_on} label={`Paid date of ${name}`} max={today} onSave={(v) => savePayment(row, 'paid_on', v)} />
                       </Field>
                     </div>
                   </li>

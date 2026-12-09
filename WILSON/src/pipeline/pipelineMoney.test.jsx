@@ -40,7 +40,9 @@ afterEach(cleanup)
 const PROJECT = { id: 'p-acme', title: 'Billboard launch', status: 'active', client_id: 'c-acme', client_name: 'Acme', sales_stage: 'bidding', budget_currency: 'USD' }
 function world({ money }) {
   return createFakePipelineData({
+    // For a person who is not an admin, money is the project's manager seat.
     dealAccess: money ? ['p-acme'] : [],
+    managerSeats: money ? ['p-acme'] : [],
     clients: [{ id: 'c-acme', name: 'Acme', industry: 'Media' }],
     projects: [{ ...PROJECT }],
     deals: [{ id: 'd1', project_id: 'p-acme', bid_budget: 80000, actual_budget: null, award_chance: 60 }],
@@ -114,12 +116,13 @@ describe('outside the money audience: no money request and no money on screen', 
     expect(screen.queryByDisplayValue('186000')).toBeNull()
   })
 
-  it('the client\'s panel: no project\'s deal is read when no project\'s gate said yes', async () => {
+  it('the client\'s panel: no project they manage, so none listed and no deal read (her answer)', async () => {
     perms.current = MANAGER
     rabbit.current = { adapterMode: 'supabase', createProject: vi.fn() }
     const fake = world({ money: false })
     render(<PipelineDataProvider value={fake}><ClientPanel clientId="c-acme" onClose={() => {}} /></PipelineDataProvider>)
-    await screen.findByText('Billboard launch')
+    await screen.findByText('No projects that you manage')
+    expect(screen.queryByText('Billboard launch')).toBeNull()
     await settle()
     expect(moneyCalls(fake)).toEqual([])
     expect(screen.queryByText(/\$80,000/)).toBeNull()
@@ -200,5 +203,20 @@ describe('the call sites ask the one money check', () => {
     const view = read('../tools/rabbit_v0.1.0/views/ProjectSummaryView.jsx')
     expect(view).toMatch(/const money = useMoneyAccess\(\{ projectId: cloud \? project\?\.id \?\? null : null \}\)/)
     expect(view).toMatch(/<ProjectCommercialFields projectId=\{project\.id\} money=\{money\}/)
+  })
+})
+
+describe("the client's panel, a listed project whose own gate says no (review round 2)", () => {
+  it("reads no deal for it", async () => {
+    perms.current = MANAGER
+    rabbit.current = { adapterMode: 'supabase', createProject: vi.fn() }
+    const fake = world({ money: false })
+    fake.world.managerSeats.push('p-acme')
+    render(<PipelineDataProvider value={fake}><ClientPanel clientId="c-acme" onClose={() => {}} /></PipelineDataProvider>)
+    await screen.findByText('Billboard launch')
+    await settle()
+    expect(fake.methodsCalled()).toContain('canAccessProjectDeal')
+    expect(moneyCalls(fake)).toEqual([])
+    expect(screen.queryByText('$80,000')).toBeNull()
   })
 })

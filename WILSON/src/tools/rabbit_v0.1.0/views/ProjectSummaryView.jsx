@@ -48,7 +48,8 @@ import { AGENCY_DEFAULT_PCT, agencyPctOnSwitchOn } from '../../../components/Bud
 import { ClientField } from '../../../pipeline/deal/ClientField'
 import { ProjectCommercialFields } from '../../../pipeline/deal/ProjectCommercialFields'
 import { useMoneyAccess } from '../../../pipeline/deal/useMoneyAccess'
-import { readVersion, selectedVersionOf } from '../state/budgetVersionModel'
+import { useProjectStages } from '../../../pipeline/deal/useProjectStages'
+import { StageBadge } from '../../../pipeline/ui/StageBadge'
 // ProjectFilesTable, RelinkDialog and FileAuditDrawer left this view with the
 // two file sections (post-overhaul S4a, E1): the Files tab draws them now.
 
@@ -203,6 +204,8 @@ export default function ProjectSummaryView() {
       return bd - ad
     })
   }, [projectsIndex])
+  // Build 3: each card's stage and linked client, read-only, on the cloud (not money).
+  const stages = useProjectStages(ctx?.adapterMode === 'supabase', ctx?.projectsIndex)
 
   const variance = useMemo(
     () => ctx?.selectVarianceForProject?.() || { bid: 0, logged: 0, variance: 0 },
@@ -305,6 +308,7 @@ export default function ProjectSummaryView() {
                   <ProjectMiniCard
                     key={p.id}
                     project={p}
+                    stage={stages[p.id] || null}
                     active={p.id === activeProjectId}
                     onClick={() => setActiveProject?.(p.id)}
                   />
@@ -389,8 +393,9 @@ export default function ProjectSummaryView() {
                     {/* Client + type */}
                     <div className="flex items-center justify-between w-full">
                       <span className="text-dense truncate" style={{ color: 'var(--color-ink-3)' }}>
-                        {p.client_name || '—'}
+                        {(stages[p.id]?.client_name ?? p.client_name) || '—'}
                       </span>
+                      <StageBadge stage={stages[p.id]?.sales_stage ?? null} />
                       {pType && (
                         <span className="text-label uppercase flex-shrink-0" style={{ color: 'var(--color-ink-3)' }}>
                           {pType}
@@ -724,10 +729,6 @@ export function ProjectSettingsPanel({ project, ctx, teamMembers = [], canSeeMon
   // (the existing rule; useMoneyAccess); "Budget variables" keeps its own check.
   const cloud = ctx?.adapterMode === 'supabase'
   const money = useMoneyAccess({ projectId: cloud ? project?.id ?? null : null })
-  // R.A.B.B.I.T.'s own bid total beside the typed Bid budget: the chosen bid version's.
-  const chosenVersion = selectedVersionOf(ctx?.budgetVersions)
-  const chosenRead = chosenVersion ? readVersion(chosenVersion) : null
-  const rabbitFigures = chosenRead ? { bid: chosenRead.overall ?? chosenRead.beforeAgency ?? null, actual: null } : null
 
   // When the project type changes, auto-apply database toggle
   // defaults from the system settings templates.
@@ -848,7 +849,7 @@ export function ProjectSettingsPanel({ project, ctx, teamMembers = [], canSeeMon
       {/* ── The client's side: stage, deal, links (src/pipeline/deal/) ── */}
       {cloud && (
         <SettingsSection title="Pipeline" icon={Layers}>
-          <ProjectCommercialFields projectId={project.id} money={money} currency={project.budget_currency || 'USD'} rabbitFigures={rabbitFigures} />
+          <ProjectCommercialFields projectId={project.id} money={money} currency={project.budget_currency || 'USD'} />
         </SettingsSection>
       )}
 
@@ -1272,7 +1273,7 @@ function SettingsNumberInput({ value, onChange, placeholder, min, max }) {
 }
 
 // ─── Project mini card (used by the gallery section) ───
-function ProjectMiniCard({ project, active, onClick }) {
+function ProjectMiniCard({ project, active, onClick, stage = null }) {
   const status = project.status || 'draft'
   return (
     <button
@@ -1290,6 +1291,12 @@ function ProjectMiniCard({ project, active, onClick }) {
         </span>
         <StatusBadge status={status} />
       </div>
+      {stage && (stage.client_name || stage.sales_stage) && (
+        <div className="flex items-center gap-2">
+          <span className="text-dense truncate" style={{ color: 'var(--color-ink-3)' }}>{stage.client_name || '—'}</span>
+          <StageBadge stage={stage.sales_stage} />
+        </div>
+      )}
       {project.description && (
         <p
           className="text-dense line-clamp-2"

@@ -43,6 +43,8 @@ import {
 } from '../../ui'
 import '../Resources/resources.css'
 import { showDate } from '../../tools/rabbit_v0.1.0/dates.js'
+// The assistant's track (build 3): the stage, read-only, beside the client.
+import { StageBadge } from '../../pipeline/ui/StageBadge'
 
 // P1-20, post-overhaul S1 (ruling B5): a project's start and end are DATE
 // columns ('YYYY-MM-DD'), and `new Date(iso)` read them as UTC midnight, so
@@ -89,6 +91,8 @@ export default function ProjectListPanel({
   storageWarning,
   // 0150 (build 6): a notice above the list (the admins' projects with no team).
   notice = null,
+  // Build 3: each project's stage and linked client (useProjectStages), on the cloud.
+  stages = null,
 }) {
   const pending = deleteConfirm ? projects.find(p => p.id === deleteConfirm) : null
 
@@ -213,7 +217,12 @@ export default function ProjectListPanel({
                       aria-label={`Status of ${project.title}`}
                     />
                   </Td>
-                  <Td>{project.client_name || '—'}</Td>
+                  <Td>
+                    <span className="pj-client-cell">
+                      <span>{(stages?.[project.id]?.client_name ?? project.client_name) || '—'}</span>
+                      <StageBadge stage={stages?.[project.id]?.sales_stage ?? null} />
+                    </span>
+                  </Td>
                   <Td numeric>{formatDate(project.startDate || project.start_date)}</Td>
                   <Td numeric>{formatDate(project.endDate || project.end_date)}</Td>
                   <Td align="right">

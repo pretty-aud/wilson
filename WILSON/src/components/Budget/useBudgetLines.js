@@ -13,7 +13,7 @@ import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import { v4 as uuidv4 } from 'uuid'
 import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
 import { useRabbitOnline } from '../../tools/rabbit_v0.1.0/state/rabbitLive'
-import { projectBudgetSettings, lineMoney } from './budgetMath'
+import { projectBudgetSettings, actualsByLineOf, budgetLineFigures } from './budgetMath'
 
 // ── Sheets that budget lines belong to ──
 export const BUDGET_SHEETS = {
@@ -221,14 +221,7 @@ export function useBudgetLines() {
   }, [getAdapter, projectId])
 
   // ── Computed: index actuals by line_id ───────────────────
-  const actualsByLine = useMemo(() => {
-    const map = {}
-    for (const a of actuals) {
-      if (!map[a.line_id]) map[a.line_id] = []
-      map[a.line_id].push(a)
-    }
-    return map
-  }, [actuals])
+  const actualsByLine = useMemo(() => actualsByLineOf(actuals), [actuals])
 
   // ── Computed: line subtotals and bid totals ──────────────
   // The project's settings and each line's fees are budgetMath's (F2): the
@@ -236,32 +229,8 @@ export function useBudgetLines() {
   // 20% when switched on with none typed) and a talent line's own
   // representation fee stack additively on the subtotal.
   const settings = useMemo(() => projectBudgetSettings(project), [project])
-  const lineComputations = useMemo(() => {
-    const map = {}
-    for (const line of lines) {
-      if (line.is_section_header) continue
-      const rate = Number(line.rate || 0)
-      const days = line.is_na_days ? 0 : Number(line.days || 0)
-      const qty  = line.is_na_qty  ? 1 : Number(line.qty || 1)
-      const cost = line.sheet === 'expenses_travel' ? Number(line.cost || 0) : 0
-
-      // Subtotal: rate × days × qty for crew/talent, cost × days × qty for expenses
-      const subtotal = line.sheet === 'expenses_travel'
-        ? cost * (line.is_na_days ? 1 : days) * (line.is_na_qty ? 1 : qty)
-        : rate * days * qty
-
-      const { agencyFee, bidTotal } = lineMoney(subtotal, line, settings)
-
-      // Actual total from actuals
-      const lineActuals = actualsByLine[line.id] || []
-      const actualTotal = lineActuals.reduce((sum, a) => sum + (Number(a.value) || 0), 0)
-
-      const variance = actualTotal - bidTotal
-
-      map[line.id] = { subtotal, agencyFee, bidTotal, actualTotal, variance }
-    }
-    return map
-  }, [lines, actualsByLine, settings])
+  // budgetMath's (lifted from here: the Topsheet and the deal card read it too).
+  const lineComputations = useMemo(() => budgetLineFigures(lines, actualsByLine, settings), [lines, actualsByLine, settings])
 
   // ── Computed: lines grouped by sheet + department ────────
   const linesBySheet = useMemo(() => {

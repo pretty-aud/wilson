@@ -150,15 +150,6 @@ export function applyMemberVariant(store, userId) {
 }
 
 /**
- * Post-overhaul S4d: `?fixtures=manager` — the same project seen by a
- * WORKSPACE MANAGER holding only a member seat (Audrey, 2026-10-08: "Also
- * workspace managers, without taking a seat"). Mara's seat is lowered to
- * 'member' and her app role to 'manager', and the fixtures adapter then
- * gives her the Legal file and its activity (the Legal gate, 0092) but not
- * the invoice, the budget or the bid versions (the money gate, unchanged) —
- * the one row where the two gates differ, on screen.
- */
-/**
  * The assistant's track (build 3, for build 6's reviewer rule):
  * `?fixtures=reviewer`, the fixture person as a basic user holding a
  * REVIEWER seat on Salt Hours (and no other seat): no Pipeline tab, no money,
@@ -170,6 +161,15 @@ export function applyReviewerVariant(store, userId) {
   return store
 }
 
+/**
+ * Post-overhaul S4d: `?fixtures=manager` — the same project seen by a
+ * WORKSPACE MANAGER holding only a member seat (Audrey, 2026-10-08: "Also
+ * workspace managers, without taking a seat"). Mara's seat is lowered to
+ * 'member' and her app role to 'manager', and the fixtures adapter then
+ * gives her the Legal file and its activity (the Legal gate, 0092) but not
+ * the invoice, the budget or the bid versions (the money gate, unchanged) —
+ * the one row where the two gates differ, on screen.
+ */
 export function applyWorkspaceManagerVariant(store, userId) {
   for (const m of store.projectMembers) if (m.user_id === userId) m.project_role = 'member'
   for (const m of store.members) if (m.user_id === userId) m.app_role = 'manager'

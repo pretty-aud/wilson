@@ -68,6 +68,8 @@ describe('the seed shows the rules (admin, the default)', () => {
     expect((await api.listWorkspaceViews('clients')).map((v) => v.name)).toEqual(['By industry'])
     const { reminders, nextSteps } = fx.pipeline.world
     expect(reminders.filter((r) => r.done_at)).toHaveLength(1)
+    // 0146: a reminder is about a project or a client, never both.
+    expect(reminders.every((r) => (r.project_id == null) !== (r.client_id == null))).toBe(true)
     expect(reminders.every((r) => Math.abs(Date.parse(r.due_at) - Date.now()) < 7 * 86_400_000)).toBe(true)
     expect(nextSteps.map((n) => n.project_id)).toEqual([SALT])
     const quiet = store.projects.filter((p) => p.last_change_at && Date.now() - Date.parse(p.last_change_at) >= 20 * 86_400_000)
@@ -161,5 +163,77 @@ describe('edits stay in memory and are said on the live signal', () => {
     const member = as('member').api
     expect((await admin.listPipelineDeals()).length).toBeGreaterThan(0)
     expect((await member.listPipelineDeals()).length).toBe(0)
+  })
+})
+
+describe('the database\'s own refusals (review round 1)', () => {
+  it('a client this person cannot see is not linked; the trash and its way back say the database\'s sentences', async () => {
+    const manager = as('manager')
+    await expect(manager.api.setProjectClient(P.acmeLaunch, C.zenith)).rejects.toThrow('That client cannot be linked to this project.')
+    expect(manager.fx.pipeline.maySeeClient(C.acme)).toBe(true)
+    expect(manager.fx.pipeline.maySeeClient(C.zenith)).toBe(false)
+    await expect(manager.api.restoreClient(C.zenith)).rejects.toThrow('Only an admin of the company can take a client out of the Trash.')
+    const admin = as().api
+    await admin.trashClient(C.zenith)
+    await expect(admin.trashClient(C.zenith)).rejects.toThrow('That client is not in the company, or is already in the Trash.')
+  })
+
+  it('the one-time button links exact spellings and leaves another spelling to link by hand', async () => {
+    const { api, store } = as()
+    store.projects.find((p) => p.id === P.studioReel).client_name = 'acme'
+    const lone = { ...store.projects.find((p) => p.id === P.studioReel), id: 'f1c70000-0003-4000-8000-000000000199', title: 'Night shoot', client_name: 'Acme Outdoor' }
+    store.projects.push(lone)
+    const answer = await api.clientsFromProjectNames()
+    expect(answer).toEqual({ created: 1, linked: 1, toLinkByHand: [{ name: 'acme', projects: 1 }] })
+    expect(store.projects.find((p) => p.id === lone.id).client_id).toBeTruthy()
+    expect(store.projects.find((p) => p.id === P.studioReel).client_id).toBeNull()
+  })
+})
+
+describe('each client\'s projects for a person who is not an admin (her answer)', () => {
+  it('the manager lists and counts only Acme\'s project they manage, though they can open the other', async () => {
+    const { api, fx } = as('manager')
+    const seats = await api.listMyManagerSeats(fx.permissions.userId, fx.permissions.workspaceId)
+    expect(seats).toContain(P.acmeLaunch)
+    expect(seats).not.toContain(P.acmeStorefront)
+    expect(await api.getProjectSales(P.acmeStorefront)).not.toBeNull()
+    expect((await api.listClientProjects(C.acme, seats)).map((p) => p.id)).toEqual([P.acmeLaunch])
+    expect((await api.countClientProjects(seats))[C.acme]).toBe(1)
+    // Asked without a list (what an admin asks): every one this person can open.
+    expect((await api.listClientProjects(C.acme)).map((p) => p.id).sort()).toEqual([P.acmeLaunch, P.acmeStorefront].sort())
+  })
+})
+
+describe("the person's reminders, as the database lets them read them (0146)", () => {
+  it("the admin reads all three; the manager not the one about Zenith, a client they cannot see", () => {
+    expect(as().fx.pipeline.world.reminders).toHaveLength(3)
+    const bodies = as("manager").fx.pipeline.world.reminders.map((r) => r.body)
+    expect(bodies).not.toContain("Send Zenith the final invoice")
+    expect(bodies).toContain("Call Sam at Acme about the storefront bid")
+  })
+})
+
+describe("the database's codes, and the one-time button's own rules (review round 2)", () => {
+  it("each refusal carries the database's code", async () => {
+    const manager = as("manager")
+    await expect(manager.api.setProjectClient(P.acmeLaunch, C.zenith)).rejects.toMatchObject({ code: "42501" })
+    await expect(manager.api.restoreClient(C.zenith)).rejects.toMatchObject({ code: "42501" })
+    await expect(manager.api.clientsFromProjectNames()).rejects.toMatchObject({ code: "42501", message: "Only an admin of the company can make client records from the projects' names." })
+    const admin = as().api
+    await admin.trashClient(C.zenith)
+    await expect(admin.trashClient(C.zenith)).rejects.toMatchObject({ code: "22023" })
+  })
+
+  it("the spelling most projects use, a private project left alone, another spacing left to link by hand", async () => {
+    const { api, store, fx } = as()
+    const base = store.projects.find((p) => p.id === P.studioReel)
+    const mk = (n, name, extra = {}) => ({ ...base, id: "f1c70000-0003-4000-8000-0000000002" + String(n).padStart(2, "0"), title: "Nova " + n, client_id: null, client_name: name, is_private: false, ...extra })
+    store.projects.push(mk(1, "Nova"), mk(2, "NOVA"), mk(3, "NOVA"), mk(4, "NOVA "), mk(5, "Nova", { is_private: true }))
+    const answer = await api.clientsFromProjectNames()
+    expect(answer.created).toBe(1)
+    expect(answer.linked).toBe(2)
+    expect(fx.pipeline.world.clients.some((c) => c.name === "NOVA" && !c.deleted_at)).toBe(true)
+    expect(answer.toLinkByHand).toEqual([{ name: "NOVA ", projects: 1 }, { name: "Nova", projects: 1 }])
+    expect(store.projects.find((p) => p.title === "Nova 5").client_id).toBeNull()
   })
 })
