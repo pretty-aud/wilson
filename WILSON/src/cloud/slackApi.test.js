@@ -154,3 +154,16 @@ describe('nothing else of the Slack side can reach the network', () => {
     }
   })
 })
+
+describe('review round 1: exactly 1', () => {
+  it('" 1" and "1\n" do not switch Slack on', async () => {
+    const { fn } = fakeSlackFetch()
+    vi.stubGlobal('fetch', fn)
+    for (const v of [' 1', '1\n', '1 ', '01']) {
+      vi.stubEnv('WILSON_SLACK_LIVE', v)
+      expect(slackLive()).toBe(false)
+      await expect(makeSlackApi(TOKEN, liveSlackHttp()).authTest()).rejects.toMatchObject({ code: 'not_live' })
+    }
+    expect(fn).not.toHaveBeenCalled()
+  })
+})

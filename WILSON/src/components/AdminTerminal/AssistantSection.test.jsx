@@ -16,6 +16,12 @@ import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-li
 
 vi.mock('../../cloud/auth/supabaseClient', () => ({ supabase: {}, hydrateSupabase: async () => {} }))
 vi.mock('../../tools/rabbit_v0.1.0/state/RabbitProvider', () => ({ useRabbit: () => ({}) }))
+// The company notes page itself is the notes folder's (its own tests): here,
+// only when the section draws it.
+const companyNotesDrawn = vi.hoisted(() => ({ count: 0 }))
+vi.mock('../../pipeline/notes/CompanyNotes', () => ({
+  CompanyNotes: () => { companyNotesDrawn.count++; return <p>The company page</p> },
+}))
 
 const perms = vi.hoisted(() => ({ current: { ready: true, role: 'admin', workspaceId: 'w-1' } }))
 vi.mock('../../permissions', () => ({ usePermissions: () => perms.current }))
@@ -99,6 +105,38 @@ describe('who sees the section', () => {
     expect(api.usage).toHaveBeenCalledTimes(1)
     expect(slack.calls).toBeGreaterThan(0)
     expect(item.getAttribute('data-active')).toBe('true')
+  })
+})
+
+describe('a change made elsewhere', () => {
+  it('🚨 coming back into view reads again, without the grey rows, and shows the new number', async () => {
+    const { rerender } = render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    await screen.findByLabelText('Quiet after')
+    expect(api.load).toHaveBeenCalledTimes(1)
+    rerender(<AssistantSection isActive={false} workspaceId="w-1" wm={wm} />)
+    // Changed from the Pipeline meanwhile.
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, quiet_days: 30 } }))
+    rerender(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    await waitFor(() => expect(screen.getByLabelText('Quiet after').value).toBe('30'))
+    expect(api.load).toHaveBeenCalledTimes(1)
+  })
+
+  it('🚨 the window coming back into focus reads again', async () => {
+    render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    await screen.findByLabelText('Quiet after')
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, quiet_days: 7 } }))
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(screen.getByLabelText('Quiet after').value).toBe('7'))
+  })
+
+  it('🚨 after such a read, the old number can be chosen and is saved', async () => {
+    render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    await screen.findByLabelText('Quiet after')
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, quiet_days: 30 } }))
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(screen.getByLabelText('Quiet after').value).toBe('30'))
+    fireEvent.change(screen.getByLabelText('Quiet after'), { target: { value: '14' } })
+    await waitFor(() => expect(api.save).toHaveBeenCalledWith('w-1', { quiet_days: 14 }))
   })
 })
 
@@ -219,6 +257,17 @@ describe('each card says what it is doing', () => {
     api.usage = vi.fn(async () => ({ ok: false, words: 'The assistant’s usage could not be read.' }))
     render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
     expect(await screen.findByText('The assistant’s usage could not be read.')).toBeTruthy()
+  })
+
+  it('opens the company notes page on the section\'s first opening, not before, and keeps it', async () => {
+    companyNotesDrawn.count = 0
+    const view = render(<AssistantSection isActive={false} workspaceId="w-1" wm={wm} />)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(companyNotesDrawn.count).toBe(0)
+    view.rerender(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    expect(await screen.findByText('The company page')).toBeTruthy()
+    view.rerender(<AssistantSection isActive={false} workspaceId="w-1" wm={wm} />)
+    expect(screen.getByText('The company page')).toBeTruthy()
   })
 
   it('carries the company notes page in its card (the Notes update mounted it)', async () => {

@@ -20,12 +20,16 @@
 //   The AI memory       not taken back here: the tab is read only
 //   R.A.B.B.I.T.'s kinds  through R.A.B.B.I.T.'s own revert, as the drawer
 //                       does; on a project row, the client and the stage
-//                       go straight to the row (the money rule's columns).
-//                       A client's name alone is not taken back here: on a
-//                       linked project it follows its client.
+//                       go straight to the row (the money rule's columns),
+//                       and the other fields are read back first (`check`):
+//                       each must still hold what the change wrote. A
+//                       client's name alone is put back only while the
+//                       project has no client; the budget's total follows
+//                       its lines and is not put back.
 // =============================================================================
 
 import { softDeleteTransition } from '../../tools/rabbit_v0.1.0/components/editHistoryFormat'
+import { EXCLUDED_FIELDS } from '../../tools/rabbit_v0.1.0/components/editHistoryRevert'
 import { NOTES_KINDS } from './historyKinds'
 
 // Never sent on a write (the contract): the database fills them.
@@ -48,7 +52,25 @@ const TABLES = {
 // the project's money audience changes them).
 const SALES_FIELDS = new Set(['client_id', 'client_name', 'sales_stage'])
 
+// A project's columns R.A.B.B.I.T.'s revert never writes back (its own rule),
+// and the budget's total, which follows the budget's lines.
+const PROJECT_LEFT = new Set([...EXCLUDED_FIELDS, 'budget_total'])
+
+const NAME_REFUSAL = 'That name could not be put back: it was changed again since, the project now has a client (its name follows the client), or you may not change it.'
+
 const unsupported = (reason) => ({ kind: 'unsupported', reason })
+
+// What R.A.B.B.I.T.'s revert of these fields must find first: each still
+// holding what the change wrote. null when it puts nothing back.
+function checkOf(id, diff) {
+  const expect = {}
+  for (const [k, cell] of Object.entries(diff)) {
+    if (PROJECT_LEFT.has(k) || NEVER_SEND.has(k)) continue
+    if (!cell || typeof cell !== 'object' || !('old' in cell)) continue
+    expect[k] = 'new' in cell ? cell.new : null
+  }
+  return Object.keys(expect).length ? { id, expect } : null
+}
 
 // Each changed field back to its old value, and what it must still hold.
 function inverse(diff) {
@@ -71,8 +93,10 @@ function inverse(diff) {
  *   { kind: 'remove', table, id }
  *   { kind: 'recreate', table, row }
  *   { kind: 'client', fn: 'client_trash' | 'client_restore', id }
- *   { kind: 'project-sales', id, patch, expect, rest }   rest: R.A.B.B.I.T.'s entry for the other fields, or null
- *   { kind: 'rabbit', entry }                            R.A.B.B.I.T.'s own revert of `entry`, as the drawer
+ *   { kind: 'project-sales', id, patch, expect, rest, restCheck, refusal }
+ *        rest: R.A.B.B.I.T.'s entry for the other fields, or null; restCheck: what they must hold first
+ *   { kind: 'rabbit', entry, check }                     R.A.B.B.I.T.'s own revert of `entry`, as the drawer;
+ *        check { id, expect }: a project's fields read back first, or null
  *   { kind: 'noop' } | { kind: 'unsupported', reason }
  */
 export function planPipelineRevert(entry, { pageKind = null } = {}) {
@@ -97,24 +121,32 @@ export function planPipelineRevert(entry, { pageKind = null } = {}) {
   }
 
   if (table === 'projects') {
-    if (entry.action !== 'update' || softDeleteTransition(entry)) return { kind: 'rabbit', entry }
+    if (entry.action !== 'update' || softDeleteTransition(entry)) return { kind: 'rabbit', entry, check: null }
     const diff = entry.diff || {}
-    // A client's name changed with no change of client: the name of a linked
-    // project follows its client, so it is not put back from here.
-    const nameOnly = 'client_name' in diff && !('client_id' in diff)
     const salesDiff = {}
     const restDiff = {}
     for (const [k, cell] of Object.entries(diff)) {
-      if (nameOnly && k === 'client_name') continue
+      if (k === 'budget_total') continue
       if (SALES_FIELDS.has(k)) salesDiff[k] = cell
       else restDiff[k] = cell
     }
     const sales = inverse(salesDiff)
-    const restLeft = Object.keys(inverse(restDiff).patch).length > 0
-    const rest = restLeft ? { ...entry, diff: restDiff } : null
-    if (Object.keys(sales.patch).length) return { kind: 'project-sales', id, patch: sales.patch, expect: sales.expect, rest }
-    if (rest) return { kind: 'rabbit', entry: rest }
-    return nameOnly ? unsupported('the client\'s name follows the client: rename the client to change it') : { kind: 'rabbit', entry }
+    // The client's name alone: a project with no client keeps a name of its
+    // own, put back while it still has no client; a linked project's name
+    // follows its client, and the write finds no row.
+    const nameOnly = 'client_name' in sales.patch && !('client_id' in diff)
+    if (nameOnly) sales.expect.client_id = null
+    // With the client changed too, the name may have followed a rename of
+    // that client since: the client's id says whether the change still holds.
+    else delete sales.expect.client_name
+    const restCheck = checkOf(id, restDiff)
+    const rest = restCheck ? { ...entry, diff: restDiff } : null
+    if (Object.keys(sales.patch).length) {
+      return { kind: 'project-sales', id, patch: sales.patch, expect: sales.expect, rest, restCheck, refusal: nameOnly ? NAME_REFUSAL : null }
+    }
+    if (rest) return { kind: 'rabbit', entry: rest, check: restCheck }
+    if ('budget_total' in diff) return unsupported('the budget total follows the budget\'s lines')
+    return { kind: 'rabbit', entry, check: null }
   }
 
   const caps = TABLES[table]

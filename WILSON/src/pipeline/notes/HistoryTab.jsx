@@ -95,13 +95,15 @@ export function HistoryTab({
       case 'rabbit': return mayRabbit && canRevertEntry(plan.entry)
       case 'project-sales': return mayDeal && (!plan.rest || (mayRabbit && canRevertEntry(plan.rest)))
       case 'client': return isAdmin
-      case 'notes': return kind === 'project' ? readsNotes : isAdmin
+      // Only a page known to be the Notes: until the pages are read, an AI
+      // memory change is not told apart from it.
+      case 'notes': return pageKinds.get(entry.entity_id) === 'shared' && (kind === 'project' ? readsNotes : isAdmin)
       case 'patch':
       case 'remove':
       case 'recreate': return kind === 'project' ? mayDeal : isAdmin
       default: return false
     }
-  }, [planOf, mayRabbit, mayDeal, isAdmin, kind, readsNotes])
+  }, [planOf, pageKinds, mayRabbit, mayDeal, isAdmin, kind, readsNotes])
 
   const onRevert = useCallback(async (entry) => {
     if (revertingId != null) return
@@ -109,6 +111,10 @@ export function HistoryTab({
     setRevertError(null)
     try {
       const plan = planOf(entry)
+      // The fields R.A.B.B.I.T.'s revert writes back are read first: each must
+      // still hold what the change wrote, or nothing is written at all.
+      const check = plan.kind === 'rabbit' ? plan.check : plan.kind === 'project-sales' ? plan.restCheck : null
+      if (check) await api.checkProjectUnchanged(check)
       if (plan.kind === 'rabbit') {
         await rabbitRevert(plan.entry)
       } else {

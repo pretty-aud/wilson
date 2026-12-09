@@ -22,7 +22,7 @@ import { notesHere, NOTES_NEED_CLOUD } from './notesHere'
 import { notesApi } from './notesApi'
 
 const mayKeep = (perms) => !!perms?.ready && (perms.role === 'admin' || perms.role === 'manager')
-const ASKING = { ready: false, ok: false, error: null }
+const ASKING = { ws: null, ready: false, ok: false, error: null }
 
 export function CompanyNotes({ api = notesApi, nameOf = null, describe = true }) {
   const perms = usePermissions()
@@ -38,15 +38,16 @@ export function CompanyNotes({ api = notesApi, nameOf = null, describe = true })
     let live = true
     setGate(ASKING)
     Promise.resolve().then(() => api.canKeepCompanyNotes(ws)).then(
-      (ok) => { if (live) setGate({ ready: true, ok: ok === true, error: null }) },
-      (err) => { if (live) setGate({ ready: true, ok: false, error: err?.message || String(err) }) },
+      (ok) => { if (live) setGate({ ws, ready: true, ok: ok === true, error: null }) },
+      (err) => { if (live) setGate({ ws, ready: true, ok: false, error: err?.message || String(err) }) },
     )
     return () => { live = false }
   }, [api, ws, byToken, here])
 
   if (!byToken) return null
   if (!here) return <EmptyState compact title={NOTES_NEED_CLOUD} />
-  if (!gate.ready) return <Loading label="Opening notes" />
+  // An answer about another company is no answer about this one.
+  if (!gate.ready || gate.ws !== ws) return <Loading label="Opening notes" />
   if (gate.error) {
     return <p className="text-caption" style={{ color: 'var(--color-ink-3)' }}>Could not ask who may keep the company notes: {gate.error}</p>
   }

@@ -116,6 +116,9 @@ function CardState({ state, words, onRetry, rows = 2, quiet = false, children })
 }
 
 export default function AssistantSection({ isActive, workspaceId, wm }) {
+  // The company notes load on the section's first opening, as every card here.
+  const [opened, setOpened] = useState(!!isActive)
+  if (isActive && !opened) setOpened(true)
   const [settings, setSettings] = useState(null)
   const [state, setState] = useState('idle') // idle | loading | ready | error
   const [loadWords, setLoadWords] = useState(null)
@@ -126,33 +129,65 @@ export default function AssistantSection({ isActive, workspaceId, wm }) {
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
 
+  // What the server last answered (a read, or a save's answer): the quiet days control compares with it.
+  const [server, setServer] = useState(null)
+  // Only the newest read may write, and a change in flight drops a read that started before it.
+  const readSeq = useRef(0)
+  const changing = useRef(0)
+
   const load = useCallback(async () => {
     if (!workspaceId) return
+    const seq = ++readSeq.current
     setState('loading')
     const r = await loadAssistantSettings(workspaceId)
-    if (!mounted.current) return
-    if (r.ok) { setSettings(r.settings); setState('ready') } else { setLoadWords(r.words); setState('error') }
+    if (!mounted.current || seq !== readSeq.current) return
+    if (r.ok) { setSettings(r.settings); setServer(r.settings); setState('ready') } else { setLoadWords(r.words); setState('error') }
   }, [workspaceId])
 
+  // Read again without the grey rows: a change made elsewhere (the Pipeline's quiet days) shows here.
+  // A failed read again keeps what is on screen; nothing is read while a change is in flight.
+  const reread = useCallback(async () => {
+    if (!workspaceId || changing.current > 0) return
+    const seq = ++readSeq.current
+    const r = await loadAssistantSettings(workspaceId)
+    if (!mounted.current || seq !== readSeq.current || changing.current > 0 || !r.ok) return
+    setSettings(r.settings)
+    setServer(r.settings)
+    setState('ready')
+  }, [workspaceId])
+
+  // The first activation reads; coming back into view reads again (every section stays mounted).
   const loadedRef = useRef(false)
   useEffect(() => {
-    if (!isActive || loadedRef.current || !workspaceId) return
-    loadedRef.current = true
-    load()
-  }, [isActive, workspaceId, load])
+    if (!isActive || !workspaceId) return
+    if (!loadedRef.current) { loadedRef.current = true; load(); return }
+    reread()
+  }, [isActive, workspaceId, load, reread])
+  // …and so does the window coming back into focus while the section is open.
+  useEffect(() => {
+    if (!isActive) return
+    const onFocus = () => { if (loadedRef.current) reread() }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [isActive, reread])
 
   /** Show the change at once; on a refusal put the old values back and say why on that card. */
   const change = useCallback(async (card, patch) => {
     const keys = Object.keys(patch)
     const before = pick(settingsRef.current, keys)
+    changing.current += 1
+    readSeq.current += 1
     setSettings((s) => ({ ...s, ...patch }))
     setRefusals((r) => ({ ...r, [card]: null }))
     setBusy((b) => ({ ...b, [card]: true }))
     const r = await saveAssistantSettings(workspaceId, patch)
+    changing.current -= 1
     if (!mounted.current) return
     setBusy((b) => ({ ...b, [card]: false }))
     if (r.ok) {
-      setSettings((s) => ({ ...s, ...pick(r.settings, [...keys, 'assistant_on_by', 'assistant_on_at']) }))
+      const answered = pick(r.settings, [...keys, 'assistant_on_by', 'assistant_on_at'])
+      setSettings((s) => ({ ...s, ...answered }))
+      setServer((s) => ({ ...(s || {}), ...answered }))
     } else {
       setSettings((s) => ({ ...s, ...before }))
       setRefusals((x) => ({ ...x, [card]: r.words }))
@@ -245,7 +280,7 @@ export default function AssistantSection({ isActive, workspaceId, wm }) {
         <p className="at-card-desc">A current project with no change for this long is listed as quiet in the Pipeline.</p>
         <CardState state={state} words={loadWords} onRetry={load} rows={1} quiet>
           <Field label="Quiet after">
-            <QuietDaysControl value={s?.quiet_days ?? 14} onChange={(n) => change('quiet', { quiet_days: n })} disabled={!!busy.quiet} />
+            <QuietDaysControl value={s?.quiet_days ?? 14} saved={server?.quiet_days} onChange={(n) => change('quiet', { quiet_days: n })} disabled={!!busy.quiet} />
           </Field>
           {refusal('quiet')}
         </CardState>
@@ -254,11 +289,13 @@ export default function AssistantSection({ isActive, workspaceId, wm }) {
       {/* The company notes page: the Notes update's component (src/pipeline/notes/CompanyNotes.jsx). */}
       <Card title="Company notes">
         <p className="at-card-desc">The assistant reads this in every conversation and keeps it current.</p>
-        <LazyPart load={loadCompanyNotes} title="Company notes" waiting="Opening notes…">
-          {({ CompanyNotes }) => (
-            <CompanyNotes describe={false} nameOf={(id) => wm?.members?.find((m) => m.user_id === id)?.display_name || null} />
-          )}
-        </LazyPart>
+        {opened && (
+          <LazyPart load={loadCompanyNotes} title="Company notes" waiting="Opening notes…">
+            {({ CompanyNotes }) => (
+              <CompanyNotes describe={false} nameOf={(id) => wm?.members?.find((m) => m.user_id === id)?.display_name || null} />
+            )}
+          </LazyPart>
+        )}
       </Card>
 
       <UsageCard isActive={isActive} workspaceId={workspaceId} members={wm?.members} />

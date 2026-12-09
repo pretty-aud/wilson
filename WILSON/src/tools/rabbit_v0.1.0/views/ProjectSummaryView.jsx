@@ -183,6 +183,9 @@ export default function ProjectSummaryView() {
   // The notes panel belongs to the project it opened for: drawn only for it
   // (below), and shut when another project opens.
   useEffect(() => { setNotesFor(null) }, [project?.id])
+  // The project loading again (chosen again from the switcher) shuts the
+  // panel: it is not drawn while loading, and is not reopened on its own.
+  useEffect(() => { if (loading) setNotesFor(null) }, [loading])
 
   const allProjects = useMemo(() => {
     return Object.values(projectsIndex).sort((a, b) => {

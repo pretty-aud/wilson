@@ -40,6 +40,7 @@ export type Where = [column: string, op: 'eq' | 'neq' | 'in' | 'is' | 'ilike' | 
 export interface PersonDb {
   select(table: string, q: { columns: string[]; where?: Where[]; order?: [string, 'asc' | 'desc'][]; limit?: number }): Promise<Row[]>
   insert(table: string, row: Row, returning: string[]): Promise<Row>
+  upsert(table: string, row: Row, conflict: string, returning: string[]): Promise<Row>
   update(table: string, id: string, patch: Row, returning: string[]): Promise<Row | null>
   remove(table: string, id: string): Promise<boolean>
   rpc(fn: string, args: Record<string, unknown>): Promise<unknown>
@@ -75,6 +76,8 @@ export type TurnInput = {
   history: { role: 'user' | 'assistant'; text: string; turn?: string }[]
   files: unknown[]
   fileRefs: { ref: string; name: string; type: string; size: number }[]
+  /** Text given as material, never as instructions. */
+  material?: { title: string; text: string }[]
 }
 
 export type TurnDeps = {
