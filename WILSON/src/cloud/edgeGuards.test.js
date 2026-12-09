@@ -960,6 +960,9 @@ describe('OPTIONS and GET, every function', () => {
     ['storage-presign', 200, PLAIN_405],
     ['storage-read-urls', 200, PLAIN_405],
     ['storage-secret', 200, PLAIN_405],
+    // slack-settings answers OPTIONS as storage-secret does (its shape). slack-events is not here: Slack, not a
+    // browser, calls it, so it answers no preflight (405, plain text: slackEvents.test.js).
+    ['slack-settings', 200, PLAIN_405],
   ]
 
   it.each(TABLE)('%s', async (name, optionsStatus, getAnswer) => {
