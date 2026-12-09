@@ -676,3 +676,17 @@ describe('review round 2', () => {
     expect(r.kept).toEqual([expect.objectContaining({ reason: 'changed_since' })])
   })
 })
+
+describe("the Pipeline reads past the server's 1,000-row cap (build 3's review)", () => {
+  it('1,005 more deals are all read, in pages of 1,000 by id', async () => {
+    for (let i = 0; i < 1005; i++) {
+      const id = `d7000000-0000-4000-8000-${String(i).padStart(12, '0')}`
+      world.tables.projects.push({ ...world.tables.projects[0], id, title: `Bulk ${i}`, sales_stage: 'bidding', is_private: false, personal_owner_id: null })
+      world.tables.project_deals.push({ id: `d8000000-0000-4000-8000-${String(i).padStart(12, '0')}`, project_id: id, bid_budget: 1, actual_budget: null, award_chance: null })
+    }
+    const t = turn(world, P.kim, PLACES.app, { pipeline: (input) => ({ headline: { deals: input.deals.length } }) })
+    const r = await t.call('sales_overview', {})
+    expect(r.headline.deals).toBe(1006)
+    expect(t.db.log.filter(([verb, table]) => verb === 'select' && table === 'project_deals')).toHaveLength(2)
+  })
+})

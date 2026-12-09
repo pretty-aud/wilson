@@ -21,7 +21,7 @@
 import type { Who } from './who.ts'
 
 export type Row = Record<string, unknown>
-export type WhereOp = 'eq' | 'neq' | 'in' | 'is' | 'ilike' | 'gte' | 'lte' | 'lt'
+export type WhereOp = 'eq' | 'neq' | 'in' | 'is' | 'ilike' | 'gt' | 'gte' | 'lte' | 'lt'
 export type Where = [column: string, op: WhereOp, value: unknown]
 
 export interface PersonDb {
