@@ -34,11 +34,6 @@ export const CHAT_WORDS = Object.freeze({
   undoing: 'Taking it back...',
 })
 
-/** "1 change saved." / "3 changes saved." */
-export function savedWords(n) {
-  return `${n} ${n === 1 ? 'change' : 'changes'} saved.`
-}
-
 /** What is open on screen, for "this project": R.A.B.B.I.T.'s project, or a Pipeline panel. */
 export function openItemFor({ page, rabbitProjectId, pipelineItem } = {}) {
   if (page === 'rabbit' && rabbitProjectId) return { kind: 'projects', id: rabbitProjectId }

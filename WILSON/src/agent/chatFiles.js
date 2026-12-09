@@ -17,7 +17,7 @@ import { supabase } from '../cloud/auth/supabaseClient'
 import { callEdgeFunction } from '../cloud/edgeFunctions'
 import {
   CHAT_FILES_BUCKET, CHAT_FILE_LIMITS, chatFileKind, chatFileKindOfBytes, chatFilePath,
-  chatFileRefusal, chatFilesRefusal, chatFileWords,
+  chatFileRefusal, chatFilesRefusal, chatFileWords, cutChatText,
 } from '../../supabase/functions/_shared/chatFileLimits.ts'
 
 const newId = () => globalThis.crypto.randomUUID()
@@ -50,7 +50,7 @@ export async function readChatFile(file) {
   // A text file cannot hold more characters than bytes: only a large one is read.
   let cut = false
   if (kind.cls === 'text' && size > CHAT_FILE_LIMITS.textChars) {
-    cut = (await file.text()).length > CHAT_FILE_LIMITS.textChars
+    cut = cutChatText(await file.text()).cut
   }
   return { kind, cut }
 }
@@ -62,9 +62,15 @@ export async function readChatFile(file) {
 export async function uploadChatFile({ userId, conversation, file, kind, client = supabase }) {
   const path = chatFilePath(userId, conversation, newId(), kind)
   const name = String(file?.name || 'This file')
+  // storage-js sends a File as a multipart part typed by the File itself and
+  // ignores contentType for it, and browsers type files their own way (a .csv
+  // from a machine with Excel arrives as application/vnd.ms-excel). So the
+  // body is the file's bytes under the kind's own type, which the bucket and
+  // its write rule expect.
+  const body = typeof file?.slice === 'function' ? file.slice(0, file.size, kind.type) : file
   let answer
   try {
-    answer = await client.storage.from(CHAT_FILES_BUCKET).upload(path, file, {
+    answer = await client.storage.from(CHAT_FILES_BUCKET).upload(path, body, {
       contentType: kind.type, upsert: false, cacheControl: '0',
     })
   } catch {
@@ -95,9 +101,6 @@ export function pingChatFilesSweep({ now = Date.now(), call = callEdgeFunction }
   Promise.resolve(call('assistant-files-sweep', {}, { timeoutMs: 30000 })).catch(() => {})
   return true
 }
-
-/** For tests: forget the last sweep. */
-export function resetChatFilesSweepClock() { lastSweep = -Infinity }
 
 /**
  * The chips of the message being written.
@@ -147,7 +150,10 @@ export function useChatFiles({ userId, conversation, enabled, deps }) {
         let got
         try { got = await read(file) } catch { got = { refused: { message: uploadFailedWords(chip.name) } } }
         if (!alive(chip.id)) return
-        if (got.refused) { patch(chip.id, { status: 'refused', message: got.refused.message }); return }
+        if (got.refused || !got.kind) {
+          patch(chip.id, { status: 'refused', message: got.refused?.message || chatFileWords().wrongKind(chip.name) })
+          return
+        }
         const ready = { ...chip, kind: got.kind, cut: !!got.cut }
         patch(chip.id, { kind: got.kind, cut: !!got.cut })
         await send(ready)

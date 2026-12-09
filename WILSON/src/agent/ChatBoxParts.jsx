@@ -9,7 +9,14 @@
 import { useRef } from 'react'
 import { Paperclip, X, RotateCw, FileText } from 'lucide-react'
 import { CHAT_FILE_ACCEPT, chatFileSize, chatFileWords } from '../../supabase/functions/_shared/chatFileLimits.ts'
-import { savedWords } from './useAssistantChat'
+
+// Nothing here imports the client of the server or the database: the panel
+// that draws these parts loads with the pet, on every page.
+
+/** "1 change saved." / "3 changes saved." */
+export function savedWords(n) {
+  return `${n} ${n === 1 ? 'change' : 'changes'} saved.`
+}
 
 const DANGER = (dark) => (dark ? '#fca5a5' : '#991b1b')
 
