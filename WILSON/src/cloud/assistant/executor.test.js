@@ -242,6 +242,11 @@ describe('writing as each person', () => {
     expect(await turn(world, P.kim).call('get_item', { kind: 'projects', id: IDS.secret })).toMatchObject({ kind: 'projects' })
     expect(await turn(world, P.kim, PLACES.leadsOpen).call('get_item', { kind: 'projects', id: IDS.secret })).toMatchObject({ refused: 'not_found' })
     expect(await turn(world, P.lee).call('get_item', { kind: 'projects', id: IDS.secret })).toMatchObject({ refused: 'not_found' })
+    // Paths that rest on the verdict alone (no item lookup of their own): the private project's
+    // shared notes and its history are not found in an open leads channel either.
+    const leads = turn(world, P.kim, PLACES.leadsOpen)
+    expect(await leads.call('shared_notes', { page: 'project', id: IDS.secret, action: 'read' })).toMatchObject({ refused: 'not_found' })
+    expect(await leads.call('history', { project: IDS.secret })).toMatchObject({ refused: 'not_found' })
   })
 
   it('a linked channel reaches only its own projects', async () => {
