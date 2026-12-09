@@ -258,11 +258,17 @@ export default function PetCompanion({
                         </div>
                       )
                     }
+                    // The markdown trims each piece of text, so a link takes its spaces from the raw
+                    // text beside it: "Salt Hours." keeps its full stop against the name.
+                    const spaced = (pi, side) => {
+                      const next = navParts[pi + side]
+                      return next?.type === 'text' && (side < 0 ? /\s$/ : /^\s/).test(next.value) ? ' ' : ''
+                    }
                     return (
                       <div className="companion-chat-md">
                         {navParts.map((part, pi) =>
                           part.type === 'link' ? (
-                            <span key={pi}>{' '}<button onClick={() => onNavigateLink?.(part.nav)} className="underline underline-offset-2 hover:opacity-70 transition-colors font-bold cursor-pointer inline" style={{ color: isDarkPage ? '#fb923c' : '#7c2d12' }}>{part.label}</button>{' '}</span>
+                            <span key={pi}>{spaced(pi, -1)}<button onClick={() => onNavigateLink?.(part.nav)} className="underline underline-offset-2 hover:opacity-70 transition-colors font-bold cursor-pointer inline" style={{ color: isDarkPage ? '#fb923c' : '#7c2d12' }}>{part.label}</button>{spaced(pi, 1)}</span>
                           ) : (
                             <ReactMarkdown key={pi} remarkPlugins={[remarkGfm]} components={{ ...mdComponents, p: ({ children }) => <span>{children}</span> }} {...noPictures}>{part.value}</ReactMarkdown>
                           )

@@ -266,4 +266,13 @@ describe('under a reply', () => {
     panel({ messages: [{ id: 'u', role: 'user', content: 'hi' }, reply({})] })
     expect(document.querySelectorAll('svg.lucide-thumbs-up').length).toBe(0)
   })
+
+  it('a link keeps the spaces of the text beside it: none before a full stop', () => {
+    const P = 'f1c70000-0003-4000-8000-000000000001'
+    panel({ messages: [{ id: 'u', role: 'user', content: 'hi' }, reply({ content: `I could not change [[nav:project:${P}|Billboard]]. Ask [[nav:pipeline|the Pipeline]] (or [[nav:client:${P}|Acme]]) first.` })] })
+    const text = document.querySelector('.companion-chat-md').textContent
+    // Run against the old drawing (a space on both sides of every link), this read
+    // "I could not change Billboard . Ask the Pipeline (or Acme ) first." and failed.
+    expect(text).toContain('I could not change Billboard. Ask the Pipeline (or Acme) first.')
+  })
 })
