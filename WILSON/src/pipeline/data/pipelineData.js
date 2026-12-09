@@ -124,6 +124,18 @@ export function createPipelineData({ getClient }) {
       return gate('can_access_project_deal', { p_project: projectId })
     },
 
+    /**
+     * The projects this person holds the manager seat on (not money: which
+     * seats are theirs). Someone with none, and no admin, is in no project's
+     * money audience, so no money is asked for them at all.
+     */
+    async listMyManagerSeats(userId) {
+      if (!userId) return []
+      const client = await db()
+      const list = await rows(client.from('project_members').select('project_id').eq('user_id', userId).eq('project_role', 'manager'))
+      return list.map(r => r.project_id).filter(Boolean)
+    },
+
     // ── Clients ──────────────────────────────────────────────────────────────
 
     async listClients() {
@@ -402,7 +414,7 @@ export function createPipelineData({ getClient }) {
 
 /** The method names every data module answers to (the fake's too). */
 export const PIPELINE_DATA_METHODS = Object.freeze([
-  'canOpenPipeline', 'canAccessProjectDeal',
+  'canOpenPipeline', 'canAccessProjectDeal', 'listMyManagerSeats',
   'listClients', 'createClient', 'updateClient', 'trashClient', 'restoreClient', 'listTrashedClients', 'clientsFromProjectNames',
   'getProjectSales', 'listClientProjects', 'countClientProjects', 'setProjectClient', 'setProjectStage',
   'getDeal', 'listDealsFor', 'listPipelineDeals', 'saveDeal',

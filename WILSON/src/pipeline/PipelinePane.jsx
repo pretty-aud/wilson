@@ -16,6 +16,7 @@ import { usePermissions } from '../permissions/usePermissions'
 import { usePipelineData } from './data/PipelineDataContext'
 import { PipelinePanelsContext, PipelineLiveContext } from './PipelinePanels'
 import { OPEN_PIPELINE, takePendingPipeline } from './openPipeline'
+import PipelineOverview from './overview/PipelineOverview'
 import ClientsView from './clients/ClientsView'
 import { ClientPanel } from './panels/ClientPanel'
 import { ProjectPanel } from './panels/ProjectPanel'
@@ -23,6 +24,7 @@ import { CompanyNotesButton, CompanyNotesPanel } from './notes/NotesPanel'
 import './pipeline.css'
 
 const VIEWS = [
+  { id: 'overview', label: 'Overview' },
   { id: 'clients', label: 'Clients' },
 ]
 
@@ -75,6 +77,7 @@ export default function PipelinePane({ shown = true }) {
             <div className="ml-auto"><CompanyNotesButton onOpen={() => setPanel({ kind: 'company' })} /></div>
           </div>
           <div className="pipe-pane-body" id={PANE_ID} role="tabpanel" aria-label={`${current.label} view`}>
+            {current.id === 'overview' && <PipelineOverview shown={shown} />}
             {current.id === 'clients' && <ClientsView shown={shown} />}
           </div>
         </div>

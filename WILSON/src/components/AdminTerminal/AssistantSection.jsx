@@ -196,7 +196,7 @@ export default function AssistantSection({ isActive, workspaceId, wm }) {
         </CardState>
       </Card>
 
-      <AssistantSlackCards isActive={isActive} />
+      <AssistantSlackCards isActive={isActive} members={wm?.members} />
 
       <Card title="Briefs">
         <p className="at-card-desc">A daily or weekly summary of every deal, for admins only.</p>

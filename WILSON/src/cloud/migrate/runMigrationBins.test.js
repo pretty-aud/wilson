@@ -577,6 +577,7 @@ const {
   KEY_DATES_PHASE_LET_GO, FILE_LINKS_LET_GO, EDITS_CHAIN_TAKEN, STATUS_NOT_IN_CLOUD, VALUES_NOT_IN_CLOUD,
   REMOVED_SINCE_LAST_RUN, MONEY_GATE_LEFT, RECEIPTS_GATED, SET_ASIDE_AGAIN, RECORD_NOT_KEPT, TASK_LINKS_ON_GONE_TASKS, ROW_LINKS_LET_GO, removedWords,
   PROJECT_NOT_OURS, LINE_PCTS_LEFT_OUT, ACTUALS_TAKEN, RATES_TAKEN, RECEIPTS_LEFT_OPEN, RECEIPTS_STRANDED, FILES_LEFT_AT_TOP, FILES_IN_CLOUD_BIN,
+  BID_BUDGET_NOT_CARRIED,
 } = await import('./runMigration')
 const { rekeyFileBodyAvailable, REKEY_ABSENT, resetSupabaseAdapter } = await import('../../tools/rabbit_v0.1.0/adapters/supabaseAdapter')
 const { pathKey } = await import('./binsMigration')
@@ -1747,19 +1748,20 @@ describe('M1: the cloud\'s refusals the runner meets no more (measured on wilson
     expect(lines).toContain(`  ${VALUES_NOT_IN_CLOUD(1, ['producer'])}`)
   })
 
-  it('a number past its column\'s room (a budget in yen past ten billion), a whole number past INTEGER\'s and a word for a number are left out and named in the settings\' words; the project lands (review round 2)', async () => {
+  it('a number past its column\'s room, a whole number past INTEGER\'s and a word for a number are left out and named in the settings\' words; the project lands (review round 2); a budget in yen past ten billion goes to its deal (the old Budget amount is the bid budget)', async () => {
     expect((await fake.client.from('projects').insert({ id: 'p-x', title: 'x', workspace_id: WS, budget_total: 1e10 })).error).toMatchObject({ code: '22003' })
     const b = desktopFixtures()
     b.project = { ...b.project, budget_currency: 'JPY', budget_total: 12000000000, scene_digits: 3e9, fps: 'fast' }
     serve([b])
-    const words = ['targeted budget total', 'scene digits', 'frames per second']
+    const words = ['scene digits', 'frames per second']
     const dryLines = []
     await runMigration({ workspaceId: WS, dryRun: true, locations: SALT_LOCATIONS, onProgress: (m) => dryLines.push(m) })
     expect(dryLines).toContain(`  ${VALUES_NOT_IN_CLOUD(1, words)}`)
     const report = await runMigration({ workspaceId: WS, locations: SALT_LOCATIONS })
     expect(report.projects.inserted).toBe(1)
     for (const k of ['budget_total', 'scene_digits', 'fps']) expect(ins('projects')[0], k).not.toHaveProperty(k)
-    expect(report.projectsLeftAtHome).toMatchObject({ withValues: 1, values: { 'targeted budget total': 1, 'scene digits': 1, 'frames per second': 1 } })
+    expect(report.projectsLeftAtHome).toMatchObject({ withValues: 1, values: { 'scene digits': 1, 'frames per second': 1 } })
+    expect(ins('project_deals')).toEqual([{ project_id: b.project.id, bid_budget: 12000000000 }])
     expect(VALUES_NOT_IN_CLOUD(1, ['frames per second'])).toBe('1 project has a value the cloud cannot hold (frames per second): left out, so the field is empty or at the cloud\'s default')
   })
 
@@ -1854,6 +1856,69 @@ describe('M1: the cloud\'s refusals the runner meets no more (measured on wilson
 // default would make it 0. A typed 0 goes up as 0; with the fee off nothing is
 // filled in (the default applies, and switching it on fills 20). Read from
 // the code, not measured on wilson-dev.
+describe('the old Budget amount moves as the bid budget of the new project\'s deal', () => {
+  // Read as the bid budget (the working reading of the owner's answer, asked
+  // to confirm): money, so it never goes into the project row.
+  const zenith = () => {
+    const b = desktopFixtures()
+    b.project = { ...b.project, title: 'Zenith', budget_currency: 'USD', budget_total: 80000 }
+    return b
+  }
+  const NOT_CARRIED = 'The Budget amount of Zenith, 80,000 USD, could not be carried over. Type it as the bid budget.'
+
+  it('carried as bid_budget; the cloud project row never holds it', async () => {
+    const b = zenith()
+    serve([b])
+    const report = await runMigration({ workspaceId: WS, locations: SALT_LOCATIONS })
+    expect(report.projects.inserted).toBe(1)
+    expect(ins('projects')[0]).not.toHaveProperty('budget_total')
+    expect(ins('project_deals')).toEqual([{ project_id: b.project.id, bid_budget: 80000 }])
+    expect(report.bidBudgets).toEqual({ carried: 1, notCarried: 0 })
+    expect(report.errors.filter(e => e.scope === 'bid_budget')).toEqual([])
+  })
+
+  it('a deal the cloud refuses: said with the amount to type, and the project still arrives', async () => {
+    const b = zenith()
+    serve([b])
+    fake.state.failWith = (table) => (table === 'project_deals' ? { code: '42501', message: 'new row violates row-level security policy for table "project_deals"' } : null)
+    const lines = []
+    const report = await runMigration({ workspaceId: WS, locations: SALT_LOCATIONS, onProgress: (m) => lines.push(m) })
+    expect(report.projects.inserted).toBe(1)
+    expect(ins('projects')).toHaveLength(1)
+    expect(ins('projects')[0]).not.toHaveProperty('budget_total')
+    expect(BID_BUDGET_NOT_CARRIED('Zenith', '80,000', 'USD')).toBe(NOT_CARRIED)
+    expect(report.errors.filter(e => e.scope === 'bid_budget')).toEqual([{ scope: 'bid_budget', projectId: b.project.id, message: NOT_CARRIED }])
+    expect(lines).toContain(`  ${NOT_CARRIED}`)
+    expect(report.bidBudgets).toEqual({ carried: 0, notCarried: 1 })
+  })
+
+  it('a cloud with no deals yet: said the same way, and the project still arrives', async () => {
+    const b = zenith()
+    serve([b])
+    fake.state.failWith = (table) => (table === 'project_deals' ? { code: '42P01', message: 'relation "public.project_deals" does not exist' } : null)
+    const report = await runMigration({ workspaceId: WS, locations: SALT_LOCATIONS })
+    expect(report.projects.inserted).toBe(1)
+    expect(report.errors.filter(e => e.scope === 'bid_budget').map(e => e.message)).toEqual([NOT_CARRIED])
+  })
+
+  it('an amount the deal cannot hold is said as typed, and nothing is written for it', async () => {
+    const b = zenith()
+    b.project.budget_total = -5
+    serve([b])
+    const report = await runMigration({ workspaceId: WS, locations: SALT_LOCATIONS })
+    expect(report.projects.inserted).toBe(1)
+    expect(ins('project_deals')).toEqual([])
+    expect(report.errors.filter(e => e.scope === 'bid_budget').map(e => e.message)).toEqual(['The Budget amount of Zenith, -5 USD, could not be carried over. Type it as the bid budget.'])
+  })
+
+  it('a second run carries nothing again: the project is there, and its deal is the cloud\'s now', async () => {
+    serve([zenith()])
+    await runMigration({ workspaceId: WS, locations: SALT_LOCATIONS })
+    await runMigration({ workspaceId: WS, locations: SALT_LOCATIONS })
+    expect(ins('project_deals')).toHaveLength(1)
+  })
+})
+
 describe('F2: the agency fee\'s one default on the move', () => {
   it('a desktop project with the agency fee on and no percentage typed goes up at 20%, as every surface read it', () => {
     const p = { ...desktopFixtures().project, budget_agency_enabled: true }
