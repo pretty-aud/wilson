@@ -47,7 +47,9 @@ describe('assignmentsFromSeats', () => {
     expect(data.some(r => r.projects?.title === 'Personal space')).toBe(true)
     const titles = [...assignmentsFromSeats(data).values()].flat()
     expect(titles.length).toBeGreaterThan(0)
-    expect(new Set(titles)).toEqual(new Set(['Salt Hours']))
+    // Salt Hours and the Pipeline dataset's projects; never a personal space.
+    expect(titles).toContain('Salt Hours')
+    expect(titles).not.toContain('Personal space')
   })
 })
 

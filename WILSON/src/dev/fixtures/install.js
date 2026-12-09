@@ -10,7 +10,7 @@
 // =============================================================================
 
 import { installDevFixtures, devFixtures } from '../devFixtures'
-import { createStore, clone, now, findById, applyGameVariant, applyMemberVariant, applyWorkspaceManagerVariant, applyNetworkStorageVariant, applyMothTagsVariant, fixturePerson, fixtureVariant, binsFixtureMode, connectionFixtureMode, storageFixtureMode } from './store'
+import { createStore, clone, now, findById, applyGameVariant, applyMemberVariant, applyReviewerVariant, applyWorkspaceManagerVariant, applyNetworkStorageVariant, applyMothTagsVariant, fixturePerson, fixtureVariant, binsFixtureMode, connectionFixtureMode, storageFixtureMode } from './store'
 import { createRabbitFixturesAdapter } from './rabbitFixturesAdapter'
 import { createOtterFixturesHandler } from './otterFixturesRoutes'
 import { createGatewayFixtures, gatewayFixtureMode } from './gatewayFixtures'
@@ -20,6 +20,7 @@ import { createAIFileStoreFixture, aiFilesFixtureMode } from './aiFileStoreFixtu
 import { PERMISSIONS, PROFILE, WORKSPACE_ID } from './data/workspace'
 import { PROJECT } from './data/project'
 import { createNotesFixtures } from './notesFixtures'
+import { createPipelineFixtures, seedPipelineWorld } from './pipelineFixtures'
 import { createAssistantFixtures } from './assistantFixtures'
 import { BUILTIN } from '../../lib/aiModels'
 
@@ -43,9 +44,12 @@ export function buildDevFixtures({ variant = null, bins = null, connection = nul
   if (variant === 'game') applyGameVariant(store)
   if (variant === 'member') applyMemberVariant(store, userId)
   if (variant === 'manager') applyWorkspaceManagerVariant(store, userId)
+  if (variant === 'reviewer') applyReviewerVariant(store, userId)
   if (variant === 'tags') applyMothTagsVariant(store)
   if (storage === 'network') applyNetworkStorageVariant(store, userId)
-  const appRole = variant === 'member' ? 'user' : variant === 'manager' ? 'manager' : (person?.app_role || PERMISSIONS.role)
+  // The assistant's track (build 3): the Pipeline's projects, seats and rows.
+  seedPipelineWorld(store, { userId, variant, saltHoursId: PROJECT.id, workspaceId: WORKSPACE_ID })
+  const appRole = variant === 'member' || variant === 'reviewer' ? 'user' : variant === 'manager' ? 'manager' : (person?.app_role || PERMISSIONS.role)
   const identity = { userId, workspaceId: WORKSPACE_ID, appRole }
   const adapterOptions = { browser: bins === 'browser', connection }
   let rabbitAdapter = null
@@ -136,6 +140,9 @@ export function buildDevFixtures({ variant = null, bins = null, connection = nul
     aiFiles: createAIFileStoreFixture({ mode: aiFilesFixtureMode() }),
 
     /** The assistant's track, build 5: the notes pages (src/pipeline/notes/notesApi.js reads `notes.api`). */
+    /** The assistant's track, build 3: the Pipeline's data (src/pipeline/data/cloudPipelineData.js reads `pipeline.api`). */
+    pipeline: createPipelineFixtures({ store, userId, appRole, workspaceId: WORKSPACE_ID, saltHoursId: PROJECT.id }),
+
     notes: createNotesFixtures({
       userId, appRole, projectId: PROJECT.id, workspaceId: WORKSPACE_ID,
       members: store.members, seats: store.projectMembers,

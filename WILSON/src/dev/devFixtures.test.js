@@ -66,6 +66,8 @@ const SEAMS = [
   'lib/userState.js',
   'main.jsx',
   'permissions/usePermissions.js',
+  // The assistant's track, build 3: the Pipeline's data answers from the fixtures.
+  'pipeline/data/cloudPipelineData.js',
   // The assistant's track, build 5: the notes pages answer from the fixtures.
   'pipeline/notes/notesApi.js',
   'tools/otter_v0.3.1/adapters/index.js',
@@ -213,6 +215,9 @@ describe('the dev fixtures switch is gated on import.meta.env.DEV', () => {
       // The assistant's track, build 5: the notes pages' in-memory store (memoryNotesApi.js, pure, no imports),
       // which saves only at the revision the writer started from, as note_save does.
       'pipeline/notes/memoryNotesApi',
+      // The assistant's track, build 3: the Pipeline's refusals in words (errors.js, pure, no imports),
+      // so the fixtures' stand-in refuses with the cloud module's own sentences.
+      'pipeline/data/errors',
       // The assistant's track, build 8: the canned assistant keeps the server's words and rules from the
       // shared files the server itself reads (each pure, no imports): the chat files' limits and path, the
       // refusals' sentences, and the stages.
@@ -245,6 +250,8 @@ describe('the dev fixtures switch is gated on import.meta.env.DEV', () => {
     expect(importsSomething(read(join(SRC, 'tools/rabbit_v0.1.0/state/tableViewsModel.js')))).toBe(false)
     // The assistant's track, build 5, proven the same way: the notes pages' in-memory store imports nothing.
     expect(importsSomething(read(join(SRC, 'pipeline/notes/memoryNotesApi.js')))).toBe(false)
+    // The assistant's track, build 3, proven the same way: the Pipeline's refusals import nothing.
+    expect(importsSomething(read(join(SRC, 'pipeline/data/errors.js')))).toBe(false)
     // Build 8, proven the same way: the three shared files the canned assistant reads import nothing.
     for (const shared of ['chatFileLimits.ts', 'assistant/refusals.ts', 'pipelineCompute.ts']) {
       expect(importsSomething(read(resolve(SRC, '..', 'supabase/functions/_shared', shared))), shared).toBe(false)
