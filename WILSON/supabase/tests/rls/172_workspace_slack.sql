@@ -23,7 +23,7 @@
 -- =============================================================================
 
 BEGIN;
-SELECT plan(40);
+SELECT plan(44);
 
 SELECT * FROM tests.rls_setup();
 
@@ -99,6 +99,9 @@ SELECT throws_ok(
 SELECT throws_ok(
   $$INSERT INTO public.workspace_slack_secrets (workspace_id, signing_secret_ciphertext, signing_secret_hint) VALUES ('22222222-2222-2222-2222-222222222222', '8f742231b10e8888abcd99eeefff85a5', '85a5')$$,
   '23514'::char(5), NULL, 'a plain signing secret is refused: too short to be an envelope');
+SELECT throws_ok(
+  $$INSERT INTO public.workspace_slack_secrets (workspace_id, bot_token_ciphertext, bot_token_hint) VALUES ('22222222-2222-2222-2222-222222222222', 'xoxb-' || repeat('a', 60), 'aaaa')$$,
+  '23514'::char(5), NULL, 'a plain value long enough to be an envelope is still refused by its shape (a dash)');
 SELECT throws_ok(
   $$INSERT INTO public.workspace_slack_secrets (workspace_id, bot_token_ciphertext, bot_token_hint) VALUES ('22222222-2222-2222-2222-222222222222', 'xoxb-short', 'hort')$$,
   '23514'::char(5), NULL, 'a value too short to be an envelope is refused');
@@ -201,6 +204,16 @@ SELECT ok(
 SELECT is(
   (SELECT r ->> 'bot_token_hint' FROM public.slack_connection_save('a7172000-0000-0000-0000-000000000002', NULL, NULL, NULL, NULL, NULL, NULL, repeat('v', 64), 'vvvv') r),
   'uuuu', 'then a signing secret alone keeps the token');
+UPDATE public.workspace_slack SET last_refused_at = now() WHERE workspace_id = 'a7172000-0000-0000-0000-000000000002';
+SELECT public.slack_connection_save('a7172000-0000-0000-0000-000000000002', NULL, NULL, NULL, NULL, NULL, NULL, repeat('w', 64), 'wwww');
+SELECT ok((SELECT last_refused_at IS NULL FROM public.workspace_slack WHERE workspace_id = 'a7172000-0000-0000-0000-000000000002'),
+  'a new signing secret alone clears "refusing"');
+UPDATE public.workspace_slack SET enabled = true, leads_channel_id = 'G0ZENLEADSTWO' WHERE workspace_id = 'a7172000-0000-0000-0000-000000000002';
+SELECT is(
+  (SELECT (r ->> 'moved') || ' ' || (r ->> 'has_signing') FROM public.slack_connection_save('a7172000-0000-0000-0000-000000000002', NULL, 'T0ZENNEW', 'Zenith New', 'U0BOTZ', repeat('x', 64), 'xxxx', NULL, NULL) r),
+  'false true', 'a new token for the same Slack workspace (a rotation) keeps the signing secret');
+SELECT ok((SELECT enabled AND leads_channel_id = 'G0ZENLEADSTWO' FROM public.workspace_slack WHERE workspace_id = 'a7172000-0000-0000-0000-000000000002'),
+  'and keeps the switch and the leads channel');
 SELECT public.slack_connection_clear('a7172000-0000-0000-0000-000000000002', NULL);
 SELECT ok(
   NOT EXISTS (SELECT 1 FROM public.workspace_slack_secrets WHERE workspace_id = 'a7172000-0000-0000-0000-000000000002')

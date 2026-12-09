@@ -51,8 +51,9 @@ export type EventsDeps = {
   assistant: AssistantForSlack
 }
 
-/** Requests a minute from one address before the endpoint refuses (all companies' Slack traffic shares Slack's addresses). */
-const SLACK_EVENTS_PER_MINUTE = 600
+/** Requests a minute from one address before the endpoint refuses. Every company's Slack traffic shares Slack's
+ * sending addresses, so the bound is far above one Slack app's own delivery limit. */
+const SLACK_EVENTS_PER_MINUTE = 3000
 
 function perMinute(): number {
   const n = Number(readEnv('SLACK_EVENTS_PER_MINUTE'))
@@ -95,7 +96,7 @@ export async function handleSlackEvents(req: Request, deps: EventsDeps): Promise
   }
 
   const teamId = typeof payload.team_id === 'string' ? payload.team_id : ''
-  if (!TEAM_ID_RE.test(teamId)) return plain(401, 'unknown_team')
+  if (!TEAM_ID_RE.test(teamId)) return plain(401, 'unauthorized')
   let conn: SlackConnectionRow | null
   let secrets: SlackSecretsRow | null
   try {
@@ -104,8 +105,9 @@ export async function handleSlackEvents(req: Request, deps: EventsDeps): Promise
   } catch {
     return plain(503, 'unavailable')
   }
-  if (!conn) return plain(401, 'unknown_team')
-  if (!secrets?.signing_secret_ciphertext) return plain(401, 'not_connected')
+  // One answer for an unknown Slack workspace, one not set up, and a wrong signature: the endpoint is no
+  // oracle of who is a WILSON customer.
+  if (!conn || !secrets?.signing_secret_ciphertext) return plain(401, 'unauthorized')
 
   let signingSecret: string
   try {
@@ -123,7 +125,7 @@ export async function handleSlackEvents(req: Request, deps: EventsDeps): Promise
   if (!verdict.ok) {
     deps.waitUntil(noteDelivery(deps.admin, conn.workspace_id, false))
     console.error(`slack-events: a delivery was refused (${verdict.reason})`)
-    return plain(401, 'bad_signature')
+    return plain(401, 'unauthorized')
   }
   deps.waitUntil(noteDelivery(deps.admin, conn.workspace_id, true))
 
