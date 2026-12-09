@@ -600,14 +600,7 @@ describe('project write gate', () => {
   // `canWrite = true`).
   const ASSETS_VIEW = 'tools/rabbit_v0.1.0/views/ProjectAssetsView.jsx'
   const ASSET_SUBVIEWS = ['AssetTable', 'AssetGallery', 'AssetDetailPopup', 'NewAssetPopup']
-  /** What `name` resolves to on an element: gateValue's rule, for any prop. */
-  const propValue = (attrs, name) => {
-    let at = -1
-    attrs.forEach(([n], k) => { if (n === name) at = k })
-    if (at < 0) return null
-    if (attrs.slice(at + 1).some(([n]) => n === '...')) return 'spread'
-    return attrs[at][1]
-  }
+  // propValue (above, the Scenes block's) answers what a prop resolves to here too.
   const assetGateProblems = (raw) => {
     const code = blankComments(raw)
     const out = []
