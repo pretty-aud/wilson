@@ -28,9 +28,13 @@ export default function SlackIdentitySection() {
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
 
+  // An answer that arrives after the person changed is dropped.
+  const userRef = useRef(userId)
+  userRef.current = userId
   const load = useCallback(async () => {
+    const asked = userRef.current
     const r = await slackIdentityMine()
-    if (!mounted.current) return
+    if (!mounted.current || asked !== userRef.current) return
     if (r.ok) setRows(r.rows.filter((x) => x.state === 'waiting'))
   }, [])
 
@@ -41,10 +45,11 @@ export default function SlackIdentitySection() {
   }, [userId, load])
 
   async function answer(row, yes) {
+    const asked = userRef.current
     setBusy(row.slack_user_id)
     setWords(null)
     const r = await slackIdentityAnswer(row.slack_user_id, yes)
-    if (!mounted.current) return
+    if (!mounted.current || asked !== userRef.current) return
     setBusy(null)
     if (!r.ok) { setWords(r.words); return }
     setSaid(r.answer === 'linked'

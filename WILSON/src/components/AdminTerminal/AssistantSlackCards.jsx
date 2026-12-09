@@ -86,11 +86,14 @@ export default function AssistantSlackCards({ isActive }) {
     else { setChannels(null); setChannelsError(r.words) }
   }, [])
 
+  // Only the newest read and the newest leads choice may write the status: an older answer is dropped.
+  const statusSeq = useRef(0)
   const load = useCallback(async () => {
+    const seq = ++statusSeq.current
     setLoading(true)
     setLoadError(null)
     const r = await slackStatus()
-    if (!mounted.current) return
+    if (!mounted.current || seq !== statusSeq.current) return
     setLoading(false)
     if (!r.ok) { setLoadError(r.words); return }
     setStatus(r.data)
@@ -147,6 +150,7 @@ export default function AssistantSlackCards({ isActive }) {
     if ((id ?? null) === (before?.channelId ?? null)) return
     setLeadsError(null)
     setBusy('leads')
+    statusSeq.current += 1
     const name = channels?.find((c) => c.slack_channel_id === id)?.name ?? null
     setStatus((s) => ({ ...(s || {}), leads: id ? { channelId: id, name, moneyAllowed: null, notAdmins: null } : null }))
     const r = await slackSetLeadsChannel(id ?? null)
