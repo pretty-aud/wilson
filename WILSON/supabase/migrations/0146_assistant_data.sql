@@ -100,13 +100,24 @@ COMMENT ON TABLE public.workspace_assistant_settings IS
   'quiet_days (1 to 90, Q17). Read by every active member; changed by a live admin past two-factor when enrolled. Each '
   'change is logged (WIL-4121, the fields that moved). No row means every default.';
 
--- The stamps of the on/off switch, a brief time zone that exists, and the log line.
+-- Who may write, in words; the stamps of the on/off switch; a brief time zone that exists; and the log line.
 CREATE OR REPLACE FUNCTION public.fn_assistant_settings_stamp()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = public
 AS $$
 BEGIN
+  -- A person (a sign-in, or a client role): a live admin of the company, past two-factor when enrolled. The policies
+  -- hold the same; these sentences let the settings screen say which (0105's pattern). A first save and the screen's
+  -- INSERT after an UPDATE that changed nothing reach this trigger before the policy's check.
+  IF auth.uid() IS NOT NULL OR COALESCE(current_setting('role', true), '') IN ('authenticated', 'anon') THEN
+    IF NOT COALESCE(public.is_live_workspace_admin(NEW.workspace_id), false) THEN
+      RAISE EXCEPTION 'Only an admin of this company can change the assistant''s settings.' USING ERRCODE = '42501';
+    END IF;
+    IF NOT public.two_factor_satisfied() THEN
+      RAISE EXCEPTION 'Sign in with your authenticator code to change the assistant''s settings.' USING ERRCODE = '42501';
+    END IF;
+  END IF;
   IF TG_OP = 'INSERT' OR NEW.assistant_on IS DISTINCT FROM OLD.assistant_on THEN
     NEW.assistant_on_by := auth.uid();
     NEW.assistant_on_at := now();
@@ -167,8 +178,9 @@ REVOKE EXECUTE ON FUNCTION public.fn_assistant_settings_stamp() FROM PUBLIC, ano
 REVOKE EXECUTE ON FUNCTION public.fn_assistant_settings_log() FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public.fn_assistant_settings_defaults() FROM PUBLIC, anon, authenticated;
 COMMENT ON FUNCTION public.fn_assistant_settings_stamp() IS
-  '0146: BEFORE INSERT OR UPDATE on workspace_assistant_settings: who turned the assistant on or off and when; a brief '
-  'time zone must exist (23514); updated_at / updated_by.';
+  '0146: BEFORE INSERT OR UPDATE on workspace_assistant_settings: a person must be a live admin of the company past '
+  'two-factor when enrolled (42501, one sentence each, the settings screen reads which); who turned the assistant on '
+  'or off and when; a brief time zone must exist (23514); updated_at / updated_by. The server and a migration are exempt.';
 COMMENT ON FUNCTION public.fn_assistant_settings_log() IS
   '0146: AFTER INSERT OR UPDATE on workspace_assistant_settings: one company-log line (WIL-4121) naming the fields '
   'that moved (a first save: those that differ from the defaults), never a value but assistant_on''s. DEFINER (a '

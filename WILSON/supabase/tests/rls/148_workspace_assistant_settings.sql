@@ -12,7 +12,7 @@
 -- =============================================================================
 
 BEGIN;
-SELECT plan(55);
+SELECT plan(59);
 
 SELECT * FROM tests.rls_setup();
 
@@ -57,12 +57,12 @@ INSERT INTO public.project_members (project_id, user_id, workspace_id, project_r
 INSERT INTO public.clients (id, workspace_id, name, created_by) VALUES
   ('c1480000-0000-0000-0000-000000000001', '11111111-1111-1111-1111-111111111111', 'Acme', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
 
-CREATE FUNCTION public.t148_as(p_user uuid, p_role text, p_ws uuid DEFAULT '11111111-1111-1111-1111-111111111111')
+CREATE FUNCTION public.t148_as(p_user uuid, p_role text, p_ws uuid DEFAULT '11111111-1111-1111-1111-111111111111', p_aal text DEFAULT NULL)
 RETURNS void LANGUAGE plpgsql AS $f$
 BEGIN
   PERFORM set_config('request.jwt.claims', CASE WHEN p_user IS NULL THEN '{"role":"service_role"}' ELSE
-    json_build_object('sub', p_user, 'role', 'authenticated',
-      'app_metadata', json_build_object('workspace_id', p_ws, 'app_role', p_role))::text END, true);
+    jsonb_strip_nulls(jsonb_build_object('sub', p_user, 'role', 'authenticated', 'aal', p_aal,
+      'app_metadata', jsonb_build_object('workspace_id', p_ws, 'app_role', p_role)))::text END, true);
 END;
 $f$;
 CREATE FUNCTION public.t148_err(p_sql text) RETURNS text LANGUAGE plpgsql AS $f$
@@ -74,6 +74,14 @@ BEGIN
 EXCEPTION WHEN OTHERS THEN
   GET STACKED DIAGNOSTICS s = RETURNED_SQLSTATE;
   RETURN s;
+END;
+$f$;
+CREATE FUNCTION public.t148_msg(p_sql text) RETURNS text LANGUAGE plpgsql AS $f$
+BEGIN
+  EXECUTE p_sql;
+  RETURN 'no refusal';
+EXCEPTION WHEN OTHERS THEN
+  RETURN SQLERRM;
 END;
 $f$;
 CREATE FUNCTION public.t148_rows(p_sql text) RETURNS int LANGUAGE plpgsql AS $f$
@@ -95,8 +103,8 @@ BEGIN
   RETURN n;
 END;
 $f$;
-GRANT EXECUTE ON FUNCTION public.t148_as(uuid, text, uuid), public.t148_err(text), public.t148_rows(text),
-                          public.t148_count(uuid, text, text, uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.t148_as(uuid, text, uuid, text), public.t148_err(text), public.t148_msg(text),
+                          public.t148_rows(text), public.t148_count(uuid, text, text, uuid) TO authenticated;
 
 -- ── A. Structure ────────────────────────────────────────────────────────────
 SELECT ok((SELECT bool_and(relrowsecurity AND relforcerowsecurity) FROM pg_class WHERE oid IN
@@ -141,6 +149,24 @@ SELECT is((SELECT string_agg((context -> 'changed')::text, ' | ' ORDER BY id) FR
   'B10 each change is one company-log line naming the fields that moved');
 SELECT is((SELECT count(*)::int FROM public.app_events WHERE code = 'WIL-4121' AND context::text LIKE '%30%'), 0,
   'B11 and never their values');
+-- The admin enrols an authenticator (a verified factor, made by postgres with no real secret).
+INSERT INTO auth.mfa_factors (id, user_id, friendly_name, factor_type, status, created_at, updated_at, secret)
+VALUES ('14800000-0000-0000-0000-0000000000fa', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'suite 148', 'totp', 'verified', now(), now(), 'not-a-real-secret-suite-148');
+SET LOCAL ROLE authenticated;
+SELECT public.t148_as('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'admin', '11111111-1111-1111-1111-111111111111', 'aal1');
+SELECT is(public.t148_rows($$UPDATE public.workspace_assistant_settings SET allow_files = true$$), 0,
+  'B12 an enrolled admin signed in without the authenticator changes nothing');
+SELECT is(public.t148_msg($$INSERT INTO public.workspace_assistant_settings (allow_files) VALUES (true)$$),
+  'Sign in with your authenticator code to change the assistant''s settings.',
+  'B13 and the screen''s INSERT after it is told why, in words it shows as a step-up');
+SELECT public.t148_as('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'admin', '11111111-1111-1111-1111-111111111111', 'aal2');
+SELECT is(public.t148_rows($$UPDATE public.workspace_assistant_settings SET allow_files = true$$), 1,
+  'B14 signed in with it, the change lands');
+SELECT public.t148_as('14800000-0000-0000-0000-000000000002', 'manager');
+SELECT is(public.t148_msg($$INSERT INTO public.workspace_assistant_settings (allow_files) VALUES (true)$$),
+  'Only an admin of this company can change the assistant''s settings.',
+  'B15 a company manager''s INSERT is told it is the admins''');
+RESET ROLE;
 
 -- ── C. The state ────────────────────────────────────────────────────────────
 SELECT public.t148_as(NULL, NULL);
@@ -263,10 +289,11 @@ $f$;
 ALTER POLICY workspace_assistant_settings_update ON public.workspace_assistant_settings
   USING (workspace_id = public.current_workspace_id() AND (SELECT public.has_active_membership(public.current_workspace_id())))
   WITH CHECK (workspace_id = public.current_workspace_id() AND (SELECT public.has_active_membership(public.current_workspace_id())));
+SELECT public.t148_plant('public.fn_assistant_settings_stamp()', 'IF NOT COALESCE(public.is_live_workspace_admin(NEW.workspace_id), false) THEN', 'IF false THEN');
 SET LOCAL ROLE authenticated;
 SELECT public.t148_as('14800000-0000-0000-0000-000000000002', 'manager');
 SELECT is(public.t148_rows($$UPDATE public.workspace_assistant_settings SET allow_notes = true$$), 1,
-  'I1 control: without the admin test a company manager changes the switches (B4 would fail)');
+  'I1 control: without the admin tests (the policy''s and the stamp''s) a company manager changes the switches (B4 would fail)');
 RESET ROLE;
 ALTER POLICY project_next_steps_select ON public.project_next_steps USING (
   workspace_id = public.current_workspace_id() AND (SELECT public.has_active_membership(public.current_workspace_id()))
