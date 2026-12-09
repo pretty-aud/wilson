@@ -481,7 +481,7 @@ describe('next steps, worked out from the data', () => {
 describe('the pie', () => {
   it('splits the projects of this year by stage, in stage order, with the bid budgets per currency', () => {
     const pie = pieBreakdown(DEALS, { split: 'stage', period: 'year' }, CLOCK)
-    expect([pie.from, pie.to, pie.count, pie.outside]).toEqual(['2026-01-01', '2026-12-31', 5, 2])
+    expect([pie.from, pie.to, pie.count, pie.outside, pie.undated]).toEqual(['2026-01-01', '2026-12-31', 5, 2, 2])
     expect(pie.slices.map((s) => [s.key, s.label, s.count, s.money, s.stage, s.other])).toEqual([
       ['discovery', 'Discovery', 2, money(['EUR', 50000]), 'discovery', false],
       ['active', 'Active', 2, money(['USD', 120000], ['EUR', 40000]), 'active', false],
@@ -495,12 +495,12 @@ describe('the pie', () => {
     expect(pieBreakdown(late, { split: 'stage', period: 'year' }, CLOCK).count).toBe(1)
     expect(pieBreakdown(late, { split: 'stage', period: 'year' }, { now: NOW, timeZone: 'UTC' }).count).toBe(0)
     const undated = [deal('u', { title: 'Acme undated', sales_stage: 'active', created_at: null })]
-    expect(pieBreakdown(undated, { split: 'stage', period: 'year' }, CLOCK)).toMatchObject({ count: 0, outside: 1, slices: [] })
+    expect(pieBreakdown(undated, { split: 'stage', period: 'year' }, CLOCK)).toMatchObject({ count: 0, outside: 1, undated: 0, slices: [] })
   })
 
   it('splits only the open work for "current"', () => {
     const pie = pieBreakdown(DEALS, { split: 'current', period: 'year' }, CLOCK)
-    expect([pie.count, pie.outside]).toEqual([4, 1])
+    expect([pie.count, pie.outside, pie.undated]).toEqual([4, 1, 1])
     expect(pie.slices.map((s) => [s.key, s.count])).toEqual([['discovery', 2], ['active', 2]])
   })
 
@@ -513,9 +513,9 @@ describe('the pie', () => {
 
   it('takes this year to date and this quarter', () => {
     const ytd = pieBreakdown(DEALS, { split: 'stage', period: 'ytd' }, CLOCK)
-    expect([ytd.from, ytd.to, ytd.count, ytd.outside]).toEqual(['2026-01-01', '2026-12-09', 4, 3])
+    expect([ytd.from, ytd.to, ytd.count, ytd.outside, ytd.undated]).toEqual(['2026-01-01', '2026-12-09', 4, 3, 2])
     const quarter = pieBreakdown(DEALS, { split: 'stage', period: 'quarter' }, CLOCK)
-    expect([quarter.from, quarter.to, quarter.count, quarter.outside]).toEqual(['2026-10-01', '2026-12-31', 2, 5])
+    expect([quarter.from, quarter.to, quarter.count, quarter.outside, quarter.undated]).toEqual(['2026-10-01', '2026-12-31', 2, 5, 1])
     const q = (now) => { const p = pieBreakdown([], { split: 'stage', period: 'quarter' }, { now, timeZone: 'UTC' }); return [p.from, p.to] }
     expect(q('2026-02-28T12:00:00Z')).toEqual(['2026-01-01', '2026-03-31'])
     expect(q('2026-06-30T12:00:00Z')).toEqual(['2026-04-01', '2026-06-30'])

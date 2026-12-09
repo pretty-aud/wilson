@@ -55,6 +55,9 @@ const FALLBACK = {
   slack_refused: 'Slack refused the request.',
   other_company: 'This Slack workspace is already connected to another WILSON company, so it was not saved.',
   unknown_channel: 'WILSON is not in that channel. Invite WILSON to it in Slack, then press Sync.',
+  not_member: 'That WILSON account is not an active member of this company.',
+  not_full_member: 'That Slack person is a guest, a bot, deactivated or from another Slack workspace, so WILSON will not act for them.',
+  already_linked: 'That Slack person or that WILSON account is already linked. Unlink first.',
 }
 
 async function call(body) {
@@ -96,6 +99,29 @@ export function slackSync() {
 /** Choose the leads channel (null for none): { leads }. */
 export function slackSetLeadsChannel(channelId) {
   return call({ action: 'set_leads', channelId: channelId ?? null })
+}
+
+/**
+ * The Slack workspace's people, read from Slack at the call: { people: [{ slackUserId, slackName, state, userId, via }], cut }.
+ * 🚨 Never stored by the app (no storage, no module cache): Slack's names are read each time they are shown.
+ */
+export function slackPeople() {
+  return call({ action: 'people' })
+}
+
+/** Link a Slack person to a WILSON account by hand; confirmed at once. */
+export function slackLink(slackUserId, userId) {
+  return call({ action: 'link', slackUserId, userId })
+}
+
+/** Remove a Slack person's link: { removed }. */
+export function slackUnlink(slackUserId) {
+  return call({ action: 'unlink', slackUserId })
+}
+
+/** Disconnect (the contract's `clear`): the two secrets are deleted and the switch goes off; links are kept. */
+export function slackDisconnect() {
+  return call({ action: 'clear' })
 }
 
 const MISSING = new Set(['42P01', 'PGRST205', 'PGRST202', '42883'])
