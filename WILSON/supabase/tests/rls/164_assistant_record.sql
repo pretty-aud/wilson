@@ -9,16 +9,17 @@
 --    company's claims reads none; a demoted admin reads none at once (the
 --    live membership row, not the token); a company manager reads none.
 -- C. Writing: a member's own session cannot insert, change or delete; the
---    server can insert and close a row, and cannot delete one or rewrite who
---    or where (0157); the checks refuse a bad kind, a bad model id, a bad
---    reason, and a tool list holding anything but names (0157).
+--    server can insert and close a row once (every closing column), cannot
+--    change a closed row, delete one or rewrite who or where (0157); the checks
+--    refuse a bad kind, a bad model id, a bad reason, a class outside the
+--    seven, and a tool list holding anything but names (0157).
 -- D. Marks: the headers when no setting is set; the settings when either is
 --    set; nothing when nothing is set or the headers are not JSON; anon may
 --    not call it.
 -- =============================================================================
 
 BEGIN;
-SELECT plan(33);
+SELECT plan(37);
 
 SELECT * FROM tests.rls_setup();
 
@@ -90,6 +91,12 @@ SELECT ok(NOT (has_sequence_privilege('authenticated', 'public.assistant_record_
           'A6: no client role may use, read or set the record''s id sequence');
 SELECT is((SELECT count(*)::int FROM pg_policy WHERE polrelid = 'public.assistant_record'::regclass), 1,
           'A7: the record has exactly its one read policy');
+SELECT is((SELECT array_agg(a.attname::text ORDER BY a.attname) FROM pg_attribute a
+            WHERE a.attrelid = 'public.assistant_record'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+              AND has_column_privilege('service_role', 'public.assistant_record', a.attname, 'UPDATE')),
+          ARRAY['cache_read_tokens', 'cache_write_tokens', 'classes', 'file_bytes', 'input_tokens', 'item_ids',
+                'money', 'output_tokens', 'reason', 'state', 'tools', 'updated_at']::text[],
+          'A8: the server may update exactly the twelve closing columns');
 
 -- ── B. Reading ────────────────────────────────────────────────────────────────
 
@@ -128,15 +135,21 @@ RESET ROLE;
 SET LOCAL ROLE service_role;
 SELECT is(public.t164_err($$INSERT INTO public.assistant_record (workspace_id, kind, surface, state) VALUES ('11111111-1111-1111-1111-111111111111', 'turn', 'app', 'done')$$),
           'no refusal', 'C4: the server writes the record');
-SELECT is(public.t164_err($$UPDATE public.assistant_record SET state = 'done', reason = 'files', classes = '{facts,money_sales}', tools = '{list_items,unknown}', input_tokens = 1, output_tokens = 1, updated_at = now() WHERE turn_id = 'a1640000-0000-4000-8000-000000000001'$$),
-          'no refusal', 'C8: the server closes a row (the closing columns)');
+SELECT is(public.t164_err($$UPDATE public.assistant_record SET state = 'done', reason = 'files', classes = '{facts,money_sales}', item_ids = '{a1640000-0000-4000-8000-000000000009}', tools = '{list_items,unknown}', file_bytes = 10, input_tokens = 1, output_tokens = 1, cache_read_tokens = 1, cache_write_tokens = 1, money = true, updated_at = now() WHERE turn_id = 'a1640000-0000-4000-8000-000000000001'$$),
+          'no refusal', 'C8: the server closes a row (every closing column)');
 SELECT is(public.t164_err($$DELETE FROM public.assistant_record$$), '42501', 'C9: the server cannot delete the record');
 SELECT is(public.t164_err($$UPDATE public.assistant_record SET workspace_id = '22222222-2222-2222-2222-222222222222'$$), '42501',
           'C10: the server cannot rewrite whose record it is');
 SELECT is(public.t164_err($$INSERT INTO public.assistant_record (workspace_id, kind, surface, tools) VALUES ('11111111-1111-1111-1111-111111111111', 'turn', 'app', '{"Acme owes 81234"}')$$),
           '23514', 'C11: a tool list holding anything but names is refused');
-SELECT is(public.t164_err($$INSERT INTO public.assistant_record (workspace_id, kind, surface, classes) VALUES ('11111111-1111-1111-1111-111111111111', 'turn', 'app', '{"facts,acme"}')$$),
-          '23514', 'C12: one element holding two names is refused');
+SELECT is(public.t164_err($$INSERT INTO public.assistant_record (workspace_id, kind, surface, tools) VALUES ('11111111-1111-1111-1111-111111111111', 'turn', 'app', '{"list_items,acme"}')$$),
+          '23514', 'C12: one tool element holding two names is refused');
+SELECT is(public.t164_err($$INSERT INTO public.assistant_record (workspace_id, kind, surface, classes) VALUES ('11111111-1111-1111-1111-111111111111', 'turn', 'app', '{secret_project}')$$),
+          '23514', 'C13: a class outside the seven is refused');
+SELECT is(public.t164_err($$INSERT INTO public.assistant_record (workspace_id, kind, surface, tools) VALUES ('11111111-1111-1111-1111-111111111111', 'turn', 'app', '{""}')$$),
+          '23514', 'C14: an empty tool name is refused');
+SELECT is(public.t164_err($$UPDATE public.assistant_record SET state = 'failed' WHERE turn_id = 'a1640000-0000-4000-8000-000000000001'$$),
+          '55000', 'C15: a closed record does not change');
 RESET ROLE;
 SELECT is(public.t164_err($$INSERT INTO public.assistant_record (workspace_id, kind, surface) VALUES ('11111111-1111-1111-1111-111111111111', 'chat', 'app')$$),
           '23514', 'C5: a kind outside the list is refused');
