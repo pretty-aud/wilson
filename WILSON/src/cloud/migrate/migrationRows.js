@@ -144,12 +144,13 @@ const PROJECT_DEFAULTED = [
   'budget_finalized', 'scene_separator', 'scene_digits', 'shot_digits', 'scene_start_number', 'fps',
   'scenes_enabled', 'levels_enabled', 'experiences_enabled', 'uses_realtime_engine', 'is_private',
 ]
-const PROJECT_NUMBERS = ['budget_total', 'budget_margin_pct', 'budget_contingency_pct', 'budget_agency_pct', 'budget_actual_column_count', 'scene_digits', 'shot_digits', 'scene_start_number', 'fps']
+const PROJECT_NUMBERS = ['budget_margin_pct', 'budget_contingency_pct', 'budget_agency_pct', 'budget_actual_column_count', 'scene_digits', 'shot_digits', 'scene_start_number', 'fps']
 const PROJECT_INTEGERS = ['budget_actual_column_count', 'scene_digits', 'shot_digits', 'scene_start_number']
-// The NUMERIC columns' room (0000's budget_total NUMERIC(12,2), 0036's
-// percentages NUMERIC(7,3), 0040's fps NUMERIC(6,2)) and INTEGER's: a value
-// past it overflows (22003) and refused the whole project (review round 2).
-const PROJECT_BOUNDS = { budget_total: 9999999999.995, budget_margin_pct: 9999.9995, budget_contingency_pct: 9999.9995, budget_agency_pct: 9999.9995, fps: 9999.995 }
+// The NUMERIC columns' room (0036's percentages NUMERIC(7,3), 0040's fps
+// NUMERIC(6,2)) and INTEGER's: a value past it overflows (22003) and refused
+// the whole project (review round 2). The old Budget amount is not one of
+// them: it goes to the project's deal (projectBidBudget).
+const PROJECT_BOUNDS = { budget_margin_pct: 9999.9995, budget_contingency_pct: 9999.9995, budget_agency_pct: 9999.9995, fps: 9999.995 }
 const INT_MAX = 2147483647
 const PROJECT_DATES = [['start_date', 'startDate'], ['end_date', 'endDate']]
 // A person's id (0020: UUID, no foreign key, nullable).
@@ -157,7 +158,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 // The words the project's settings give each value (ProjectSummaryView.jsx),
 // for the report's line on the ones the cloud cannot hold.
 const PROJECT_VALUE_WORDS = {
-  start_date: 'start date', end_date: 'end date', budget_total: 'targeted budget total',
+  start_date: 'start date', end_date: 'end date',
   budget_margin_pct: 'margin %', budget_contingency_pct: 'contingency %', budget_agency_pct: 'agency %',
   budget_actual_column_mode: 'actuals column mode', budget_actual_column_count: 'number of columns',
   scene_digits: 'scene digits', shot_digits: 'shot digits', scene_start_number: 'numbering start',
@@ -224,6 +225,27 @@ export function projectRowForCloud(project, workspaceId, people = null) {
   if (!named(row.title)) row.title = 'Untitled Project'
   row.workspace_id = workspaceId
   return row
+}
+
+// The old Budget amount is money: read as the bid budget (the working reading
+// of the owner's answer), it goes to the new cloud project's deal, never into
+// the project row. The deal's column is NUMERIC(14,2), at least 0: a value
+// past its room, below 0 or not a number cannot go, and is said.
+const DEAL_ROOM = 999999999999.995
+
+/**
+ * A desktop project's Budget amount as its cloud deal's bid budget: null when
+ * none was typed; `{ amount, typed }` otherwise, `amount` null when it cannot
+ * be carried (`typed` is what the person typed, for the report's words).
+ */
+export function projectBidBudget(project) {
+  const p = isRow(project) ? project : {}
+  const v = p.budget_total
+  if (v == null || (typeof v === 'string' && v.trim() === '')) return null
+  const n = typeof v === 'number' ? v : Number(v)
+  const typed = String(v)
+  if (!Number.isFinite(n) || n < 0 || !(n < DEAL_ROOM)) return { amount: null, typed }
+  return { amount: Math.round(n * 100) / 100, typed }
 }
 
 /**

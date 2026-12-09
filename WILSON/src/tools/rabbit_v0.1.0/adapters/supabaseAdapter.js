@@ -526,7 +526,9 @@ const ASSET_COLUMNS = new Set([
 // before they ever reach here.
 const PROJECT_COLUMNS = new Set([
   'id', 'workspace_id', 'title', 'description', 'status', 'status_tag',
-  'start_date', 'end_date', 'budget_total', 'budget_currency',
+  // No budget_total: the old Budget amount is money, and a project's deal
+  // holds it as the Bid budget now (it is never written through a project).
+  'start_date', 'end_date', 'budget_currency',
   'client_name', 'cover_image_url', 'producer_id', 'director_id',
   // 0036 — the budget settings the UI has always read and never saved.
   'budget_margin_pct', 'budget_contingency_pct',

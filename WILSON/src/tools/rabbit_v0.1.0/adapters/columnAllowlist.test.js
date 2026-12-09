@@ -1009,3 +1009,35 @@ describe('table_views and item_groupings: exactly 0098\'s column grants (VW1c)',
     expect(COLUMN_ALLOWLIST.table_views.has('revision')).toBe(false)
   })
 })
+
+describe('projects: the old Budget amount is money, and no project write sends it', () => {
+  // A project's deal holds it as the Bid budget now; the project row's copy
+  // is emptied once nothing reads it. A patch that still carries it saves the
+  // rest and never sends it.
+  beforeEach(() => { resetSupabaseAdapter() })
+  afterEach(() => { resetSupabaseAdapter(); delete globalThis.__testSupabase })
+
+  it('is not a project column the cloud adapter writes', () => {
+    expect([...COLUMN_ALLOWLIST.projects]).not.toContain('budget_total')
+    expect(toColumns('projects', { title: 'Acme launch', budget_total: 80000 })).toEqual({ title: 'Acme launch' })
+  })
+
+  it('a project update carrying it sends the rest without it', async () => {
+    const updates = []
+    const b = {
+      select: () => b, eq: () => b, single: () => b,
+      update: (row) => { updates.push(row); return b },
+      then: (resolve, reject) => Promise.resolve({ data: { id: 'p1', ...updates[updates.length - 1] }, error: null }).then(resolve, reject),
+    }
+    globalThis.__testSupabase = {
+      auth: { getSession: async () => ({ data: { session: { user: { id: 'u1' } } } }) },
+      from: (table) => {
+        if (table !== 'projects') throw new Error(`unexpected table ${table}`)
+        return b
+      },
+      rpc: async () => ({ data: null, error: null }),
+    }
+    await supabaseAdapter().updateProject('p1', { title: 'Acme launch', budget_total: 80000 })
+    expect(updates).toEqual([{ title: 'Acme launch' }])
+  })
+})
