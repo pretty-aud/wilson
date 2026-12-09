@@ -100,6 +100,8 @@ describe('closing a panel: a visible Close, and focus back where it was opened f
   // does not, so each press here focuses first, as the app's would.
   const press = (button) => { button.focus(); fireEvent.click(button) }
   const openFromTable = async () => {
+    // The pane opens on the Overview (build 4); the clients are the next tab.
+    fireEvent.click(screen.getByRole('tab', { name: 'Clients' }))
     press(await screen.findByRole('button', { name: 'Acme' }))
     await screen.findByRole('complementary', { name: 'Client Acme' })
   }
