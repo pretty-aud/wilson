@@ -143,8 +143,6 @@
 
   /* ═══ The quiet-days popover ═══ */
   .plo-quiet-form { display: flex; flex-direction: column; gap: 12px; padding: 12px; }
-  .plo-quiet-choices { display: flex; flex-wrap: wrap; gap: 8px; }
-  .plo-quiet-custom { display: flex; flex-direction: column; gap: 4px; color: var(--color-ink-2); font-size: var(--text-caption); }
   .plo-quiet-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
   /* ═══ The pie ═══ */

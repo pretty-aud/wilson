@@ -15,17 +15,20 @@
 //                               only admins read it; the caller asks only for
 //                               an admin.
 //   myOpenReminders()           the person's own open reminders.
-//   quietDays(workspaceId)      the company's quiet-days setting.
+//   quietDays(workspaceId)      the company's quiet-days setting, through the
+//                               Admin terminal's settings module.
 //   setReminderDone(id, at)     a reminder done (at) or open again (null).
-//   saveQuietDays(ws, days)     the quiet-days setting (a live admin).
+//   saveQuietDays(ws, days)     the quiet-days setting (a live admin), through
+//                               the same module, its one writer.
 //
 // A table, column or function this server does not have yet is `absent`
 // ("... is not on this server yet"), never an outage. An UPDATE the database
-// refuses changes nothing and says nothing, so each write chains .select()
-// and reads an empty answer as refused.
+// refuses changes nothing and says nothing, so the reminder's write chains
+// .select() and reads an empty answer as refused.
 // =============================================================================
 
 import { supabase } from '../../cloud/auth/supabaseClient'
+import { loadAssistantSettings, saveAssistantSettings } from '../../cloud/assistantSettingsApi'
 
 // Not on this server yet: a missing table (42P01, PGRST205), function
 // (PGRST202, 42883) or column (42703, PGRST204).
@@ -58,7 +61,7 @@ async function answer(query, what, verb = 'read') {
   return data
 }
 
-export function createOverviewReads(getClient = () => supabase) {
+export function createOverviewReads(getClient = () => supabase, settings = { loadAssistantSettings, saveAssistantSettings }) {
   return {
     async managesAnyProject(userId) {
       if (!userId) return false
@@ -105,12 +108,12 @@ export function createOverviewReads(getClient = () => supabase) {
       return Array.isArray(rows) ? rows : []
     },
 
+    // The setting is read and saved through the Admin terminal's own module, so
+    // the company's settings row has one writer.
     async quietDays(workspaceId) {
-      const row = await answer(
-        getClient().from('workspace_assistant_settings').select('quiet_days').eq('workspace_id', workspaceId).maybeSingle(),
-        'The quiet-days setting',
-      )
-      return row?.quiet_days ?? null
+      const answered = await settings.loadAssistantSettings(workspaceId)
+      if (!answered?.ok) throw new OverviewReadError(answered?.words || 'The quiet-days setting could not be read.', { absent: !!answered?.missing })
+      return answered.settings?.quiet_days ?? null
     },
 
     async setReminderDone(id, at) {
@@ -123,26 +126,10 @@ export function createOverviewReads(getClient = () => supabase) {
       return rows[0]
     },
 
-    // The company's row is changed if it exists, else made; workspace_id is
-    // never sent (the database fills it from the token). Two first saves at
-    // once: the second insert is a duplicate (23505), and changes the row the
-    // first one made.
     async saveQuietDays(workspaceId, days) {
-      const what = 'The quiet-days setting'
-      const table = () => getClient().from('workspace_assistant_settings')
-      const changed = await answer(table().update({ quiet_days: days }).eq('workspace_id', workspaceId).select('quiet_days'), what, 'saved')
-      if (Array.isArray(changed) && changed.length > 0) return changed[0].quiet_days
-      const { data, error } = await table().insert({ quiet_days: days }).select('quiet_days')
-      if (error?.code === '23505') {
-        const again = await answer(table().update({ quiet_days: days }).eq('workspace_id', workspaceId).select('quiet_days'), what, 'saved')
-        if (Array.isArray(again) && again.length > 0) return again[0].quiet_days
-      } else if (error) {
-        if (error.code === '42501') throw new OverviewReadError(`${what} could not be saved: only an admin of the company may change it.`, { code: error.code })
-        throw readError(error, what, 'saved')
-      } else if (Array.isArray(data) && data.length > 0) {
-        return data[0].quiet_days
-      }
-      throw new OverviewReadError(`${what} could not be saved: only an admin of the company may change it.`)
+      const answered = await settings.saveAssistantSettings(workspaceId, { quiet_days: days })
+      if (!answered?.ok) throw new OverviewReadError(answered?.words || 'The quiet-days setting could not be saved.')
+      return answered.settings?.quiet_days ?? days
     },
   }
 }

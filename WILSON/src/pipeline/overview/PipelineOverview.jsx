@@ -24,13 +24,14 @@ import { useId, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { ChevronDown, ChevronRight, CloudOff } from 'lucide-react'
-import { Banner, Button, EmptyState, Input, Loading, Popover, SectionTitle, Select, Stat, Tabs, useOptionalToast } from '../../ui'
+import { Banner, Button, EmptyState, Loading, Popover, SectionTitle, Select, Stat, Tabs, useOptionalToast } from '../../ui'
 import AnswerLink from '../../components/AnswerLink'
+import { QuietDaysControl } from '../../components/AdminTerminal/QuietDaysControl'
 import { offlineSentence } from '../../cloud/ConnectionLostBanner'
 import { formatMoney } from '../../tools/rabbit_v0.1.0/components/CurrencyDisplay'
 import { parseIsoDate } from '../../tools/rabbit_v0.1.0/dates'
 import {
-  pipelineOverview, pieBreakdown, PIE_SPLITS, PIE_PERIODS, STAGE_LABELS, QUIET_DAYS,
+  pipelineOverview, pieBreakdown, PIE_SPLITS, PIE_PERIODS, STAGE_LABELS,
 } from '../../../supabase/functions/_shared/pipelineCompute.ts'
 import { RecentActivity } from '../notes/RecentActivity'
 import { usePipelinePanels } from '../PipelinePanels'
@@ -259,7 +260,7 @@ function ThisWeek({ overview, moneyText, open, setReminderDone }) {
               <span className="plo-row-main">
                 <Name projectId={item.project_id} clientId={item.client_id} open={open}>{item.text}</Name>
                 {item.kind === 'reminder' && item.reminder_id && (
-                  <Button size="sm" variant="ghost" className="plo-done" onClick={() => mark(item, true)}>Done</Button>
+                  <Button size="sm" variant="ghost" onClick={() => mark(item, true)}>Done</Button>
                 )}
               </span>
               <span className="plo-figure">{item.amount != null ? moneyText([{ currency: item.currency, amount: item.amount }]) : ''}</span>
@@ -382,22 +383,15 @@ function NeedsAttention({ overview, nextSteps, lastChangesKnown, lastChangesFail
   )
 }
 
-const QUIET_CHOICES = [{ days: 7, label: '1 week' }, { days: 14, label: '2 weeks' }, { days: 30, label: '1 month' }]
-
+// The Admin terminal's own control (one number from 1 to 90, the same range
+// as the calculations' clampQuietDays): a choice saves at once, a typed number
+// when the field is left.
 function QuietChange({ days, save }) {
   const button = useRef(null)
   const [open, setOpen] = useState(false)
-  const [value, setValue] = useState(String(days))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
-  const begin = () => { setValue(String(days)); setError(null); setOpen(true) }
-  const submit = async (e) => {
-    e.preventDefault()
-    const n = Number(value)
-    if (!Number.isInteger(n) || n < QUIET_DAYS.min || n > QUIET_DAYS.max) {
-      setError(`Enter a whole number of days from ${QUIET_DAYS.min} to ${QUIET_DAYS.max}.`)
-      return
-    }
+  const change = async (n) => {
     setSaving(true)
     setError(null)
     try {
@@ -411,26 +405,16 @@ function QuietChange({ days, save }) {
   }
   return (
     <>
-      <Button ref={button} size="sm" variant="ghost" className="plo-change" aria-expanded={open} onClick={() => (open ? setOpen(false) : begin())}>Change</Button>
+      <Button ref={button} size="sm" variant="ghost" aria-expanded={open} onClick={() => { setError(null); setOpen((v) => !v) }}>Change</Button>
       {open && (
-        <Popover anchor={button.current} label="Quiet after" onClose={() => setOpen(false)} returnFocus={() => button.current} width={260}>
-          {/* noValidate: the browser's own bubble would stop the save before the sentence below can say why. */}
-          <form className="plo-quiet-form" onSubmit={submit} noValidate>
-            <div className="plo-quiet-choices" role="group" aria-label="Quiet after">
-              {QUIET_CHOICES.map((c) => (
-                <Button key={c.days} size="sm" variant={String(c.days) === value ? 'primary' : 'secondary'} aria-pressed={String(c.days) === value} onClick={() => setValue(String(c.days))}>{c.label}</Button>
-              ))}
-            </div>
-            <label className="plo-quiet-custom">
-              <span>Days, from {QUIET_DAYS.min} to {QUIET_DAYS.max}</span>
-              <Input type="number" size="sm" min={QUIET_DAYS.min} max={QUIET_DAYS.max} step={1} value={value} onChange={(v) => setValue(v ?? '')} />
-            </label>
+        <Popover anchor={button.current} label="Quiet after" onClose={() => setOpen(false)} returnFocus={() => button.current} width={300}>
+          <div className="plo-quiet-form">
+            <QuietDaysControl value={days} onChange={change} disabled={saving} />
             {error && <p className="plo-failed" role="alert">{error}</p>}
             <div className="plo-quiet-actions">
-              <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
-              <Button size="sm" variant="primary" type="submit" loading={saving}>Save</Button>
+              <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>Close</Button>
             </div>
-          </form>
+          </div>
         </Popover>
       )}
     </>
