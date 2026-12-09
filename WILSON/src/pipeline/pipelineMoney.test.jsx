@@ -123,6 +123,7 @@ describe('outside the money audience: no money request and no money on screen', 
     await settle()
     expect(moneyCalls(fake)).toEqual([])
     expect(screen.queryByText(/\$80,000/)).toBeNull()
+    expect(screen.queryByText('Revenue total')).toBeNull()
   })
 })
 
@@ -155,6 +156,7 @@ describe('the money audience: the same screens ask for the money and draw it', (
     render(<PipelineDataProvider value={fake}><ClientPanel clientId="c-acme" onClose={() => {}} /></PipelineDataProvider>)
     await screen.findByText('$80,000')
     expect(fake.calls.find(c => c.method === 'listDealsFor').args[0]).toEqual(['p-acme'])
+    expect(screen.getByText('Revenue total')).toBeTruthy()
   })
 })
 

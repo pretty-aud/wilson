@@ -27,6 +27,7 @@ const GUARD_WORDS = 'Only an admin of the company or this project\'s manager may
  * @param {boolean} [seed.mayTrashClients]   a live admin
  * @param {boolean} [seed.mayChangeViews]    an admin or a company manager
  * @param {string[]} [seed.unseenClientNames] clients that exist but this person cannot see (a name taken out of sight)
+ * @param {string[]} [seed.managerSeats]      the projects this person holds the manager seat on
  */
 export function createFakePipelineData(seed = {}) {
   const w = {
@@ -44,6 +45,7 @@ export function createFakePipelineData(seed = {}) {
     views: copy(seed.views || []),
     fromNames: copy(seed.fromNames || { created: 0, linked: 0, to_link_by_hand: [] }),
     unseen: (seed.unseenClientNames || []).map(fold),
+    managerSeats: [...(seed.managerSeats || [])],
   }
   let revision = 100
   const calls = []
@@ -63,6 +65,7 @@ export function createFakePipelineData(seed = {}) {
   const impl = {
     async canOpenPipeline() { return w.pipeline === true },
     async canAccessProjectDeal(projectId) { return money(projectId) },
+    async listMyManagerSeats() { return [...w.managerSeats] },
 
     async listClients() { return copy(w.clients).sort((a, b) => fold(a.name).localeCompare(fold(b.name))) },
     async createClient(values) {

@@ -15,7 +15,10 @@ import { CellSelect, Drawer, Field, Input, StatusBadge, Stat, useInlineText } fr
 import { usePermissions } from '../../permissions/usePermissions'
 import { useWorkspaceMembers } from '../../components/TeamMembers/useWorkspaceMembers'
 import { formatMoney } from '../../tools/rabbit_v0.1.0/components/CurrencyDisplay'
+import { clientFigures } from '../../../supabase/functions/_shared/pipelineCompute.ts'
 import { usePipelineData } from '../data/PipelineDataContext'
+import { useViewerClock } from '../viewerClock'
+import { moneyList } from '../ui/moneyList'
 import { wordsOf } from '../data/errors'
 import { FIELD_LABEL, SLACK_NOT_CONNECTED_WORDS, STAGE_TONE, stageLabel } from '../data/fields'
 import { usePipelineLive, usePipelinePanels } from '../PipelinePanels'
@@ -165,6 +168,7 @@ function ClientProjects({ clientId, clientName, isAdmin, onOpen }) {
   const live = usePipelineLive()
   const [state, setState] = useState({ status: 'loading', projects: [], deals: {}, error: null })
   const liveDeals = live.project_deals || 0
+  const clock = useViewerClock()
 
   useEffect(() => {
     let alive = true
@@ -185,10 +189,18 @@ function ClientProjects({ clientId, clientName, isAdmin, onOpen }) {
     return () => { alive = false }
   }, [data, clientId, isAdmin, liveDeals])
 
+  // The client's revenue (the calculations file's), over the deals this
+  // person may read: drawn only when at least one was theirs to read.
+  const dealRows = Object.values(state.deals)
+  const revenue = dealRows.length
+    ? clientFigures(dealRows.map(d => ({ ...d, projects: state.projects.find(p => p.id === d.project_id) || null })), clock)[clientId] || null
+    : null
   return (
     <div className="pipe-section">
       <span className="pipe-section-title">Projects</span>
       <div className="pipe-stats">
+        {dealRows.length > 0 && <Stat label="Revenue total" value={moneyList(revenue?.revenueTotal)} />}
+        {dealRows.length > 0 && <Stat label="Revenue YTD" value={moneyList(revenue?.revenueThisYear)} />}
         <Stat label="Projects" value={state.status === 'ready' ? state.projects.length : '…'} />
       </div>
       {state.status === 'loading' ? (

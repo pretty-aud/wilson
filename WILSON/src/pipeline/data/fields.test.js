@@ -27,13 +27,13 @@ const COLUMNS = {
   workspace_table_views: [...STAMPS, 'table_key', 'name', 'position', 'config', 'revision', 'revised_by'],
 }
 // Shown by the clients table, worked out rather than stored.
-const WORKED_OUT = ['projects', 'slack_channels']
+const WORKED_OUT = ['projects', 'slack_channels', 'revenue_total', 'revenue_ytd']
 
 const listOf = (select) => select.split(',').map(s => s.trim())
 
 describe('the clients table describes the clients columns', () => {
   it('every field is a column of clients, or one worked out', () => {
-    const d = clientsDescription({ rows: [] })
+    const d = clientsDescription({ rows: [], revenueOf: () => ({ revenueTotal: [], revenueThisYear: [] }) })
     for (const f of d.fields) {
       expect(COLUMNS.clients.includes(f.key) || WORKED_OUT.includes(f.key), f.key).toBe(true)
     }

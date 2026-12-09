@@ -185,3 +185,35 @@ describe('who adds clients and who moves them to the trash', () => {
     expect(screen.queryByRole('button', { name: 'Acme' })).toBeNull()
   })
 })
+
+describe('revenue is money: the deals are asked for only for an admin or a project\'s manager', () => {
+  const DEALS_WORLD = {
+    projects: [{ id: 'p1', title: 'Spring launch', client_id: 'c-acme', client_name: 'Acme', sales_stage: 'active', budget_currency: 'USD', start_date: `${new Date().getFullYear()}-03-01` }],
+    deals: [{ id: 'd1', project_id: 'p1', bid_budget: 80000, actual_budget: null, award_chance: null }],
+  }
+
+  it('a company manager who manages nothing: no money request, no revenue column, no sum', async () => {
+    const fake = show(MANAGER, { ...DEALS_WORLD, dealAccess: [], managerSeats: [] })
+    await screen.findByRole('button', { name: 'Acme' })
+    await waitFor(() => expect(fake.methodsCalled()).toContain('listMyManagerSeats'))
+    await settle()
+    expect(fake.methodsCalled()).not.toContain('listPipelineDeals')
+    expect(screen.queryByText('Revenue total')).toBeNull()
+    expect(screen.queryByText('Revenue YTD')).toBeNull()
+    expect(screen.queryByText(/\$80,000/)).toBeNull()
+  })
+
+  it('a project\'s manager: the client\'s revenue, and the foot row\'s sum', async () => {
+    show(BASIC, { ...DEALS_WORLD, dealAccess: ['p1'], managerSeats: ['p1'] })
+    await screen.findByRole('button', { name: 'Revenue total' })
+    // Revenue total and this year's, in its row and in the foot row.
+    await waitFor(() => expect(screen.getAllByText('$80,000')).toHaveLength(4))
+  })
+
+  it('an admin is asked no seat question', async () => {
+    const fake = show(ADMIN, { ...DEALS_WORLD, dealAccess: ['p1'] })
+    await screen.findByRole('button', { name: 'Revenue total' })
+    expect(fake.methodsCalled()).toContain('listPipelineDeals')
+    expect(fake.methodsCalled()).not.toContain('listMyManagerSeats')
+  })
+})
