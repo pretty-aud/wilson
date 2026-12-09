@@ -14,7 +14,7 @@
 -- =============================================================================
 
 BEGIN;
-SELECT plan(39);
+SELECT plan(42);
 
 SELECT * FROM tests.rls_setup();
 
@@ -93,6 +93,20 @@ SELECT is((SELECT count(*)::int FROM public.assistant_tick_memory_candidates('11
   'A7 a mark for one job leaves the other jobs alone');
 SELECT is(public.t184_err($$SELECT public.assistant_tick_mark_tried('11111111-1111-1111-1111-111111111111', 'anything', '18410000-0000-0000-0000-000000000001')$$), '22023',
   'A8 a job that is not one of the three is refused');
+RESET ROLE;
+UPDATE public.workspace_assistant_state SET memory_runs = memory_runs || jsonb_build_object('memory_client:18420000-0000-0000-0000-0000000000aa', now() - interval '9 days', 'memory_client:18420000-0000-0000-0000-0000000000bb', 'not a time')
+ WHERE workspace_id = '11111111-1111-1111-1111-111111111111';
+SET LOCAL ROLE service_role;
+SELECT is(public.assistant_tick_tried_at('11111111-1111-1111-1111-111111111111', 'memory_client', '18420000-0000-0000-0000-0000000000bb'), '-infinity'::timestamptz,
+  'A9 a mark that is not a time reads as never tried, and fails nothing');
+SELECT public.assistant_tick_mark_tried('11111111-1111-1111-1111-111111111111', 'memory_client', '18420000-0000-0000-0000-000000000001');
+RESET ROLE;
+SELECT is((SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys((SELECT memory_runs FROM public.workspace_assistant_state WHERE workspace_id = '11111111-1111-1111-1111-111111111111')) k),
+  ARRAY['memory_client:18420000-0000-0000-0000-000000000001', 'next_steps:18410000-0000-0000-0000-000000000001'],
+  'A10 marking keeps the last eight days only: the old mark and the bad one are gone');
+SELECT ok(octet_length((SELECT memory_runs::text FROM public.workspace_assistant_state WHERE workspace_id = '11111111-1111-1111-1111-111111111111')) < 300,
+  'A11 the marks stay small');
+SET LOCAL ROLE service_role;
 
 -- ── B. The material ──────────────────────────────────────────────────────────
 

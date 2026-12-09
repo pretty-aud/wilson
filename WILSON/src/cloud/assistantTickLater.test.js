@@ -216,6 +216,24 @@ describe('the record and the attempts', () => {
   })
 })
 
+describe('no model, no record', () => {
+  it('a company with no model or key spends none of the allowance and marks nothing', async () => {
+    const w = world()
+    w.deps.model.forCompany = async () => null
+    const allowance = { left: 20 }
+    await refreshMemory(w.deps, company(), NOW, allowance)
+    await writeNextSteps(w.deps, company(), NOW, allowance)
+    expect(allowance.left).toBe(20)
+    expect(w.log.filter((l) => l[0] === 'tried' || l[0] === 'call')).toEqual([])
+  })
+
+  it('no record line: nothing sent and the subject is not marked as tried', async () => {
+    const w = world({ start: null })
+    await refreshMemory(w.deps, company({ ...ON, memory_clients: 'off' }), NOW, { left: 20 })
+    expect(w.log.filter((l) => l[0] === 'tried' || l[0] === 'call')).toEqual([])
+  })
+})
+
 describe('the allowance', () => {
   it('at most twenty calls a tick across every company', async () => {
     const many = Array.from({ length: 30 }, (_, i) => `p${i}`)

@@ -186,12 +186,14 @@ export function classesOf(sw: Switches, subject: Subject | 'next_steps'): string
   return subject === 'next_steps' ? c.filter((x) => x !== 'client') : c
 }
 
-async function oneCall(deps: LaterDeps, ws: string, req: ModelReq, what: { classes: string[]; items: string[]; money: boolean }): Promise<{ words: string | null; outcome: Outcome }> {
+type CompanyModel = NonNullable<Awaited<ReturnType<LaterModel['forCompany']>>>
+
+async function oneCall(deps: LaterDeps, ws: string, m: CompanyModel, req: ModelReq, what: { classes: string[]; items: string[]; money: boolean }, tried: () => Promise<void>): Promise<{ words: string | null; outcome: Outcome }> {
   if (req.tools.length !== 0) throw new Error('a scheduled call has no tools')
-  const m = await deps.model.forCompany(ws)
-  if (!m) return { words: null, outcome: { sent: false, reason: 'no_model' } }
   const record = await deps.books.start(ws, { model: m.model, keySource: m.keySource, ...what })
   if (record === null) return { words: null, outcome: { sent: false, reason: 'no_record' } }
+  // The attempt is marked once its record line exists, and before anything leaves.
+  await tried()
   let reply: ModelReply
   try {
     reply = await m.call(req)
@@ -226,12 +228,16 @@ export async function refreshMemory(deps: LaterDeps, company: { workspace_id: st
   const switches = switchesOf(s)
   const day = now.toISOString().slice(0, 10)
   let written = 0
+  let m: CompanyModel | null | undefined
   for (const subject of ['project', 'client'] as Subject[]) {
     const every = frequencyMs(subject === 'project' ? s.memory_projects : s.memory_clients)
     if (every === null) continue
     if (!switches.notes) break // the memory page is itself a note: it never leaves with the notes switch off
     if (subject === 'client' && !switches.clientRecords) continue // a client's memory is built from its record
     if (allowance.left <= 0) break
+    // No model or no key for this company: nothing is sent, and none of the allowance is spent.
+    m ??= await deps.model.forCompany(ws)
+    if (!m) return written
     // A few minutes' slack, so an hourly note is not skipped by a tick that runs a little early.
     const olderThan = new Date(now.getTime() - every + SLACK_MS).toISOString()
     const candidates = await deps.db.memoryCandidates(ws, subject, olderThan, allowance.left)
@@ -239,12 +245,12 @@ export async function refreshMemory(deps: LaterDeps, company: { workspace_id: st
       if (allowance.left <= 0) break
       const { material, page } = await deps.db.memoryMaterial(ws, subject, c.id, switches)
       allowance.left -= 1
-      await deps.db.markTried(ws, subject === 'project' ? 'memory_project' : 'memory_client', c.id)
       // The page as it stands may hold what an earlier, wider set of switches let in: it is sent only
       // while money and client records are both on. The new entry is still written on top of it.
       const withPage = switches.money && switches.clientRecords
-      const { words } = await oneCall(deps, ws, memoryRequest(subject, c.title, material, page, day, withPage),
-        { classes: classesOf(switches, subject), items: [c.id], money: switches.money })
+      const { words } = await oneCall(deps, ws, m, memoryRequest(subject, c.title, material, page, day, withPage),
+        { classes: classesOf(switches, subject), items: [c.id], money: switches.money },
+        () => deps.db.markTried(ws, subject === 'project' ? 'memory_project' : 'memory_client', c.id))
       if (!words || words.trim() === 'Nothing new.') continue
       let base = page
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -264,6 +270,8 @@ export async function writeNextSteps(deps: LaterDeps, company: { workspace_id: s
   if (s.assistant_on !== true) return 0
   if (allowance.left <= 0) return 0
   const switches = switchesOf(s)
+  const m = await deps.model.forCompany(ws)
+  if (!m) return 0 // no model or no key: nothing is sent, none of the allowance is spent
   const olderThan = new Date(now.getTime() - 24 * HOUR + SLACK_MS).toISOString()
   const candidates = await deps.db.nextStepsCandidates(ws, olderThan, allowance.left)
   let written = 0
@@ -271,9 +279,9 @@ export async function writeNextSteps(deps: LaterDeps, company: { workspace_id: s
     if (allowance.left <= 0) break
     const material = await deps.db.nextStepsMaterial(ws, c.id, switches)
     allowance.left -= 1
-    await deps.db.markTried(ws, 'next_steps', c.id)
-    const { words } = await oneCall(deps, ws, nextStepsRequest(c.title, material),
-      { classes: classesOf(switches, 'next_steps'), items: [c.id], money: switches.money })
+    const { words } = await oneCall(deps, ws, m, nextStepsRequest(c.title, material),
+      { classes: classesOf(switches, 'next_steps'), items: [c.id], money: switches.money },
+      () => deps.db.markTried(ws, 'next_steps', c.id))
     if (!words) continue
     const items = parseNextSteps(words)
     if (items.length === 0) continue
