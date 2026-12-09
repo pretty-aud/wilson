@@ -170,3 +170,11 @@ describe('every export of the assistant\'s modules has a caller', () => {
     }
   }
 })
+
+describe('what the chat box reads from the endpoint (build 8)', () => {
+  it('the first ping names the turn, and files switched off answer files_off', () => {
+    const entry = read(join(ENTRY, 'index.ts'))
+    expect(entry).toContain("send({ type: 'ping', turn: who.turn })")
+    expect(entry).toContain("refusal('files_off')")
+  })
+})

@@ -65,6 +65,9 @@ const ITEM = {
 
 const q = (s) => `'${String(s).replace(/'/g, "''")}'`
 
+/** The md5 of can_write_production_items' body as 0150 pins it (0150's own guard); gridSuite.test.js ties the two. */
+export const PIN_0150 = '91499eba644de6058447af1f16a366d2'
+
 /** Optional columns (another build's) that this branch's migrations already add: 0141 and 0150. */
 export const ON_BRANCH = new Set([
   'projects.sales_stage', 'projects.client_id',
@@ -222,7 +225,7 @@ $f$;
 -- Whether build 6's reviewer rule (migration 0151) is in force: 0151 restates
 -- can_write_production_items, so its body is no longer the one 0150 pins.
 CREATE FUNCTION public.t165_after6() RETURNS boolean LANGUAGE sql STABLE AS $f$
-  SELECT coalesce((SELECT md5(replace(prosrc, chr(13), '')) IS DISTINCT FROM '91499eba644de6058447af1f16a366d2'
+  SELECT coalesce((SELECT md5(replace(prosrc, chr(13), '')) IS DISTINCT FROM '${PIN_0150}'
                      FROM pg_proc WHERE oid = to_regprocedure('public.can_write_production_items(uuid)')), false)
 $f$;
 GRANT EXECUTE ON FUNCTION public.t165_as(uuid, text, uuid), public.t165_n(text), public.t165_w(text), public.t165_after6() TO authenticated;

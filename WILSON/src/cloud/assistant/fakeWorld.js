@@ -278,6 +278,7 @@ function match(row, where = []) {
         const re = new RegExp(`^${String(value).replace(/[.*+?^${}()|[\]]/g, '\\$&').replace(/\\\\([%_\\\\])/g, 'ESC$1').replace(/%/g, '.*').replace(/_/g, '.').replace(/ESC(.)/g, (m, c) => (c === '.' ? '\\.' : c))}$`, 'i')
         return typeof v === 'string' && re.test(v)
       }
+      case 'gt': return v > value
       case 'gte': return v >= value
       case 'lte': return v <= value
       case 'lt': return v < value
@@ -317,7 +318,8 @@ export function personDb(world, who, opts = {}) {
       const rows = rowsOf(world, table).filter((r) => canSee(world, who, table, r) && match(r, q.where))
       const sorted = [...rows]
       for (const [col, dir] of [...(q.order ?? [])].reverse()) sorted.sort((a, b) => (a[col] ?? '') < (b[col] ?? '') ? (dir === 'asc' ? -1 : 1) : (a[col] ?? '') > (b[col] ?? '') ? (dir === 'asc' ? 1 : -1) : 0)
-      return sorted.slice(0, q.limit ?? 1000).map((r) => project_(r, q.columns))
+      // The server returns at most 1,000 rows a read (PostgREST's max_rows), whatever the limit asks.
+      return sorted.slice(0, Math.min(q.limit ?? 1000, 1000)).map((r) => project_(r, q.columns))
     },
     async insert(table, row, returning) {
       grantRefusal(table, 'insert', Object.keys(row))
@@ -380,6 +382,13 @@ export function personDb(world, who, opts = {}) {
       const [row] = rows.splice(i, 1)
       record(world, who, table, 'delete', row, { old: row })
       return true
+    },
+    async removeWhere(table, where) {
+      log.push(['removeWhere', table, where])
+      const rows = rowsOf(world, table)
+      const gone = rows.filter((r) => canSee(world, who, table, r) && canWrite(world, who, table, r) && match(r, where))
+      for (const r of gone) rows.splice(rows.indexOf(r), 1)
+      return gone.length
     },
     async rpc(fn, args) {
       log.push(['rpc', fn, args])
