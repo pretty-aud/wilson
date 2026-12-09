@@ -79,6 +79,17 @@ export function useOverviewData({ shown, reads = overviewReads }) {
     return () => { mountedRef.current = false }
   }, [])
 
+  // Another person, another company, or signed out: nothing of the last one's
+  // stays on screen (cleared while drawing, React's pattern for state that
+  // follows a prop), and an answer still on its way for them is dropped.
+  const owner = `${userId ?? ''}:${workspaceId ?? ''}`
+  const [stateOwner, setStateOwner] = useState(owner)
+  if (stateOwner !== owner) {
+    setStateOwner(owner)
+    setState(START)
+  }
+  useEffect(() => { seqRef.current += 1 }, [owner])
+
   const load = useCallback(async () => {
     if (!ready || !userId || !workspaceId || offline) return
     const seq = ++seqRef.current

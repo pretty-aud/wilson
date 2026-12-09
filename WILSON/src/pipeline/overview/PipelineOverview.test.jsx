@@ -321,6 +321,30 @@ describe('loading, empty, error, and not on this server yet', () => {
   })
 })
 
+describe('who is asking', () => {
+  it("clears the last company's figures when the person switches company, and reads the new one's", async () => {
+    const view = show()
+    await screen.findByText('Active projects', { selector: '.ui-stat-label' })
+    expect(tile('Bid pipeline').value).toBe('$80,000 · €50,000')
+    const held = view.fake.hold('listPipelineDeals')
+    perms.current = { ...ADMIN, workspaceId: 'ws-2' }
+    view.update()
+    expect(screen.queryByText('Active projects', { selector: '.ui-stat-label' })).toBeNull()
+    expect(screen.getByRole('status', { name: 'Loading the figures' })).toBeTruthy()
+    held.release()
+    await screen.findByText('Active projects', { selector: '.ui-stat-label' })
+  })
+
+  it('shows nothing of the last person once signed out', async () => {
+    const view = show()
+    await screen.findByText('Active projects', { selector: '.ui-stat-label' })
+    perms.current = { ready: true, role: null, userId: null, workspaceId: null }
+    view.update()
+    expect(screen.queryByText('Active projects', { selector: '.ui-stat-label' })).toBeNull()
+    expect(screen.queryByText(/\$|€/)).toBeNull()
+  })
+})
+
 describe('it reads only while shown, and again at a change', () => {
   it('reads nothing while the tab is hidden, and reads when it is shown', async () => {
     const view = show({ shown: false })
