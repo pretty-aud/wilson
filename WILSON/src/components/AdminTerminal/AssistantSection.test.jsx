@@ -102,6 +102,38 @@ describe('who sees the section', () => {
   })
 })
 
+describe('a change made elsewhere', () => {
+  it('🚨 coming back into view reads again, without the grey rows, and shows the new number', async () => {
+    const { rerender } = render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    await screen.findByLabelText('Quiet after')
+    expect(api.load).toHaveBeenCalledTimes(1)
+    rerender(<AssistantSection isActive={false} workspaceId="w-1" wm={wm} />)
+    // Changed from the Pipeline meanwhile.
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, quiet_days: 30 } }))
+    rerender(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    await waitFor(() => expect(screen.getByLabelText('Quiet after').value).toBe('30'))
+    expect(api.load).toHaveBeenCalledTimes(1)
+  })
+
+  it('🚨 the window coming back into focus reads again', async () => {
+    render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    await screen.findByLabelText('Quiet after')
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, quiet_days: 7 } }))
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(screen.getByLabelText('Quiet after').value).toBe('7'))
+  })
+
+  it('🚨 after such a read, the old number can be chosen and is saved', async () => {
+    render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    await screen.findByLabelText('Quiet after')
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, quiet_days: 30 } }))
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(screen.getByLabelText('Quiet after').value).toBe('30'))
+    fireEvent.change(screen.getByLabelText('Quiet after'), { target: { value: '14' } })
+    await waitFor(() => expect(api.save).toHaveBeenCalledWith('w-1', { quiet_days: 14 }))
+  })
+})
+
 describe('the switches', () => {
   it('every switch starts off and says, in one sentence, what turning it on means', async () => {
     render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
