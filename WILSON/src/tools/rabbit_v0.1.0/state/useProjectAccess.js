@@ -57,11 +57,12 @@ export function useProjectAccess() {
 
   const projectRole = ctx?.myProjectRole ?? null
   const isStaffed = ctx?.projectIsStaffed ?? false
-  // Build 6 (0151): every backend but the cloud has no roles and no roster
-  // (the Local Server, Google Drive), so its gates stay open; before 0151 the
-  // empty roster's no-team opening did that, and since 0151 it would grey
-  // every write with the no-team sentence.
-  const noRoles = ctx?.adapterMode !== 'supabase'
+  // Build 6 (0151): the two backends with no roles and no roster (the Local
+  // Server, Google Drive) keep their gates open; before 0151 the empty
+  // roster's no-team opening did that, and since 0151 it would grey every
+  // write with the no-team sentence. Named, not "not the cloud": a mode not
+  // yet known is not a backend without roles.
+  const noRoles = ctx?.adapterMode === 'local_server' || ctx?.adapterMode === 'google_drive'
   const rosterReady = ctx?.projectRosterReady ?? true
 
   return useMemo(() => {

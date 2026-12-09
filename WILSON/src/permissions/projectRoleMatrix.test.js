@@ -662,6 +662,18 @@ describe('useProjectAccess — the gate context', () => {
     expect(access.canWrite).toBe(true)
   })
 
+  it('0151: Google Drive has no roles either: open, as before 0151; a backend not yet known is not open', () => {
+    hookState.rabbit = { adapterMode: 'google_drive', myProjectRole: null, projectIsStaffed: false }
+    hookState.perms = { role: null, ready: true }
+    expect(renderAccess().canWrite).toBe(true)
+    // CONTROL: no adapter mode at all is not a backend without roles.
+    hookState.rabbit = { myProjectRole: null, projectIsStaffed: true }
+    hookState.perms = { role: 'user', ready: true }
+    const unknown = renderAccess()
+    expect(unknown.gateCtx.noRoles).toBe(false)
+    expect(unknown.canWrite).toBe(false)
+  })
+
   it('0151: the Local Server keeps every write open by noRoles (its roster is always empty)', () => {
     hookState.rabbit = { adapterMode: 'local_server', myProjectRole: null, projectIsStaffed: false }
     const access = renderAccess()
