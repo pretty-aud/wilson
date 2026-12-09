@@ -161,8 +161,10 @@ export function buildDevFixtures({ variant = null, bins = null, connection = nul
      * useDueReminders.js read `assistant`). Its changes go through the Pipeline's stand-in, read at call time.
      */
     assistant: createAssistantFixtures({
-      userId, fixtureProjectId: PROJECT.id,
+      userId, fixtureProjectId: PROJECT.id, workspaceId: WORKSPACE_ID,
       pipeline: () => devFixtures()?.pipeline?.api ?? null,
+      // The company's switches, from the Assistant section's settings (the assistant, money, attached files).
+      settings: () => devFixtures()?.assistantAdmin?.settings ?? null,
       projects: () => store.projects.filter((p) => !p.deleted_at).map((p) => ({ id: p.id, title: p.title })),
       // The person's own reminders (their owner alone reads them), in the Pipeline's rows; Done writes done_at there.
       reminders: () => (devFixtures()?.pipeline?.world?.reminders || []).filter((r) => r.user_id === userId),

@@ -143,15 +143,24 @@ describe('the dev fixtures switch is gated on import.meta.env.DEV', () => {
   it('build 8: in the chat box\'s seams the cloud client and the server\'s caller are named only on a guarded line', () => {
     // A helper defined at the top passes the guard-before-call check above even if a later function called
     // the client directly (review round 1); here every line that names either one must name DEV.
-    // Read outside quotes: a module path such as '../../supabase/functions/…' names neither.
-    const names = (l) => /\bsupabase\b|\bcallEdgeFunction\b/.test(l.replace(/'[^']*'/g, "''"))
-    const unguarded = (src) => codeLines(src).filter((l) => names(l) && !/^\s*import\b/.test(l) && !l.includes('import.meta.env.DEV'))
+    // Read outside strings and trailing comments: a module path such as '../../supabase/functions/…' names
+    // neither, and a comment is no guard (review round 2). Only a static import is exempt, and it may not
+    // rename either one (an alias would never be named again).
+    const bare = (l) => l.replace(/'[^']*'|"[^"]*"|`[^`]*`/g, "''").replace(/\/\/.*$/, '')
+    const names = (l) => /\bsupabase\b|\bcallEdgeFunction\b/.test(bare(l))
+    const staticImport = (l) => /^\s*import\s*[{\w*]/.test(l)
+    const unguarded = (src) => codeLines(src).filter((l) => names(l) && !staticImport(l) && !bare(l).includes('import.meta.env.DEV'))
+    const renamed = (src) => codeLines(src).filter((l) => staticImport(l) && /\b(?:supabase|callEdgeFunction)\s+as\b/.test(l))
     for (const f of ['agent/assistantClient.js', 'agent/chatFiles.js', 'agent/useDueReminders.js']) {
-      expect(codeLines(read(join(SRC, f))).some((l) => names(l) && l.includes('import.meta.env.DEV')), f).toBe(true)
+      expect(codeLines(read(join(SRC, f))).some((l) => names(l) && bare(l).includes('import.meta.env.DEV')), f).toBe(true)
       expect(unguarded(read(join(SRC, f))), f).toEqual([])
+      expect(renamed(read(join(SRC, f))), f).toEqual([])
     }
-    // The control: a direct call further down is caught.
+    // The controls: a direct call further down, a guard only in a comment, a dynamic import and an alias are caught.
     expect(unguarded("import { supabase } from 'x'\nconst c = () => (import.meta.env.DEV && devFixtures()) || supabase\nconst link = await supabase.rpc('slack_identity_mine')")).toHaveLength(1)
+    expect(unguarded('const r = await supabase.rpc("x") // import.meta.env.DEV')).toHaveLength(1)
+    expect(unguarded("import('../cloud/auth/supabaseClient').then((m) => m.supabase.rpc('x'))")).toHaveLength(1)
+    expect(renamed("import { supabase as db } from '../cloud/auth/supabaseClient'")).toHaveLength(1)
   })
 
   it('the badge is mounted in App.jsx behind DEV, and App.jsx keeps its three chrome bars', () => {

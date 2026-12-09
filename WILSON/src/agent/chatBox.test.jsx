@@ -275,4 +275,9 @@ describe('under a reply', () => {
     // "I could not change Billboard . Ask the Pipeline (or Acme ) first." and failed.
     expect(text).toContain('I could not change Billboard. Ask the Pipeline (or Acme) first.')
   })
+
+  it('two links with nothing between them keep a space between them', () => {
+    panel({ messages: [{ id: 'u', role: 'user', content: 'hi' }, reply({ content: 'Open [[nav:pipeline|the Pipeline]][[nav:rabbit:timeline|the timeline]].' })] })
+    expect(document.querySelector('.companion-chat-md').textContent).toContain('Open the Pipeline the timeline.')
+  })
 })

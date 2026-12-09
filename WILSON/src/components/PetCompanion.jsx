@@ -259,9 +259,11 @@ export default function PetCompanion({
                       )
                     }
                     // The markdown trims each piece of text, so a link takes its spaces from the raw
-                    // text beside it: "Salt Hours." keeps its full stop against the name.
+                    // text beside it: "Salt Hours." keeps its full stop against the name. Two links with
+                    // nothing between them keep one space, after the first.
                     const spaced = (pi, side) => {
                       const next = navParts[pi + side]
+                      if (side > 0 && next?.type === 'link') return ' '
                       return next?.type === 'text' && (side < 0 ? /\s$/ : /^\s/).test(next.value) ? ' ' : ''
                     }
                     return (

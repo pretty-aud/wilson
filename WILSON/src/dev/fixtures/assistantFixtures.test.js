@@ -158,7 +158,50 @@ describe('the canned assistant answers through the chat box\'s own calls', () =>
     const which = await sendTurn(turnBody('move the Acme launch to the next stage'), { call: fx.call })
     expect(which.done.text).toBe('Which project? Name it as it is written (for example Salt Hours), or open it, and ask again.')
     expect(which.done.changes).toEqual([])
+    // With a project open, a name that matches nothing still asks: the open one is taken only for "it" or "this".
+    const notThat = await sendTurn(turnBody('move the Acme launch to the next stage', { open: { kind: 'projects', id: SALT } }), { call: fx.call })
+    expect(notThat.done.text).toBe(which.done.text)
     expect((await pipe.getProjectSales(SALT)).sales_stage).toBe('bidding')
+  })
+
+  it('Undo of a project gone from the person\'s sight keeps it, as not found: "Took back 0 changes", not 409', async () => {
+    let hidden = false
+    const p = { id: SALT, title: 'Salt Hours', sales_stage: null }
+    const vanishing = {
+      getProjectSales: async () => (hidden ? null : { ...p }),
+      canAccessProjectDeal: async () => true,
+      setProjectStage: async (_id, s) => { p.sales_stage = s; return { ...p } },
+      getDeal: async () => null,
+      saveDeal: async () => ({}),
+    }
+    const { fx } = fixtures({ pipe: vanishing })
+    const r = await sendTurn(turnBody('move Salt Hours to the next stage'), { call: fx.call })
+    expect(r.done.changes).toHaveLength(1)
+    hidden = true
+    const u = await undoTurn(r.done.turn, { call: fx.call })
+    expect(u).toMatchObject({ ok: true, data: { text: 'Took back 0 changes. 1 could not be taken back: they were changed since, or need someone else.' } })
+    expect(u.data.kept).toEqual([{ kind: 'projects', id: SALT, project: SALT, reason: 'not_found' }])
+  })
+
+  it('the company\'s switches, as the server reads them: the assistant off, attached files off, money off', async () => {
+    let row = { assistant_on: false, allow_money: true, allow_files: true }
+    const settings = { loadAssistantSettings: async () => ({ ok: true, settings: { ...row } }) }
+    const { fx, pipe } = fixtures({ settings: () => settings })
+    expect(await sendTurn(turnBody('hello'), { call: fx.call })).toMatchObject({ ok: false, status: 403, code: 'assistant_off', message: BEFORE_TURN.assistant_off.sentence })
+    expect(await undoTurn(globalThis.crypto.randomUUID(), { call: fx.call })).toMatchObject({ ok: false, status: 403, code: 'assistant_off' })
+    row = { assistant_on: true, allow_money: true, allow_files: false }
+    const conv = conversation()
+    const f = await attach(fx, csv('a\n'), conv)
+    expect(await sendTurn(turnBody('', { conversation: conv, message: 'a', files: [f] }), { call: fx.call })).toMatchObject({ ok: false, status: 403, code: 'files_off', message: BEFORE_TURN.files_off.sentence })
+    expect((await sendTurn(turnBody('hello'), { call: fx.call })).ok).toBe(true)
+    row = { assistant_on: true, allow_money: false, allow_files: true }
+    const r = await sendTurn(turnBody('move Salt Hours to the next stage'), { call: fx.call })
+    expect(r.done.text).toBe(TOOL_REFUSALS.switched_off)
+    expect(r.done.changes).toEqual([])
+    expect((await pipe.getProjectSales(SALT)).sales_stage).toBe('bidding')
+    // The control: all on, the same ask changes it.
+    row = { assistant_on: true, allow_money: true, allow_files: true }
+    expect((await sendTurn(turnBody('move Salt Hours to the next stage'), { call: fx.call })).done.changes).toHaveLength(1)
   })
 
   it('a question is answered, never acted on', async () => {
@@ -175,16 +218,22 @@ describe('the canned assistant answers through the chat box\'s own calls', () =>
     expect(r.done.changes).toEqual([])
   })
 
-  it('the script: an ask needs a verb and no question mark; the stage named last wins, as a whole word; the stage after each', () => {
+  it('the script: an ask starts with its verb and is no question; the stage is the one after "to"; a chance is a whole number with its %', () => {
     expect(parseAsk('Move Salt Hours to active')).toEqual({ stage: 'active', chance: null })
     expect(parseAsk('move it to the next stage')).toEqual({ stage: 'next', chance: null })
+    expect(parseAsk('please move Salt Hours to active')).toEqual({ stage: 'active', chance: null })
+    expect(parseAsk('can you move it to the next stage')).toEqual({ stage: 'next', chance: null })
     expect(parseAsk('move Billboard teaser from bidding to active')).toEqual({ stage: 'active', chance: null })
+    expect(parseAsk('move Salt Hours to bidding, not active')).toEqual({ stage: 'bidding', chance: null })
     expect(parseAsk('move it to the inactive pile')).toBe(null)
     expect(parseAsk('set the award chance to 75%')).toEqual({ stage: null, chance: 75 })
     expect(parseAsk('set the award chance of Acme spring launch to 60%')).toEqual({ stage: null, chance: 60 })
-    expect(parseAsk('next stage')).toBe(null)
-    expect(parseAsk('What stage is Salt Hours at?')).toBe(null)
-    expect(parseAsk('what changed')).toBe(null)
+    expect(parseAsk('set the award chance of Acme storefront film to 70% before it goes active')).toEqual({ stage: null, chance: 70 })
+    for (const none of ['next stage', 'What stage is Salt Hours at?', 'what changed', 'Remind me to move Salt Hours to Delivered on Friday',
+      "Don't move Salt Hours to delivered", 'should we move Salt Hours to active', 'set the award chance to 0.6',
+      'set the award chance to 62.5%', 'set the award chance to -5%', 'set the award chance for phase 2 to 60%']) {
+      expect(parseAsk(none), none).toBe(null)
+    }
     expect([null, 'discovery', 'bidding', 'active', 'delivered', 'cancelled'].map(nextStage)).toEqual(['discovery', 'bidding', 'active', 'delivered', null, null])
   })
 })
@@ -206,20 +255,21 @@ describe('the file flow on the fixtures: attach, the chip\'s upload, sent, a ref
     expect(read.refused?.message).toBe(chatFileWords().wrongKind('setup.exe'))
   })
 
-  it('a reference no longer in the bucket, in another person\'s folder, or a day old is the server\'s file_not_found', async () => {
+  it('a reference deleted, in another person\'s folder, or a day old is the server\'s file_not_found', async () => {
     let now = Date.parse('2026-12-09T10:00:00Z')
     const { fx } = fixtures({ clock: () => now })
-    const other = fixtures({ userId: SOMEONE, clock: () => now })
     const conv = conversation()
+    const ask = (f) => sendTurn(turnBody('', { conversation: conv, message: f.name, files: [f] }), { call: fx.call })
+    const kept = await attach(fx, csv('k\n', 'kept.csv'), conv)
     const gone = await attach(fx, csv('a\n'), conv)
     await deleteChatFiles([gone.ref], fx.client)
-    const theirs = await attach(other.fx, csv('b\n'), conv, SOMEONE)
-    const old = await attach(fx, csv('c\n', 'old.csv'), conv)
+    // At the same moment: the one deleted is not found, the one kept is read (the delete is what did it).
+    expect(await ask(gone)).toMatchObject({ ok: false, status: 400, code: 'file_not_found', message: BEFORE_TURN.file_not_found.sentence })
+    expect((await ask(kept)).ok).toBe(true)
+    const theirs = { ref: `${SOMEONE}/${conv}/${conversation()}.csv`, name: 'theirs.csv', type: 'text/csv', size: 2 }
+    expect((await ask(theirs)).code).toBe('file_not_found')
     now += 25 * 60 * 60 * 1000 // a day and an hour: unswept, but past the read rule's day
-    for (const f of [gone, theirs, old]) {
-      const r = await sendTurn(turnBody('', { conversation: conv, message: f.name, files: [f] }), { call: fx.call })
-      expect(r, f.name).toMatchObject({ ok: false, status: 400, code: 'file_not_found', message: BEFORE_TURN.file_not_found.sentence })
-    }
+    expect((await ask(kept)).code).toBe('file_not_found')
   })
 
   it('the bucket keeps the write rule: another person\'s folder, an empty file and a picture over 7 MB are refused; the day\'s 51st file says the day is full', async () => {
@@ -288,15 +338,18 @@ describe('the seams: with the fixtures on, the canned assistant answers and neit
     const ref = await uploadChatFile({ userId: ME, conversation: conv, file, kind: read.kind })
     expect(ref).toMatch(new RegExp(`^${ME}/`))
     const old = await uploadChatFile({ userId: ME, conversation: conv, file, kind: read.kind })
+    const ask = (r) => sendTurn(turnBody('', { conversation: conv, message: 'a.csv', files: [{ ref: r, name: 'a.csv', type: 'text/csv', size: 2 }] }))
     await deleteChatFiles([ref])
+    // The delete through the seam, at the same moment as the control that was not deleted.
+    expect((await ask(ref)).code).toBe('file_not_found')
+    expect((await ask(old)).ok).toBe(true)
     now += 25 * 60 * 60 * 1000
     // The only ping in this file, so the hour's throttle cannot have spent it.
     expect(pingChatFilesSweep({ now })).toBe(true)
     await new Promise((resolve) => setTimeout(resolve, 0))
     now -= 25 * 60 * 60 * 1000
-    for (const gone of [ref, old]) {
-      expect((await sendTurn(turnBody('', { conversation: conv, message: 'a.csv', files: [{ ref: gone, name: 'a.csv', type: 'text/csv', size: 2 }] }))).code).toBe('file_not_found')
-    }
+    // Back inside the day: only the sweep through the seam can have taken it.
+    expect((await ask(old)).code).toBe('file_not_found')
     expect(edge.calls).toEqual([])
     expect(cloud.touched).toEqual([])
 
@@ -379,6 +432,24 @@ describe('the seams: with the fixtures on, the canned assistant answers and neit
     }
     expect((await api.getProjectSales(PROJECT.id)).sales_stage).toBe(saltBefore)
     expect(edge.calls).toEqual([])
+  })
+
+  it('over the fixtures as installed: attached files are off in the company\'s settings, so a file is refused; switched on by the admin, it goes through', async () => {
+    const built = buildDevFixtures({})
+    fixturesOn()
+    installDevFixtures(built)
+    const conv = conversation()
+    const file = csv('shot,cue\n1,open\n')
+    const read = await readChatFile(file)
+    const ref = await uploadChatFile({ userId: built.permissions.userId, conversation: conv, file, kind: read.kind })
+    const f = { ref, name: 'cues.csv', type: 'text/csv', size: file.size }
+    expect(await sendTurn(turnBody('', { conversation: conv, message: 'cues.csv', files: [f] }))).toMatchObject({ ok: false, status: 403, code: 'files_off', message: BEFORE_TURN.files_off.sentence })
+    expect((await built.assistantAdmin.settings.saveAssistantSettings(WORKSPACE_ID, { allow_files: true })).ok).toBe(true)
+    const r = await sendTurn(turnBody('', { conversation: conv, message: 'cues.csv', files: [f] }))
+    expect(r.ok).toBe(true)
+    expect(r.done.text).toContain('cues.csv: 2 lines of text')
+    expect(edge.calls).toEqual([])
+    expect(cloud.touched).toEqual([])
   })
 
   it('the road\'s switch is on with the fixtures, and off without them (a dev build, no VITE_ASSISTANT_CHAT)', async () => {

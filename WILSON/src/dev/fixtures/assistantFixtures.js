@@ -13,7 +13,11 @@
 //   * Undo answers { turn, undone, kept, text }, in the server's words;
 //   * the bucket keeps 0168's rules: the person's own first folder, the
 //     path's shape, the sizes (never empty; a picture at most 7 MB), the
-//     day's 50 files, and a file readable for a day.
+//     day's 50 files, and a file readable for a day;
+//   * the company's switches, read at each call from the Admin terminal's
+//     Assistant settings (build 7's stand-in), as the server reads them: the
+//     assistant off refuses everything, attached files off refuses a message
+//     that carries files (the paperclip greys), money off refuses a change.
 //
 // What the canned assistant says is chosen from the message, by script:
 //   * files attached: what it counted in each;
@@ -52,28 +56,29 @@ export function nextStage(stage) {
   return at >= 0 && at < STAGES.indexOf('delivered') ? STAGES[at + 1] : null
 }
 
+const STAGE_ASKED = new RegExp(`\\bto (?:the )?(next stage|${STAGES.join('|')})\\b`)
+
 /**
  * What a message asks to change, by script: a stage (named, or 'next'), an award chance. Null: nothing.
- * Only an ask with a verb is acted on, and never a question ("What stage is Salt Hours at?"). The stage
- * named last wins ("from Bidding to Active" is Active), as a whole word ("inactive" names none).
+ * Only an ask said as one is acted on: it starts with its verb ("please" or "can you" may come first) and
+ * is no question, so "Don't move ...", "Remind me to move ..." and "What stage is ...?" change nothing. The
+ * stage is the one right after "to" ("from Bidding to Active" is Active; "before it goes active" names
+ * none); the award chance is a whole number with its % right after "to" ("0.6", "62.5%" and "-5" are none).
  */
 export function parseAsk(message) {
-  const text = String(message || '').toLowerCase()
-  if (text.includes('?') || !/\b(move|set|put|change|make)\b/.test(text)) return null
-  let named = null
-  let at = -1
-  for (const s of STAGES) {
-    const last = [...text.matchAll(new RegExp(`\\b${s}\\b`, 'g'))].pop()
-    if (last && last.index > at) { named = s; at = last.index }
-  }
-  const stage = named || (/\bnext stage\b/.test(text) ? 'next' : null)
-  const m = text.match(/\bchance\b\D{0,60}(\d{1,4})/)
-  const chance = m ? Number(m[1]) : null
+  const text = String(message || '').toLowerCase().trim()
+  if (text.includes('?') || !/^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:move|set|put|change|make)\b/.test(text)) return null
+  const s = text.match(STAGE_ASKED)
+  const stage = s ? (s[1] === 'next stage' ? 'next' : s[1]) : null
+  const c = text.match(/\bchance\b[^0-9?]{0,60}?\bto\s+(\d{1,4})\s*%/)
+  const chance = c ? Number(c[1]) : null
   return stage || chance != null ? { stage, chance } : null
 }
 
 /** Where a changed value stands now: still the turn's, back where it was, or changed by someone since. */
 const stateOf = (value, turnValue, before) => (value === turnValue ? 'turn' : value === before ? 'before' : 'other')
+
+const ALL_ON = Object.freeze({ assistant_on: true, allow_money: true, allow_files: true })
 
 const jsonAnswer = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
@@ -110,13 +115,24 @@ function streamOf(first, rest, pace) {
  * @param {string|null} [p.fixtureProjectId] the project a change goes to when none is named or open
  * @param {() => object[]} [p.reminders]  the person's own reminders ({ id, body, due_at, done_at })
  * @param {(id:string, at:string) => boolean} [p.markReminderDone]
+ * @param {() => object|null} [p.settings] the company's assistant settings (build 7's stand-in for
+ *                                        src/cloud/assistantSettingsApi.js), or null: every switch on
+ * @param {string|null} [p.workspaceId]
  * @param {() => number} [p.clock]
  * @param {number} [p.pace]               milliseconds between a turn's lines, so the wait can be seen
  */
 export function createAssistantFixtures({
   userId, pipeline = () => null, projects = () => [], fixtureProjectId = null,
-  reminders = () => [], markReminderDone = () => false, clock = () => Date.now(), pace = 450,
+  reminders = () => [], markReminderDone = () => false, settings = () => null, workspaceId = null,
+  clock = () => Date.now(), pace = 450,
 } = {}) {
+  /** The company's switches, read at each call as the server reads them; every one on where there is no stand-in. */
+  async function switches() {
+    const s = settings()
+    if (!s?.loadAssistantSettings) return ALL_ON
+    const r = await s.loadAssistantSettings(workspaceId)
+    return r?.ok && r.settings ? r.settings : ALL_ON
+  }
   /** The bucket: path -> { blob, size, at }. */
   const stored = new Map()
   /** The turns that changed something: turn -> { owner, made: [{ change, check, put }], undone }. */
@@ -149,20 +165,25 @@ export function createAssistantFixtures({
     }
   }
 
-  /** The project a change is for: one the message names, else the one open on screen, else none (never a guess). */
+  /**
+   * The project a change is for: one the message names, else the one open on screen when the ask points
+   * at it ("it", "its", "this"), else none: it asks which, never guesses.
+   */
   function target(message, open) {
     const text = String(message || '').toLowerCase()
     const named = (projects() || [])
       .filter((p) => p?.id && p.title && text.includes(String(p.title).toLowerCase()))
       .sort((a, b) => b.title.length - a.title.length)[0]
     if (named) return named.id
-    if (open?.kind === 'projects' && isUuid(open.id)) return open.id
+    if (open?.kind === 'projects' && isUuid(open.id) && /\b(?:it|its|this)\b/.test(text)) return open.id
     return null
   }
 
-  async function change(turn, ask, projectId) {
+  async function change(turn, ask, projectId, sw) {
     const pipe = pipeline()
     if (!pipe) return { steps: [{ type: 'step', tool: 'pipeline', ok: false }], text: TOOL_REFUSALS.not_ready, refusals: [{ code: 'not_ready' }] }
+    // Money switched off for the company: the server offers no tool for a deal's figures or the Pipeline's stage.
+    if (!sw.allow_money) return { steps: [], text: TOOL_REFUSALS.switched_off, refusals: [{ code: 'switched_off', kind: 'projects' }] }
     if (!projectId) {
       const example = (projects() || []).find((p) => p?.id === fixtureProjectId)?.title
       return { steps: [], text: `Which project? Name it as it is written${example ? ` (for example ${example})` : ''}, or open it, and ask again.` }
@@ -202,7 +223,7 @@ export function createAssistantFixtures({
           steps.push({ type: 'step', tool: 'set_project_stage', ok: true })
           made.push({
             change: { kind: 'projects', id: row.id, project: row.id, action: 'updated', fields: ['sales_stage'], label: name },
-            now: async () => stateOf((await pipe.getProjectSales(row.id))?.sales_stage ?? null, to, from),
+            now: async () => { const r = await pipe.getProjectSales(row.id); return r ? stateOf(r.sales_stage ?? null, to, from) : 'gone' },
             put: () => pipe.setProjectStage(row.id, from),
           })
           said.push(`Moved ${link} ${from ? `from ${STAGE_LABELS[from]} ` : ''}to ${STAGE_LABELS[to]}.`)
@@ -227,7 +248,7 @@ export function createAssistantFixtures({
             // As the server records a deal's figures: on the project, as an update.
             made.push({
               change: { kind: 'projects', id: row.id, project: row.id, action: 'updated', fields: ['award_chance'], label: name },
-              now: async () => stateOf((await pipe.getDeal(row.id))?.award_chance ?? null, ask.chance, before),
+              now: async () => { const d = await pipe.getDeal(row.id); return d ? stateOf(d.award_chance ?? null, ask.chance, before) : 'gone' },
               put: () => pipe.saveDeal(row.id, { award_chance: before }),
             })
             said.push(`Set the award chance of ${link} to ${ask.chance}%${before != null ? ` (it was ${before}%)` : ''}.`)
@@ -248,27 +269,33 @@ export function createAssistantFixtures({
     const row = pipe && fixtureProjectId ? await pipe.getProjectSales(fixtureProjectId).catch(() => null) : null
     if (row) {
       const to = nextStage(row.sales_stage ?? null) || 'active'
-      tail = `Ask me to move [[nav:project:${row.id}|${row.title}]] to ${STAGE_LABELS[to]}, or to set its award chance to 60%: I make the change if your role allows it, and Undo takes it back. ${tail}`
+      const link = `[[nav:project:${row.id}|${row.title}]]`
+      tail = `Ask me to move ${link} to ${STAGE_LABELS[to]}, or to set the award chance of ${link} to 60%: I make the change if your role allows it, and Undo takes it back. ${tail}`
     }
     return { steps: [], text: `${CANNED_INTRO} ${tail}` }
   }
 
-  async function compose(turn, body) {
+  async function compose(turn, body, sw) {
     const refs = Array.isArray(body.files) ? body.files : []
     if (refs.length) return readFiles(refs)
     const ask = parseAsk(body.message)
-    if (ask) return change(turn, ask, target(body.message, body.open))
+    if (ask) return change(turn, ask, target(body.message, body.open), sw)
     return plain()
   }
 
   // ── The two calls of the chat box, and the sweep ──────────────────────────
 
-  function turnCall(body) {
+  async function turnCall(body) {
     let refusal = null
     const message = typeof body?.message === 'string' ? body.message : ''
+    const files = Array.isArray(body?.files) ? body.files : []
+    // In the server's order: signed in, the assistant on, a good message, files allowed, files there.
+    const sw = userId ? await switches() : null
     if (!userId) refusal = refusalBody('not_signed_in')
+    else if (!sw.assistant_on) refusal = refusalBody('assistant_off')
     else if (!isUuid(body?.conversation) || !message.trim() || message.length > MESSAGE_MAX) refusal = refusalBody('bad_request')
-    else if ((Array.isArray(body.files) ? body.files : []).some((f) => !readable(f?.ref))) refusal = refusalBody('file_not_found')
+    else if (files.length && !sw.allow_files) refusal = refusalBody('files_off')
+    else if (files.some((f) => !readable(f?.ref))) refusal = refusalBody('file_not_found')
     if (refusal) {
       const res = jsonAnswer(refusal.status, refusal.body)
       return { ok: true, status: res.status, res }
@@ -277,7 +304,7 @@ export function createAssistantFixtures({
     const stream = streamOf({ type: 'ping', turn }, async () => {
       let r
       try {
-        r = await compose(turn, body)
+        r = await compose(turn, body, sw)
       } catch {
         // As the server: part way through, changes may already have been made.
         const stopped = 'Something went wrong on the server. Some changes may have been made: check what changed before asking again.'
@@ -297,6 +324,7 @@ export function createAssistantFixtures({
   async function undoCall(body) {
     const no = (code) => { const r = refusalBody(code); return { ok: false, status: r.status, code, data: r.body, words: null } }
     if (!userId) return no('not_signed_in')
+    if (!(await switches()).assistant_on) return no('assistant_off')
     if (!isUuid(body?.turn)) return no('bad_request')
     const t = turns.get(body.turn)
     if (!t || t.owner !== userId) return no('turn_not_found')
@@ -310,13 +338,16 @@ export function createAssistantFixtures({
       let state = 'other'
       try { state = await m.now() } catch { state = 'other' }
       if (state === 'before') { already += 1; continue }
+      // Out of the person's sight now (trashed, made private, the seat gone): kept, as not found.
+      if (state === 'gone') { kept.push({ ...ref, reason: 'not_found' }); continue }
       if (state === 'turn') {
-        try { await m.put(); undone.push(ref); continue } catch { /* kept, below */ }
+        try { await m.put(); undone.push(ref); continue } catch { kept.push({ ...ref, reason: 'db_refused' }); continue }
       }
-      kept.push(ref)
+      kept.push({ ...ref, reason: 'changed_meanwhile' })
     }
-    // As the server: nothing taken back now, and what there was already back where it was, is "already undone".
-    if (!undone.length && already > 0 && !kept.length) return no('already_undone')
+    // As the server (history.ts): nothing taken back now, something already back where it was, and the rest
+    // gone, is "already undone".
+    if (!undone.length && already > 0 && kept.every((k) => k.reason === 'not_found')) return no('already_undone')
     const n = undone.length
     const text = `Took back ${n} change${n === 1 ? '' : 's'}.${kept.length ? ` ${kept.length} could not be taken back: they were changed since, or need someone else.` : ''}`
     return { ok: true, status: 200, data: { turn: newId(), undone, kept, text } }
