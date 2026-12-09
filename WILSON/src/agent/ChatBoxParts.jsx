@@ -168,7 +168,8 @@ export function ReplyExtras({ msg, live, busy, onUndo, onReply, onContinue, onOp
           </div>
         </div>
       )}
-      {msg.checkChanges && live && (
+      {/* Only with the cut turn's id: without it the server cannot find the turn, and would say nothing changed. */}
+      {msg.checkChanges && live && msg.turn && (
         <Button variant="ghost" size="sm" surface={surface} disabled={busy} onClick={() => onReply(ASK_WHAT_CHANGED)}>What changed?</Button>
       )}
       {msg.more && live && (

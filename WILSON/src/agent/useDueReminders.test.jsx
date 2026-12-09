@@ -64,6 +64,15 @@ describe('due reminders in the pet', () => {
     await waitFor(() => expect(result.current.due).toHaveLength(1))
   })
 
+  it('any other failure of the Slack call leaves the list as it was (a linked person gets no second copy)', async () => {
+    const f = fakeClient({ rows: [{ id: 'r1', body: 'x', due_at: 'y' }], linkError: { code: '57014', message: 'canceling statement due to statement timeout' } })
+    const { result } = renderHook(() => useDueReminders({ enabled: true, userId: 'u', client: f.client, now: () => NOW }))
+    await waitFor(() => expect(f.client.rpc).toHaveBeenCalledTimes(1))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(f.calls.reads).toHaveLength(0)
+    expect(result.current.due).toEqual([])
+  })
+
   it('a store without the table shows nothing', async () => {
     const f = fakeClient({ readError: { code: '42P01', message: 'relation "reminders" does not exist' } })
     const { result } = renderHook(() => useDueReminders({ enabled: true, userId: 'u', client: f.client, now: () => NOW }))

@@ -100,7 +100,7 @@ import { RabbitProvider, useRabbit } from './tools/rabbit_v0.1.0/state/RabbitPro
 import { ASSISTANT_CHAT } from './agent/assistantSwitch'
 import { useAssistantChat } from './agent/useAssistantChat'
 import { useDueReminders } from './agent/useDueReminders'
-import { handOffToDog, filesForDog } from './agent/dogHandOff'
+import { handOffToDog, filesForDog, takeDogHandOff } from './agent/dogHandOff'
 import { followAssistantLink, OPEN_ITEM, openItemFromEvent } from './agent/chatLinks'
 // Post-overhaul S3c, step 7 (D12): an unsaved edit asks before every exit.
 import { hasUnsavedWork, confirmLeave, unsavedForClose, subscribeLeaveGuards } from './tools/rabbit_v0.1.0/state/leaveGuard'
@@ -2942,6 +2942,7 @@ function PetHost({
         setShowHatchModal(false);
         setHatchNameInput('');
         assistantRef.current.reset();
+        takeDogHandOff(); // a hand-off still waiting for D.O.G. is the last person's
       }
       setPetData(next);
     },

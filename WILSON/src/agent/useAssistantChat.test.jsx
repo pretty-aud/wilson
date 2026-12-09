@@ -194,6 +194,61 @@ describe('after the answer', () => {
     expect(server.calls[1].history).toEqual([])
   })
 
+  it('a reply that lands after New session keeps what it saved on screen, with its Undo, outside the new conversation', async () => {
+    const server = fakeServer()
+    let release
+    const moved = Array.from({ length: 25 }, (_, i) => ({ kind: 'tasks', id: `t${i}`, project: 'p' }))
+    server.sendTurn.mockImplementationOnce((body) => {
+      server.calls.push(body)
+      return new Promise((r) => { release = () => r({ ok: true, done: { turn: 't-old', text: 'Marked 25 tasks done.', changes: moved, undo: { turn: 't-old', count: 25 } } }) })
+    })
+    const undo = vi.fn(async () => ({ ok: true, data: { text: 'Took back 25 changes.', undone: [] } }))
+    const { hook } = setup({ server, undo })
+    let pending
+    act(() => { pending = hook.result.current.send('mark all Billboard tasks done') })
+    await waitFor(() => expect(server.calls).toHaveLength(1))
+    act(() => hook.result.current.clear())
+    await act(async () => { release(); await pending })
+    const note = hook.result.current.messages.at(-1)
+    expect(note).toMatchObject({ role: 'assistant', local: true, content: 'The reply to "mark all Billboard tasks done" came after New session.', undo: { turn: 't-old', count: 25 } })
+    expect(note.changes).toHaveLength(25)
+    await act(() => hook.result.current.undo(note.id))
+    expect(undo).toHaveBeenCalledWith('t-old')
+    await act(() => hook.result.current.send('hello'))
+    expect(server.calls[1].history).toEqual([])
+  })
+
+  it('a reply cut off after New session says changes may have been made; a sign-out drops it whole', async () => {
+    const server = fakeServer()
+    let release
+    server.sendTurn.mockImplementationOnce((body) => {
+      server.calls.push(body)
+      return new Promise((r) => { release = () => r({ ok: false, status: 200, code: 'broken', message: 'x', turn: 't-cut' }) })
+    })
+    const { hook, personChangesRef } = setup({ server })
+    let pending
+    act(() => { pending = hook.result.current.send('rename every shot') })
+    await waitFor(() => expect(server.calls).toHaveLength(1))
+    act(() => hook.result.current.clear())
+    await act(async () => { release(); await pending })
+    expect(hook.result.current.messages).toEqual([expect.objectContaining({
+      local: true,
+      content: 'The reply to "rename every shot" stopped after New session, and some changes may have been made. Check what changed before asking again.',
+    })])
+    // The same late reply after a change of person: nothing of it is shown.
+    act(() => hook.result.current.clear())
+    server.sendTurn.mockImplementationOnce((body) => {
+      server.calls.push(body)
+      return new Promise((r) => { release = () => r({ ok: true, done: { turn: 't-a', text: 'Done.', changes: [{ kind: 'tasks', id: 'a', project: 'p' }], undo: { turn: 't-a', count: 1 } } }) })
+    })
+    act(() => { pending = hook.result.current.send('person A asks') })
+    await waitFor(() => expect(server.calls).toHaveLength(2))
+    personChangesRef.current += 1
+    act(() => hook.result.current.reset())
+    await act(async () => { release(); await pending })
+    expect(hook.result.current.messages).toEqual([])
+  })
+
   it('a message of files only is in the next turn\'s history as their names', async () => {
     const { hook, server } = setup()
     act(() => hook.result.current.files.add([pdf('zenith-brief.pdf')]))

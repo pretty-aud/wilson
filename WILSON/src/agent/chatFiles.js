@@ -98,7 +98,7 @@ export async function uploadChatFile({ userId, conversation, file, kind, client 
   return path
 }
 
-/** Remove the person's own files from the bucket. Best effort: the sweep takes what is left within a day. */
+/** Remove the person's own files from the bucket. Best effort: the sweep takes what is left once it is a day old. */
 export async function deleteChatFiles(refs, client = supabase) {
   const list = (refs || []).filter(Boolean)
   if (!list.length) return
