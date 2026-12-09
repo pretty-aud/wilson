@@ -8,7 +8,7 @@
 -- 'rows=N' or 'err=SQLSTATE'). Part C plants the no-team line back into each
 -- function, shows a probe catches it, and restores the live body.
 BEGIN;
-SELECT plan(67);
+SELECT plan(69);
 
 -- ── fixture ───────────────────────────────────────────────────────────────────
 INSERT INTO auth.users (id, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
@@ -131,7 +131,7 @@ SELECT is(pg_temp.t158('15800000-0000-4000-8000-000000000103', '15800000-0000-40
           $s$UPDATE public.assets SET name = 'y' WHERE id = '15800000-0000-4000-8000-000000000302'$s$), 'rows=0',
   'B: on a project with a team, a company user with no seat still changes nothing'); -- 63
 
--- ── C (64-67): the no-team line planted back into each function, then the live body ─────
+-- ── C (64-69): the no-team line planted back into each function, then the live body ─────
 CREATE TEMP TABLE k158 (k text PRIMARY KEY, v text);
 INSERT INTO k158 SELECT 'cwp',  pg_get_functiondef('public.can_write_project(uuid)'::regprocedure);
 INSERT INTO k158 SELECT 'cesl', pg_get_functiondef('public.can_edit_shot_lists(uuid)'::regprocedure);
@@ -165,6 +165,24 @@ SELECT is(pg_temp.t158('15800000-0000-4000-8000-000000000103', '15800000-0000-40
 DO $$ BEGIN EXECUTE (SELECT v FROM pg_temp.k158 WHERE k = 'cesl'); END $$;
 SELECT is(pg_temp.t158('15800000-0000-4000-8000-000000000103', '15800000-0000-4000-8000-0000000000a1', 'user',
           (SELECT sql FROM o158 WHERE op = 'ins_shot_list')), 'err=42501', 'C2 restored'); -- 67
+
+-- C3: the reviewer arm widened by a no-team opening: a company user would create an asset there.
+INSERT INTO k158 SELECT 'cwpi', pg_get_functiondef('public.can_write_production_items(uuid)'::regprocedure);
+DO $$
+DECLARE v text := (SELECT v FROM pg_temp.k158 WHERE k = 'cwpi');
+        f text := 'OR COALESCE(public.project_role_for(p_project) = ''reviewer'', false)';
+BEGIN
+  IF (length(v) - length(replace(v, f, ''))) / length(f) <> 1 THEN
+    RAISE EXCEPTION 'C3: the reviewer arm of can_write_production_items is not there exactly once';
+  END IF;
+  EXECUTE replace(v, f, f || ' OR NOT public.project_is_staffed(p_project)');
+END $$;
+SELECT is(pg_temp.t158('15800000-0000-4000-8000-000000000103', '15800000-0000-4000-8000-0000000000a1', 'user',
+          (SELECT sql FROM o158 WHERE op = 'ins_asset')), 'rows=1',
+  'CONTROL C3: with a no-team opening in the reviewer arm, a company user creates an asset (probe A user ins_asset sees it)'); -- 68
+DO $$ BEGIN EXECUTE (SELECT v FROM pg_temp.k158 WHERE k = 'cwpi'); END $$;
+SELECT is(pg_temp.t158('15800000-0000-4000-8000-000000000103', '15800000-0000-4000-8000-0000000000a1', 'user',
+          (SELECT sql FROM o158 WHERE op = 'ins_asset')), 'err=42501', 'C3 restored'); -- 69
 
 SELECT * FROM finish();
 ROLLBACK;
