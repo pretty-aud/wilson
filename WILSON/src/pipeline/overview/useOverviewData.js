@@ -1,0 +1,173 @@
+// =============================================================================
+// useOverviewData: the rows behind the Pipeline's Overview.
+//
+// It reads only while the Overview is on screen, and again each time it comes
+// back or something it shows changes: a deal, a payment or a next step (the
+// pane follows the company's pipeline topic and moves a number per table,
+// usePipelineLive), or a project's own row (its stage, dates, title: they
+// come on the company's channel that carries projects today). Events carry
+// ids only; each read is as the person, and the database decides which deals,
+// payments and next steps come back, so a project's manager gets the projects
+// they manage.
+//
+// Money is asked for only of someone in a project's money audience: an admin
+// of the company, or a person who holds a project's manager seat. Anyone else
+// (a company manager who manages nothing) gets one sentence and no request
+// for a deal, a payment, a last-change time, a next step or the brief. The
+// database refuses them in any case; this is so that nothing is even asked.
+//
+// A read that fails keeps the last figures on screen and says what failed. A
+// piece this server does not have yet (the brief, the next steps, reminders,
+// last-change times) is left out quietly; the deals themselves missing reads
+// as "not on this server yet".
+// =============================================================================
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { usePermissions } from '../../permissions/usePermissions'
+import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
+import { usePipelineData } from '../data/PipelineDataContext'
+import { usePipelineLive } from '../PipelinePanels'
+import { isMissingCode } from '../data/errors'
+import { inStageGroup, toPipelineRows } from '../../../supabase/functions/_shared/pipelineCompute.ts'
+import { overviewReads } from './overviewReads'
+
+// Several changes in a burst become one read.
+export const LIVE_SETTLE_MS = 400
+
+// The pipeline topic's tables the Overview shows.
+const LIVE_TABLES = ['project_deals', 'project_payments', 'project_next_steps', 'clients']
+
+const NOTHING = Object.freeze({
+  deals: [], payments: [], reminders: [], lastChanges: [], nextSteps: [], quietDays: null, brief: null,
+})
+
+const START = Object.freeze({ phase: 'idle', error: null, absent: false, noMoney: false, missing: [], ...NOTHING })
+
+/**
+ * Runs an optional read: its answer; or, when the piece is not on this server
+ * yet, `fallback` and no word; or, when it failed, `fallback` and its name in
+ * `missing`, so the screen can say that part could not be read.
+ */
+async function optional(read, fallback, name, missing) {
+  try {
+    return await read()
+  } catch (err) {
+    if (!err?.absent) missing.push(name)
+    return fallback
+  }
+}
+
+function isAbsent(err) {
+  return !!err?.absent || err?.code === 'pipeline_unavailable' || isMissingCode(err?.code)
+}
+
+export function useOverviewData({ shown, reads = overviewReads }) {
+  const perms = usePermissions()
+  const data = usePipelineData()
+  const live = usePipelineLive()
+  const subscribeWorkspaceEvents = useRabbit()?.subscribeWorkspaceEvents
+  const ready = !!perms?.ready
+  const userId = perms?.userId ?? null
+  const workspaceId = perms?.workspaceId ?? null
+  const isAdmin = perms?.role === 'admin'
+  const offline = !!perms?.offline
+  const [state, setState] = useState(START)
+  const seqRef = useRef(0)
+  const mountedRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  const load = useCallback(async () => {
+    if (!ready || !userId || !workspaceId || offline) return
+    const seq = ++seqRef.current
+    const stale = () => seq !== seqRef.current || !mountedRef.current
+    setState((s) => (s.phase === 'ready' ? s : { ...s, phase: 'loading' }))
+    try {
+      if (!isAdmin && !(await reads.managesAnyProject(userId))) {
+        if (!stale()) setState({ ...START, phase: 'ready', noMoney: true })
+        return
+      }
+      const missing = []
+      const [deals, reminders, quietDays, brief] = await Promise.all([
+        data.listPipelineDeals(),
+        optional(() => reads.myOpenReminders(), [], 'your reminders', missing),
+        optional(() => reads.quietDays(workspaceId), null, 'the quiet-days setting', missing),
+        isAdmin ? optional(() => reads.latestBrief(workspaceId), null, 'the latest brief', missing) : null,
+      ])
+      const rows = toPipelineRows(deals)
+      const ids = rows.map((r) => r.project_id)
+      const currentIds = rows.filter((r) => inStageGroup(r.sales_stage, 'current')).map((r) => r.project_id)
+      const [payments, lastChanges, nextSteps] = await Promise.all([
+        ids.length ? data.listPaymentsFor(ids) : [],
+        // null, not []: "no project has gone quiet" and "cannot tell" read differently.
+        currentIds.length ? optional(() => reads.lastActivity(currentIds), null, 'when projects last changed', missing) : [],
+        ids.length ? optional(() => reads.nextStepsFor(ids), [], "the assistant's next steps", missing) : [],
+      ])
+      if (stale()) return
+      setState({
+        phase: 'ready', error: null, absent: false, noMoney: false, missing,
+        deals, payments, reminders, quietDays, brief, lastChanges, nextSteps,
+      })
+    } catch (err) {
+      if (stale()) return
+      const absent = isAbsent(err)
+      setState((s) => ({
+        ...s,
+        phase: s.phase === 'ready' ? 'ready' : 'error',
+        absent,
+        error: absent ? 'The Pipeline is not on this server yet.' : (err?.message || 'The Pipeline could not be read.'),
+      }))
+    }
+  }, [ready, userId, workspaceId, offline, data, isAdmin, reads])
+
+  // Read when the Overview comes on screen (and when who is asking changes).
+  useEffect(() => {
+    if (shown) load()
+  }, [shown, load])
+
+  // A change while on screen: read again once the burst settles. A change
+  // while hidden is caught by the read above when the Overview comes back.
+  const [projectsMoved, setProjectsMoved] = useState(0)
+  useEffect(() => {
+    if (!shown || typeof subscribeWorkspaceEvents !== 'function') return undefined
+    return subscribeWorkspaceEvents((event) => {
+      if (event?.table === 'projects' || event?.op === 'RESYNC') setProjectsMoved((n) => n + 1)
+    })
+  }, [shown, subscribeWorkspaceEvents])
+  const liveKey = LIVE_TABLES.reduce((n, table) => n + (live[table] || 0), projectsMoved)
+  const liveRef = useRef(liveKey)
+  useEffect(() => {
+    if (liveRef.current === liveKey) return undefined
+    liveRef.current = liveKey
+    if (!shown) return undefined
+    const t = setTimeout(load, LIVE_SETTLE_MS)
+    return () => clearTimeout(t)
+  }, [liveKey, shown, load])
+
+  /** Mark a reminder done, or open again (done = false): at once on screen; put back if the database refuses. */
+  const setReminderDone = useCallback(async (id, done) => {
+    const at = done ? new Date().toISOString() : null
+    // Refused: open again (done) or done again (Undo), whichever it was.
+    const back = done ? null : new Date().toISOString()
+    const put = (doneAt) => setState((s) => ({ ...s, reminders: s.reminders.map((r) => (r.id === id ? { ...r, done_at: doneAt } : r)) }))
+    put(at)
+    try {
+      await reads.setReminderDone(id, at)
+    } catch (err) {
+      put(back)
+      throw err
+    }
+  }, [reads])
+
+  /** Save the quiet-days setting (an admin), and use it at once. */
+  const saveQuietDays = useCallback(async (days) => {
+    const saved = await reads.saveQuietDays(workspaceId, days)
+    setState((s) => ({ ...s, quietDays: saved }))
+    return saved
+  }, [reads, workspaceId])
+
+  return { ...state, isAdmin, offline, liveKey, reload: load, setReminderDone, saveQuietDays }
+}
