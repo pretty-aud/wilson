@@ -13,7 +13,7 @@
 -- no-op), shows the probe for that condition changes answer, and puts the
 -- live rule back (shown by the same probe). Everything rolls back.
 BEGIN;
-SELECT plan(235);
+SELECT plan(237);
 
 -- ── fixture ───────────────────────────────────────────────────────────────────
 INSERT INTO auth.users (id, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
@@ -218,7 +218,7 @@ SELECT is(COALESCE(public.can_access_project_money('15700000-0000-4000-8000-0000
   'a reviewer sees no money'); -- 213
 SELECT set_config('request.jwt.claims', '{}', true);
 
--- ── C (214-235): one planted breakage per condition, then the live rule back ───────────
+-- ── C (214-237): one planted breakage per condition, then the live rule back ───────────
 -- C1: without the reviewer arm, the reviewer can no longer create an asset.
 CREATE TEMP TABLE k157 (k text PRIMARY KEY, v text);
 INSERT INTO k157 SELECT 'cwpi', pg_get_functiondef('public.can_write_production_items(uuid)'::regprocedure);
@@ -244,25 +244,32 @@ SELECT pg_temp.r157('tasks', 'tasks_update', 'using', (SELECT v FROM k157 WHERE 
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
           (SELECT sql FROM b157 WHERE ord = 20)), 'rows=0', 'C2 restored'); -- 217
 
--- C3: assets_update CHECK without "deleted_at IS NULL": the reviewer would put an asset in the Trash.
+-- C3: assets_update CHECK's own "deleted_at IS NULL". assets_select (0014) already refuses any plain
+-- UPDATE that puts an asset in the Trash (the new row would be unreadable), so it is widened first, here,
+-- to show the reviewer arm's condition holds on its own; then the condition is removed; then both return.
+CREATE POLICY t157_wide_select ON public.assets FOR SELECT USING (true);
+SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
+          (SELECT sql FROM b157 WHERE ord = 10)), 'err=42501',
+  'C3: with assets_select widened, the reviewer arm''s own deleted_at IS NULL still refuses the Trash by an update'); -- 218
 INSERT INTO k157 SELECT 'c3', pg_temp.k157('assets', 'assets_update', 'check',
   '(can_write_production_items(project_id) AND (deleted_at IS NULL))', 'can_write_production_items(project_id)');
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
           (SELECT sql FROM b157 WHERE ord = 10)), 'rows=1',
-  'CONTROL C3: without deleted_at IS NULL, the reviewer trashes an asset by an update (probe B10 sees it)'); -- 218
+  'CONTROL C3: without deleted_at IS NULL (assets_select widened), the reviewer trashes an asset by an update (probe B10 sees it)'); -- 219
 SELECT pg_temp.r157('assets', 'assets_update', 'check', (SELECT v FROM k157 WHERE k = 'c3'));
+DROP POLICY t157_wide_select ON public.assets;
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
-          (SELECT sql FROM b157 WHERE ord = 10)), 'err=42501', 'C3 restored'); -- 219
+          (SELECT sql FROM b157 WHERE ord = 10)), 'err=42501', 'C3 restored'); -- 220
 
 -- C4: task_links_insert without "the task is their own": the reviewer would add a link to another's task.
 INSERT INTO k157 SELECT 'c4', pg_temp.k157('task_links', 'task_links_insert', 'check',
   '((t.assignee_id = auth.uid()) AND can_write_production_items(t.project_id))', 'can_write_production_items(t.project_id)');
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
           (SELECT sql FROM o157 WHERE op = 'ins_link_memb')), 'rows=1',
-  'CONTROL C4: without the own-task condition, the reviewer links another''s task (probe A rev ins_link_memb sees it)'); -- 220
+  'CONTROL C4: without the own-task condition, the reviewer links another''s task (probe A rev ins_link_memb sees it)'); -- 221
 SELECT pg_temp.r157('task_links', 'task_links_insert', 'check', (SELECT v FROM k157 WHERE k = 'c4'));
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
-          (SELECT sql FROM o157 WHERE op = 'ins_link_memb')), 'err=42501', 'C4 restored'); -- 221
+          (SELECT sql FROM o157 WHERE op = 'ins_link_memb')), 'err=42501', 'C4 restored'); -- 222
 
 -- C5: tasks_update CHECK without "still their own": the reviewer would hand the task away.
 INSERT INTO k157 SELECT 'c5', pg_temp.k157('tasks', 'tasks_update', 'check',
@@ -270,21 +277,27 @@ INSERT INTO k157 SELECT 'c5', pg_temp.k157('tasks', 'tasks_update', 'check',
   '((deleted_at IS NULL) AND can_write_production_items(project_id))');
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
           (SELECT sql FROM b157 WHERE ord = 13)), 'rows=1',
-  'CONTROL C5: without the own-task condition in CHECK, the reviewer hands the task to another (probe B13 sees it)'); -- 222
+  'CONTROL C5: without the own-task condition in CHECK, the reviewer hands the task to another (probe B13 sees it)'); -- 223
 SELECT pg_temp.r157('tasks', 'tasks_update', 'check', (SELECT v FROM k157 WHERE k = 'c5'));
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
-          (SELECT sql FROM b157 WHERE ord = 13)), 'err=42501', 'C5 restored'); -- 223
+          (SELECT sql FROM b157 WHERE ord = 13)), 'err=42501', 'C5 restored'); -- 224
 
--- C6: tasks_update CHECK without "deleted_at IS NULL": the reviewer would trash their own task.
+-- C6: tasks_update CHECK's own "deleted_at IS NULL" on the own-task arm, isolated the same way: tasks_select
+-- (0014) is widened first, so only the arm's condition stands between the reviewer and the Trash.
+CREATE POLICY t157_wide_select ON public.tasks FOR SELECT USING (true);
+SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
+          (SELECT sql FROM b157 WHERE ord = 12)), 'err=42501',
+  'C6: with tasks_select widened, the own-task arm''s deleted_at IS NULL still refuses the Trash by an update'); -- 225
 INSERT INTO k157 SELECT 'c6', pg_temp.k157('tasks', 'tasks_update', 'check',
   '((assignee_id = auth.uid()) AND (deleted_at IS NULL) AND can_write_production_items(project_id))',
   '((assignee_id = auth.uid()) AND can_write_production_items(project_id))');
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
           (SELECT sql FROM b157 WHERE ord = 12)), 'rows=1',
-  'CONTROL C6: without deleted_at IS NULL, the reviewer trashes their own task (probe B12 sees it)'); -- 224
+  'CONTROL C6: without deleted_at IS NULL (tasks_select widened), the reviewer trashes their own task (probe B12 sees it)'); -- 226
 SELECT pg_temp.r157('tasks', 'tasks_update', 'check', (SELECT v FROM k157 WHERE k = 'c6'));
+DROP POLICY t157_wide_select ON public.tasks;
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
-          (SELECT sql FROM b157 WHERE ord = 12)), 'err=42501', 'C6 restored'); -- 225
+          (SELECT sql FROM b157 WHERE ord = 12)), 'err=42501', 'C6 restored'); -- 227
 
 -- C7: the forbidden shortcut, the central rule saying yes to reviewers: the reviewer would change the project row.
 INSERT INTO k157 SELECT 'cwp', pg_get_functiondef('public.can_write_project(uuid)'::regprocedure);
@@ -298,30 +311,30 @@ BEGIN
 END $$;
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
           (SELECT sql FROM b157 WHERE ord = 1)), 'rows=1',
-  'CONTROL C7: if the central rule said yes to reviewers, the reviewer would change the project row (probe B1 sees it)'); -- 226
+  'CONTROL C7: if the central rule said yes to reviewers, the reviewer would change the project row (probe B1 sees it)'); -- 228
 DO $$ BEGIN EXECUTE (SELECT v FROM pg_temp.k157 WHERE k = 'cwp'); END $$;
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
-          (SELECT sql FROM b157 WHERE ord = 1)), 'rows=0', 'C7 restored'); -- 227
+          (SELECT sql FROM b157 WHERE ord = 1)), 'rows=0', 'C7 restored'); -- 229
 
 -- C8: task_links_delete without "the task is their own": the reviewer would remove another's link.
 INSERT INTO k157 SELECT 'c8', pg_temp.k157('task_links', 'task_links_delete', 'using',
   '((t.assignee_id = auth.uid()) AND can_write_production_items(t.project_id))', 'can_write_production_items(t.project_id)');
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
           (SELECT sql FROM o157 WHERE op = 'del_link_memb')), 'rows=1',
-  'CONTROL C8: without the own-task condition, the reviewer removes another''s link (probe A rev del_link_memb sees it)'); -- 228
+  'CONTROL C8: without the own-task condition, the reviewer removes another''s link (probe A rev del_link_memb sees it)'); -- 230
 SELECT pg_temp.r157('task_links', 'task_links_delete', 'using', (SELECT v FROM k157 WHERE k = 'c8'));
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
-          (SELECT sql FROM o157 WHERE op = 'del_link_memb')), 'rows=0', 'C8 restored'); -- 229
+          (SELECT sql FROM o157 WHERE op = 'del_link_memb')), 'rows=0', 'C8 restored'); -- 231
 
 -- C9: task_links_update without "the task is their own": the reviewer would change another's link.
 INSERT INTO k157 SELECT 'c9', pg_temp.k157('task_links', 'task_links_update', 'using',
   '((t.assignee_id = auth.uid()) AND can_write_production_items(t.project_id))', 'can_write_production_items(t.project_id)');
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
           (SELECT sql FROM b157 WHERE ord = 15)), 'rows=1',
-  'CONTROL C9: without the own-task condition, the reviewer changes another''s link (probe B15 sees it)'); -- 230
+  'CONTROL C9: without the own-task condition, the reviewer changes another''s link (probe B15 sees it)'); -- 232
 SELECT pg_temp.r157('task_links', 'task_links_update', 'using', (SELECT v FROM k157 WHERE k = 'c9'));
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
-          (SELECT sql FROM b157 WHERE ord = 15)), 'rows=0', 'C9 restored'); -- 231
+          (SELECT sql FROM b157 WHERE ord = 15)), 'rows=0', 'C9 restored'); -- 233
 
 -- C10: the reviewer arm widened by a word or two ("= 'reviewer'" to "IS DISTINCT FROM 'nobody'", a test every
 -- caller passes): a company user with no seat would create an asset (probe A noseat ins_asset sees it).
@@ -337,10 +350,10 @@ BEGIN
 END $$;
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000107', '15700000-0000-4000-8000-0000000000a1', 'user',
           (SELECT sql FROM o157 WHERE op = 'ins_asset')), 'rows=1',
-  'CONTROL C10: with the reviewer arm widened to every seat or none, a company user with no seat creates an asset (probe A noseat ins_asset sees it)'); -- 232
+  'CONTROL C10: with the reviewer arm widened to every seat or none, a company user with no seat creates an asset (probe A noseat ins_asset sees it)'); -- 234
 DO $$ BEGIN EXECUTE (SELECT v FROM pg_temp.k157 WHERE k = 'cwpi10'); END $$;
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000107', '15700000-0000-4000-8000-0000000000a1', 'user',
-          (SELECT sql FROM o157 WHERE op = 'ins_asset')), 'err=42501', 'C10 restored'); -- 233
+          (SELECT sql FROM o157 WHERE op = 'ins_asset')), 'err=42501', 'C10 restored'); -- 235
 
 -- C11: without the move guard, the reviewer would move their own task to the other project they review.
 INSERT INTO k157 SELECT 'move', pg_get_functiondef('public.fn_tasks_move_guard()'::regprocedure);
@@ -348,10 +361,10 @@ CREATE OR REPLACE FUNCTION public.fn_tasks_move_guard() RETURNS trigger LANGUAGE
 BEGIN RETURN NEW; END $$;
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
           (SELECT sql FROM b157 WHERE ord = 25)), 'rows=1',
-  'CONTROL C11: without the move guard, the reviewer moves their own task to another project (probe B25 sees it)'); -- 234
+  'CONTROL C11: without the move guard, the reviewer moves their own task to another project (probe B25 sees it)'); -- 236
 DO $$ BEGIN EXECUTE (SELECT v FROM pg_temp.k157 WHERE k = 'move'); END $$;
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
-          (SELECT sql FROM b157 WHERE ord = 25)), 'err=42501', 'C11 restored'); -- 235
+          (SELECT sql FROM b157 WHERE ord = 25)), 'err=42501', 'C11 restored'); -- 237
 
 SELECT * FROM finish();
 ROLLBACK;
