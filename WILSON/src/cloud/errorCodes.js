@@ -57,6 +57,8 @@ export const ERROR_CODES = Object.freeze({
   // client: an admin opening another person's personal space in Files.
   'WIL-4114': 'An admin opened someone else\'s personal space',
   'WIL-4115': 'An admin moved a former member\'s personal files into a project',
+  // The assistant, clients and Pipeline (0145): personal_note_read_as_admin writes it before it reads.
+  'WIL-4120': 'An admin opened someone else's notes page on a project',
   'WIL-4201': 'Admin action failed',
   'WIL-4202': 'Last-admin protection triggered',
   'WIL-4203': 'Invite delivery failed',
