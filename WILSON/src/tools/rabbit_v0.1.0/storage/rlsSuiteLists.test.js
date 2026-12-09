@@ -95,11 +95,13 @@ describe('rls.yml\'s failure-replay list', () => {
     // sticky_locks, in RLS_TABLES. F7's 0137: suite 139, no table. MO5's 0138: suite 140, no table.
     // The assistant track's 0139: suite 141, no table; 0140: suite 142, no table; 0141: suite 143, clients, in
     // RLS_TABLES (client_links maps to it in COVERED_BY); 0142: suite 144, workspace_table_views; 0143: suite 145,
-    // project_deals (project_payments and project_links map to it).
+    // project_deals (project_payments and project_links map to it); 0144: suite 146, project_notes (client_notes and
+    // company_notes map to it); 0145: suite 147, project_personal_notes (its versions map to it); 0146: suite 148,
+    // workspace_assistant_settings (the state, next steps, reminders, Slack channel links and pending requests map to it).
     // Build 6's 0150: suite 156, no table.
     // 0162 (Slack): suites 172 to 175, workspace_slack, slack_identities, slack_events_seen and slack_channels,
     // each in RLS_TABLES; workspace_slack_secrets maps to 172 in COVERED_BY.
-    expect(listed.slice(-15)).toEqual(['138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '143_clients.sql', '144_workspace_table_views.sql', '145_project_deals.sql', '156_assigned_to.sql', '164_assistant_record.sql', '165_assistant_grid.sql', '172_workspace_slack.sql', '173_slack_identities.sql', '174_slack_events_seen.sql', '175_slack_channels.sql'])
+    expect(listed.slice(-15)).toEqual(['142_history_marks.sql', '143_clients.sql', '144_workspace_table_views.sql', '145_project_deals.sql', '146_project_notes.sql', '147_project_personal_notes.sql', '148_workspace_assistant_settings.sql', '156_assigned_to.sql', '164_assistant_record.sql', '165_assistant_grid.sql', '172_workspace_slack.sql', '173_slack_identities.sql', '174_slack_events_seen.sql', '175_slack_channels.sql', '180_assistant_files.sql'])
   })
 })
 
@@ -149,7 +151,7 @@ describe('scripts/tap-all.mjs picks suites by number', () => {
     const files = readdirSync(SUITE_DIR)
     const picked = pickSuites(files)
     expect(picked).toHaveLength(files.filter((f) => f.endsWith('.sql')).length)
-    expect(picked.slice(-16)).toEqual(['137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '143_clients.sql', '144_workspace_table_views.sql', '145_project_deals.sql', '156_assigned_to.sql', '164_assistant_record.sql', '165_assistant_grid.sql', '172_workspace_slack.sql', '173_slack_identities.sql', '174_slack_events_seen.sql', '175_slack_channels.sql'])
+    expect(picked.slice(-16)).toEqual(['141_sales_gates.sql', '142_history_marks.sql', '143_clients.sql', '144_workspace_table_views.sql', '145_project_deals.sql', '146_project_notes.sql', '147_project_personal_notes.sql', '148_workspace_assistant_settings.sql', '156_assigned_to.sql', '164_assistant_record.sql', '165_assistant_grid.sql', '172_workspace_slack.sql', '173_slack_identities.sql', '174_slack_events_seen.sql', '175_slack_channels.sql', '180_assistant_files.sql'])
     expect(picked.indexOf('10_task_dependencies.sql')).toBeLessThan(picked.indexOf('11_task_links.sql'))
   })
 })
