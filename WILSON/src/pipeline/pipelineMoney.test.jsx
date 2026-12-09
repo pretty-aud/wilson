@@ -158,6 +158,20 @@ describe('the money audience: the same screens ask for the money and draw it', (
   })
 })
 
+describe("the deal's figures are the calculations file's, on the person's own day", () => {
+  it('two unpaid payments due in the past are Overdue; the totals and Over by are drawn', async () => {
+    perms.current = MANAGER
+    const fake = world({ money: true })
+    fake.world.deals[0].actual_budget = 82000
+    fake.world.payments[0].invoiced_on = '2026-01-10'
+    render(<PipelineDataProvider value={fake}><ProjectPanel projectId="p-acme" onClose={() => {}} /></PipelineDataProvider>)
+    await screen.findByText('Bid budget')
+    expect(screen.getAllByText('Overdue')).toHaveLength(2)
+    expect(screen.getByText('Invoiced $20,000 · Paid $0 · Outstanding $20,000')).toBeTruthy()
+    expect(screen.getByText('Over by $2,000')).toBeTruthy()
+  })
+})
+
 describe('before permissions are ready nothing is asked or drawn (fails closed, never greyed for "wait")', () => {
   it('no gate, no money, and the pills are words, not greyed controls', async () => {
     perms.current = { ready: false, role: null, userId: null, workspaceId: null, can: () => false }
