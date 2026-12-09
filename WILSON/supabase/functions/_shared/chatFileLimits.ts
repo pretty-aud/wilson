@@ -232,7 +232,42 @@ export function cutChatText(
   return { text: s.slice(0, end), cut: true }
 }
 
-/** Where a person's file rests in the bucket: `<user>/<conversation>/<file id><ext>`. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+function uuidOrNull(value: unknown): string | null {
+  const s = typeof value === 'string' ? value.toLowerCase() : ''
+  return UUID.test(s) ? s : null
+}
+
+/**
+ * Where a person's file rests in the bucket: `<user>/<conversation>/<file id><ext>`,
+ * each of the three a uuid. Anything else throws, so a made-up value can never
+ * shape a path.
+ */
 export function chatFilePath(userId: string, conversation: string, fileId: string, kind: ChatFileKind): string {
-  return `${userId}/${conversation}/${fileId}${kind.ext[0]}`
+  const user = uuidOrNull(userId)
+  const conv = uuidOrNull(conversation)
+  const file = uuidOrNull(fileId)
+  if (!user || !conv || !file || !kind || !CHAT_FILE_KINDS.includes(kind)) {
+    throw new Error('A chat file path needs three uuids and a known kind.')
+  }
+  return `${user}/${conv}/${file}${kind.ext[0]}`
+}
+
+/**
+ * The parts of a stored reference, or null when it is not exactly
+ * `<uuid>/<uuid>/<uuid><ext of a known kind>`, all lower case.
+ */
+export function parseChatFilePath(path: string): { userId: string; conversation: string; fileId: string; kind: ChatFileKind } | null {
+  const parts = typeof path === 'string' ? path.split('/') : []
+  if (parts.length !== 3) return null
+  const [userId, conversation, base] = parts
+  const dot = base.indexOf('.')
+  if (dot < 0) return null
+  const fileId = base.slice(0, dot)
+  const kind = CHAT_FILE_KINDS.find((k) => k.ext[0] === base.slice(dot)) ?? null
+  if (!kind || uuidOrNull(userId) !== userId || uuidOrNull(conversation) !== conversation || uuidOrNull(fileId) !== fileId) {
+    return null
+  }
+  return { userId, conversation, fileId, kind }
 }

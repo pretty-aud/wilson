@@ -18,6 +18,7 @@ import {
   chatFilesToRead,
   cutChatText,
   chatFilePath,
+  parseChatFilePath,
 } from '../../supabase/functions/_shared/chatFileLimits.ts'
 
 const MB = 1024 * 1024
@@ -173,9 +174,45 @@ describe('sizes and paths', () => {
     expect(chatFileSize(-1)).toBe('')
   })
 
-  it('a stored file rests under its owner\'s first folder', () => {
-    const kind = chatFileKind('brief.PDF')
-    expect(chatFilePath('u-1', 'c-1', 'f-1', kind)).toBe('u-1/c-1/f-1.pdf')
-    expect(chatFilePath('u-1', 'c-1', 'f-2', chatFileKind('x.jpeg'))).toBe('u-1/c-1/f-2.jpg')
+  const U = '0f8a4c2e-1b3d-4e5f-8a9b-0c1d2e3f4a5b'
+  const C = 'b0c5e2c4-6f0e-4f7a-9a51-1f2d3c4b5a69'
+  const F = '6d3a1e2f-7b8c-4d9e-8f0a-1b2c3d4e5f60'
+
+  it('a stored file rests under its owner\'s first folder, by uuids only', () => {
+    expect(chatFilePath(U, C, F, chatFileKind('brief.PDF'))).toBe(`${U}/${C}/${F}.pdf`)
+    expect(chatFilePath(U.toUpperCase(), C, F, chatFileKind('x.jpeg'))).toBe(`${U}/${C}/${F}.jpg`)
+  })
+
+  it('a made-up value can never shape a path', () => {
+    const kind = chatFileKind('a.pdf')
+    const bad = ['', 'c-1', '../x', `${C}/..`, `${U}/${C}`, 'not-a-uuid', `${C} `, null, undefined, 42]
+    for (const b of bad) {
+      expect(() => chatFilePath(b, C, F, kind)).toThrow()
+      expect(() => chatFilePath(U, b, F, kind)).toThrow()
+      expect(() => chatFilePath(U, C, b, kind)).toThrow()
+    }
+    expect(() => chatFilePath(U, C, F, null)).toThrow()
+    expect(() => chatFilePath(U, C, F, { cls: 'text', type: 'text/x-sh', ext: ['.sh'], aliases: [] })).toThrow()
+  })
+
+  it('a stored reference parses only in its exact shape', () => {
+    expect(parseChatFilePath(`${U}/${C}/${F}.pdf`)).toEqual({ userId: U, conversation: C, fileId: F, kind: chatFileKind('a.pdf') })
+    expect(parseChatFilePath(`${U}/${C}/${F}.jpg`)?.kind.type).toBe('image/jpeg')
+    for (const bad of [
+      `${U}/${C}/${F}.jpeg`, // the stored extension is always the kind's first
+      `${U}/${C}/${F}.PDF`,
+      `${U.toUpperCase()}/${C}/${F}.pdf`,
+      `${U}/${C}/${F}`,
+      `${U}/${C}/${F}.pdf.exe`,
+      `${U}/${C}/x/${F}.pdf`,
+      `${U}/${F}.pdf`,
+      `/${U}/${C}/${F}.pdf`,
+      `${U}/../${F}.pdf`,
+      `${U}/${C}/${F}.zip`,
+      '',
+      null,
+    ]) {
+      expect(parseChatFilePath(bad)).toBeNull()
+    }
   })
 })
