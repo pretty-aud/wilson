@@ -1,0 +1,469 @@
+// =============================================================================
+// executor.test.js: the assistant's tools, run as each person of the role
+// table, in each place, on the in-memory WILSON (fakeWorld.js). No model call,
+// no network, no database server.
+//
+// The leak sweep runs every read tool as every person in every place and
+// looks for each poison marker in everything the tools hand the model.
+// =============================================================================
+
+import { describe, it, expect, beforeEach } from 'vitest'
+import { runTool } from '../../../supabase/functions/_shared/assistant/tools.ts'
+import { newState } from '../../../supabase/functions/_shared/assistant/state.ts'
+import { undoTurn } from '../../../supabase/functions/_shared/assistant/history.ts'
+import { forgetProbes } from '../../../supabase/functions/_shared/assistant/items.ts'
+import { ALL_OFF } from '../../../supabase/functions/_shared/assistant/rules.ts'
+import { makeWorld, personDb, whoOf, newId, P, IDS, POISON, ALL_ON } from './fakeWorld.js'
+
+const PLACES = {
+  app: { kind: 'app' },
+  dm: { kind: 'dm' },
+  leadsOpen: { kind: 'leads', open: true },
+  leadsClosed: { kind: 'leads', open: false },
+  channel: { kind: 'channel', projects: [IDS.billboard], clients: [] },
+  unlinked: { kind: 'unlinked' },
+}
+
+/** A turn's context for a person in a place, on a world. */
+function turn(world, user, place = PLACES.app, more = {}) {
+  const who = whoOf(user, place, more.who)
+  const db = personDb(world, who, more.db)
+  const ctx = { who, db, switches: more.switches ?? ALL_ON, state: newState(more.historyTurns ?? []), now: () => more.now ?? new Date('2026-12-09T10:00:00Z'), pipeline: more.pipeline }
+  const call = (name, input = {}) => runTool(ctx, name, input, { extra: [], turnFiles: more.turnFiles ?? [] })
+  return { who, db, ctx, call }
+}
+
+let world
+beforeEach(() => {
+  forgetProbes()
+  world = makeWorld()
+})
+
+// ── The leak sweep ─────────────────────────────────────────────────────────
+
+const READS = [
+  ['get_item', { kind: 'projects', id: IDS.billboard }],
+  ['list_items', { kind: 'projects' }],
+  ['list_items', { kind: 'tasks', project: IDS.billboard }],
+  ['get_item', { kind: 'tasks', id: IDS.tSam }],
+  ['get_item', { kind: 'tasks', id: IDS.tMax }],
+  ['get_item', { kind: 'assets', id: IDS.aNone }],
+  ['list_items', { kind: 'payments', project: IDS.billboard }],
+  ['list_items', { kind: 'clients' }],
+  ['get_item', { kind: 'clients', id: IDS.client }],
+  ['shared_notes', { page: 'project', id: IDS.billboard, which: 'shared', action: 'read' }],
+  ['shared_notes', { page: 'project', id: IDS.billboard, which: 'memory', action: 'read' }],
+  ['my_notes', { project: IDS.billboard, action: 'read' }],
+  ['history', { project: IDS.billboard }],
+  ['list_items', { kind: 'people', project: IDS.billboard }],
+  ['list_items', { kind: 'lessons', text: 'bake a texture' }],
+]
+
+const fakePipeline = (input) => ({ today: '2026-12-09', currencies: ['USD'], headline: { bidPipeline: input.deals.map((d) => ({ currency: 'USD', amount: d.bid_budget })) }, quiet: null, nextSteps: [] })
+
+async function everything(user, placeName, switches = ALL_ON) {
+  const { call } = turn(world, user, PLACES[placeName], { switches, pipeline: fakePipeline })
+  const out = []
+  for (const [name, input] of READS) out.push(JSON.stringify(await call(name, input)))
+  out.push(JSON.stringify(await call('sales_overview', {})))
+  return out.join('\n')
+}
+
+const MONEY_AUDIENCE = new Set([P.kim, P.dana, P.pat])
+const PRIVATE_PLACES = new Set(['app', 'dm', 'leadsOpen'])
+
+describe('the leak sweep: no marker reaches a person or a place that may not have it', () => {
+  const people = Object.entries(P)
+  for (const placeName of Object.keys(PLACES)) {
+    for (const [name, user] of people) {
+      it(`${name} in ${placeName}`, async () => {
+        const text = await everything(user, placeName)
+        const money = MONEY_AUDIENCE.has(user) && PRIVATE_PLACES.has(placeName)
+        for (const marker of [POISON.bid, POISON.actual, POISON.payment, POISON.bidDays, POISON.loggedDays]) {
+          if (!money) expect(text.includes(String(marker)), `${name} in ${placeName} must not hear ${marker}`).toBe(false)
+        }
+        for (const marker of [POISON.shared, POISON.memory]) {
+          if (!money) expect(text.includes(marker), `${name} in ${placeName} must not hear ${marker}`).toBe(false)
+        }
+        if (!(user === P.sam && (placeName === 'app' || placeName === 'dm'))) expect(text.includes(POISON.personalSam), `${name}/${placeName}: Sam's page`).toBe(false)
+        if (!(user === P.kim && (placeName === 'app' || placeName === 'dm'))) expect(text.includes(POISON.personalKim), `${name}/${placeName}: Kim's page`).toBe(false)
+        const clientAudience = [P.kim, P.dana, P.pat].includes(user) && PRIVATE_PLACES.has(placeName)
+        if (!clientAudience) expect(text.includes(POISON.clientEmail), `${name}/${placeName}: the client's contact`).toBe(false)
+        if ([P.sam].includes(user)) expect(text.includes(POISON.detail), `${name}/${placeName}: free text of things not theirs`).toBe(false)
+        if (user === P.oli) for (const word of ['Billboard', 'Rigging', 'Hero Car']) expect(text.includes(word), `another company: ${word}`).toBe(false)
+      })
+    }
+  }
+
+  it('the money audience does hear money in a private place (the sweep is not vacuous)', async () => {
+    const text = await everything(P.pat, 'app')
+    expect(text).toContain(String(POISON.bid))
+    expect(text).toContain(String(POISON.payment))
+    expect(text).toContain(POISON.shared)
+    expect(text).toContain(String(POISON.bidDays))
+  })
+
+  it('with the money switch off, nobody hears money, the money audience included', async () => {
+    for (const user of [P.kim, P.dana, P.pat]) {
+      const text = await everything(user, 'app', { ...ALL_ON, allow_money: false })
+      for (const marker of [POISON.bid, POISON.actual, POISON.payment, POISON.bidDays]) expect(text.includes(String(marker)), `${user} ${marker}`).toBe(false)
+    }
+  })
+
+  it('with the notes switch off, nobody hears shared notes', async () => {
+    const text = await everything(P.kim, 'app', { ...ALL_ON, allow_notes: false })
+    expect(text.includes(POISON.shared)).toBe(false)
+    expect(text.includes(POISON.memory)).toBe(false)
+  })
+
+  it('a leads channel that is not open shows no client name, even to an admin', async () => {
+    const { call } = turn(world, P.kim, PLACES.leadsClosed)
+    const project = JSON.stringify(await call('get_item', { kind: 'projects', id: IDS.billboard }))
+    expect(project).not.toContain('Acme')
+    expect(await call('list_items', { kind: 'clients' })).toMatchObject({ refused: 'not_here' })
+  })
+
+  it('a field the person may not hear is never even selected from the database', async () => {
+    const { db, call } = turn(world, P.lee, PLACES.app)
+    await call('get_item', { kind: 'tasks', id: IDS.tSam })
+    await call('get_item', { kind: 'projects', id: IDS.billboard })
+    const selected = db.log.filter(([op]) => op === 'select').flatMap(([, , q]) => q.columns)
+    for (const col of ['bid_days', 'logged_days', 'bid_budget', 'actual_budget', 'budget_total']) expect(selected, col).not.toContain(col)
+  })
+})
+
+// ── Writing ────────────────────────────────────────────────────────────────
+
+describe('writing as each person', () => {
+  it('a basic user changes the status of their own task, and history says it was the assistant, for them, in this turn', async () => {
+    const { who, call } = turn(world, P.sam)
+    const r = await call('update_item', { kind: 'tasks', id: IDS.tSam, fields: { status: 'pending_review' } })
+    expect(r).toMatchObject({ updated: { kind: 'tasks', fields: ['status'] } })
+    const h = world.tables.edit_history.at(-1)
+    expect(h).toMatchObject({ actor_user_id: P.sam, via: 'assistant', turn_id: who.turn, entity_id: IDS.tSam })
+  })
+
+  it('a basic user cannot change someone else\'s task, nor the dates of their own', async () => {
+    const { call } = turn(world, P.sam)
+    expect(await call('update_item', { kind: 'tasks', id: IDS.tMax, fields: { status: 'final' } })).toMatchObject({ refused: 'not_yours' })
+    expect(await call('update_item', { kind: 'tasks', id: IDS.tSam, fields: { end_date: '2027-01-01' } })).toMatchObject({ refused: 'not_allowed' })
+    expect(world.tables.tasks.find((t) => t.id === IDS.tMax).status).toBe('in_progress')
+  })
+
+  it('a basic user creates nothing but a link on their own task', async () => {
+    const { call } = turn(world, P.sam)
+    expect(await call('create_item', { kind: 'assets', project: IDS.billboard, fields: { name: 'Prop' } })).toMatchObject({ refused: 'not_allowed' })
+    expect(await call('create_item', { kind: 'task_links', parent: IDS.tSam, fields: { url: 'https://example.com/a', label: 'Ref' } })).toMatchObject({ created: { kind: 'task_links' } })
+    expect(await call('create_item', { kind: 'task_links', parent: IDS.tMax, fields: { url: 'https://example.com/b' } })).toMatchObject({ refused: 'not_yours' })
+  })
+
+  it('a basic user on a project with no team changes nothing, even though the database of today would let them', async () => {
+    const today = makeWorld({ rules: 'today' })
+    world.tables.tasks.find((t) => t.id === IDS.tZenith).assignee_id = P.sam
+    today.tables.tasks.find((t) => t.id === IDS.tZenith).assignee_id = P.sam
+    for (const w of [world, today]) {
+      const { call } = turn(w, P.sam)
+      expect(await call('update_item', { kind: 'tasks', id: IDS.tZenith, fields: { status: 'final' } })).toMatchObject({ refused: 'not_allowed' })
+    }
+  })
+
+  it('a reviewer creates an asset once build 6\'s rule is in force; before it, the database\'s refusal is passed on', async () => {
+    expect(await turn(world, P.rae).call('create_item', { kind: 'assets', project: IDS.billboard, fields: { name: 'Lamp' } })).toMatchObject({ created: { kind: 'assets' } })
+    const today = makeWorld({ rules: 'today' })
+    forgetProbes()
+    expect(await turn(today, P.rae).call('create_item', { kind: 'assets', project: IDS.billboard, fields: { name: 'Lamp' } })).toMatchObject({ refused: 'db_refused' })
+  })
+
+  it('a reviewer works on their own task only', async () => {
+    const { call } = turn(world, P.rae)
+    expect(await call('update_item', { kind: 'tasks', id: IDS.tRae, fields: { status: 'approved' } })).toMatchObject({ updated: {} })
+    expect(await call('update_item', { kind: 'tasks', id: IDS.tSam, fields: { status: 'approved' } })).toMatchObject({ refused: 'not_yours' })
+    expect(await call('create_item', { kind: 'tasks', project: IDS.billboard, fields: { title: 'New' } })).toMatchObject({ refused: 'not_allowed' })
+  })
+
+  it('a company manager without the manager seat cannot set money; the project\'s manager can', async () => {
+    expect(await turn(world, P.lee).call('update_item', { kind: 'projects', id: IDS.billboard, fields: { bid_budget: 90000 } })).toMatchObject({ refused: 'not_allowed' })
+    const r = await turn(world, P.pat).call('update_item', { kind: 'projects', id: IDS.billboard, fields: { bid_budget: 90000 } })
+    expect(r).toMatchObject({ updated: { fields: ['bid_budget'] } })
+    expect(world.tables.project_deals[0].bid_budget).toBe(90000)
+    expect(JSON.stringify(r), 'the answer never repeats an amount').not.toContain('90000')
+  })
+
+  it('an amount typed in a project\'s channel is saved, and the answer carries no amount', async () => {
+    const r = await turn(world, P.pat, PLACES.channel).call('update_item', { kind: 'projects', id: IDS.billboard, fields: { bid_budget: 91000 } })
+    expect(r).toMatchObject({ updated: {} })
+    expect(JSON.stringify(r)).not.toContain('91000')
+  })
+
+  it('an admin creates a project with its bid budget; the deal is made too', async () => {
+    const r = await turn(world, P.kim).call('create_item', { kind: 'projects', fields: { title: 'Zenith launch', sales_stage: 'discovery', bid_budget: 80000 } })
+    expect(r).toMatchObject({ created: { kind: 'projects' } })
+    expect(world.tables.project_deals.some((d) => d.project_id === r.created.id && d.bid_budget === 80000)).toBe(true)
+  })
+
+  it('a duplicate is refused unless it is asked for', async () => {
+    const { call } = turn(world, P.kim)
+    expect(await call('create_item', { kind: 'assets', project: IDS.billboard, fields: { name: 'hero car' } })).toMatchObject({ refused: 'duplicate' })
+    expect(await call('create_item', { kind: 'assets', project: IDS.billboard, fields: { name: 'Hero Car' }, allow_same_name: true })).toMatchObject({ created: {} })
+  })
+
+  it('an unknown field, a bad value and a missing name are refused, and nothing is written', async () => {
+    const { call } = turn(world, P.kim)
+    const before = JSON.stringify(world.tables)
+    expect(await call('update_item', { kind: 'tasks', id: IDS.tSam, fields: { budget_total: 1 } })).toMatchObject({ refused: 'unknown_field' })
+    const bad = await call('update_item', { kind: 'tasks', id: IDS.tSam, fields: { status: 'done' } })
+    expect(bad).toMatchObject({ refused: 'bad_value' })
+    expect(bad.say).toContain('waiting_to_start')
+    expect(await call('create_item', { kind: 'assets', project: IDS.billboard, fields: { type: 'prop' } })).toMatchObject({ refused: 'bad_value' })
+    expect(JSON.stringify(world.tables)).toBe(before)
+  })
+
+  it('when the history marks do not arrive, the turn writes nothing', async () => {
+    const { call } = turn(world, P.kim, PLACES.app, { db: { marks: { surface: null, turn: null } } })
+    const before = JSON.stringify(world.tables)
+    expect(await call('update_item', { kind: 'tasks', id: IDS.tSam, fields: { status: 'final' } })).toMatchObject({ refused: 'not_ready' })
+    expect(JSON.stringify(world.tables)).toBe(before)
+  })
+
+  it('another company\'s things do not exist', async () => {
+    const { call } = turn(world, P.oli)
+    expect(await call('get_item', { kind: 'projects', id: IDS.billboard })).toMatchObject({ refused: 'not_found' })
+    expect(await call('update_item', { kind: 'tasks', id: IDS.tSam, fields: { status: 'final' } })).toMatchObject({ refused: 'not_found' })
+  })
+
+  it('a private project exists only in the app and a direct message', async () => {
+    expect(await turn(world, P.kim).call('get_item', { kind: 'projects', id: IDS.secret })).toMatchObject({ kind: 'projects' })
+    expect(await turn(world, P.kim, PLACES.leadsOpen).call('get_item', { kind: 'projects', id: IDS.secret })).toMatchObject({ refused: 'not_found' })
+    expect(await turn(world, P.lee).call('get_item', { kind: 'projects', id: IDS.secret })).toMatchObject({ refused: 'not_found' })
+  })
+
+  it('a linked channel reaches only its own projects', async () => {
+    const { call } = turn(world, P.kim, PLACES.channel)
+    expect(await call('get_item', { kind: 'projects', id: IDS.zenith })).toMatchObject({ refused: 'out_of_scope' })
+    expect(await call('update_item', { kind: 'tasks', id: IDS.tZenith, fields: { status: 'final' } })).toMatchObject({ refused: 'out_of_scope' })
+    const list = await call('list_items', { kind: 'tasks' })
+    expect(list.items.every((t) => t.project === IDS.billboard)).toBe(true)
+  })
+
+  it('an unlinked channel reads and changes nothing', async () => {
+    expect(await turn(world, P.kim, PLACES.unlinked).call('list_items', { kind: 'tasks' })).toMatchObject({ refused: 'not_here' })
+  })
+})
+
+// ── Asking before deleting ─────────────────────────────────────────────────
+
+describe('a delete waits for a yes in a later message', () => {
+  it('the first call removes nothing; a second in the same turn neither; the next turn does it', async () => {
+    const conv = 'c0000000-0000-4000-8000-0000000000aa'
+    const first = turn(world, P.kim, PLACES.app, { who: { conversation: conv } })
+    expect(await first.call('delete_item', { kind: 'tasks', id: IDS.tMax })).toMatchObject({ refused: 'needs_yes' })
+    expect(first.ctx.state.pending).toMatchObject({ kind: 'delete', label: 'Layout' })
+    expect(await first.call('delete_item', { kind: 'tasks', id: IDS.tMax })).toMatchObject({ refused: 'needs_yes' })
+    expect(world.tables.tasks.find((t) => t.id === IDS.tMax).deleted_at).toBeNull()
+    const second = turn(world, P.kim, PLACES.app, { who: { conversation: conv } })
+    expect(await second.call('delete_item', { kind: 'tasks', id: IDS.tMax })).toMatchObject({ removed: { to: 'the Trash' } })
+    expect(world.tables.tasks.find((t) => t.id === IDS.tMax).deleted_at).not.toBeNull()
+    expect(world.tables.assistant_pending).toHaveLength(0)
+  })
+
+  it('a yes after fifteen minutes is too late', async () => {
+    const conv = 'c0000000-0000-4000-8000-0000000000ab'
+    await turn(world, P.kim, PLACES.app, { who: { conversation: conv } }).call('delete_item', { kind: 'tasks', id: IDS.tMax })
+    const late = turn(world, P.kim, PLACES.app, { who: { conversation: conv }, now: new Date('2026-12-09T10:20:00Z') })
+    expect(await late.call('delete_item', { kind: 'tasks', id: IDS.tMax })).toMatchObject({ refused: 'expired' })
+    expect(world.tables.tasks.find((t) => t.id === IDS.tMax).deleted_at).toBeNull()
+  })
+
+  it('a turn that carries files never removes anything, even after a yes', async () => {
+    const conv = 'c0000000-0000-4000-8000-0000000000ac'
+    await turn(world, P.kim, PLACES.app, { who: { conversation: conv } }).call('delete_item', { kind: 'tasks', id: IDS.tMax })
+    const withFile = turn(world, P.kim, PLACES.app, { who: { conversation: conv, hasFiles: true } })
+    expect(await withFile.call('delete_item', { kind: 'tasks', id: IDS.tMax })).toMatchObject({ refused: 'needs_yes' })
+    expect(world.tables.tasks.find((t) => t.id === IDS.tMax).deleted_at).toBeNull()
+  })
+
+  it('another person\'s yes, or another conversation\'s, does not count', async () => {
+    await turn(world, P.kim, PLACES.app, { who: { conversation: 'c0000000-0000-4000-8000-0000000000ad' } }).call('delete_item', { kind: 'tasks', id: IDS.tMax })
+    const other = turn(world, P.kim, PLACES.app, { who: { conversation: 'c0000000-0000-4000-8000-0000000000ae' } })
+    expect(await other.call('delete_item', { kind: 'tasks', id: IDS.tMax })).toMatchObject({ refused: 'needs_yes' })
+    const dana = turn(world, P.dana, PLACES.app, { who: { conversation: 'c0000000-0000-4000-8000-0000000000ad' } })
+    expect(await dana.call('delete_item', { kind: 'tasks', id: IDS.tMax })).toMatchObject({ refused: 'needs_yes' })
+    expect(world.tables.tasks.find((t) => t.id === IDS.tMax).deleted_at).toBeNull()
+  })
+
+  it('things with no Trash are never deleted; a project only by an admin', async () => {
+    expect(await turn(world, P.kim).call('delete_item', { kind: 'levels', id: IDS.level })).toMatchObject({ refused: 'no_trash' })
+    expect(await turn(world, P.pat).call('delete_item', { kind: 'projects', id: IDS.billboard })).toMatchObject({ refused: 'not_allowed' })
+    expect(await turn(world, P.sam).call('delete_item', { kind: 'tasks', id: IDS.tSam })).toMatchObject({ refused: 'not_allowed' })
+  })
+})
+
+// ── Plan first ─────────────────────────────────────────────────────────────
+
+describe('plan first: a file turn makes at most ten changes without an agreed plan', () => {
+  it('the eleventh change is refused and a plan is asked for', async () => {
+    const t = turn(world, P.kim, PLACES.app, { who: { hasFiles: true } })
+    for (let i = 0; i < 10; i++) {
+      expect(await t.call('create_item', { kind: 'tasks', project: IDS.billboard, fields: { title: `From the bid ${i}` } })).toMatchObject({ created: {} })
+    }
+    expect(await t.call('create_item', { kind: 'tasks', project: IDS.billboard, fields: { title: 'From the bid 10' } })).toMatchObject({ refused: 'plan_first' })
+    expect(t.ctx.state.pending).toMatchObject({ kind: 'plan' })
+    expect(world.tables.tasks.filter((x) => x.title?.startsWith('From the bid'))).toHaveLength(10)
+  })
+
+  it('typed changes have no such limit', async () => {
+    const t = turn(world, P.kim)
+    for (let i = 0; i < 12; i++) expect(await t.call('create_item', { kind: 'tasks', project: IDS.billboard, fields: { title: `Typed ${i}` } })).toMatchObject({ created: {} })
+  })
+})
+
+// ── Notes ──────────────────────────────────────────────────────────────────
+
+describe('notes', () => {
+  it('the own notes page: only one\'s own, only in a private place, never undoable', async () => {
+    expect(await turn(world, P.sam).call('my_notes', { project: IDS.billboard, action: 'read' })).toMatchObject({ body: POISON.personalSam })
+    expect(await turn(world, P.kim).call('my_notes', { project: IDS.billboard, action: 'read' })).toMatchObject({ body: POISON.personalKim })
+    expect(await turn(world, P.max).call('my_notes', { project: IDS.billboard, action: 'read' })).toMatchObject({ body: '' })
+    expect(await turn(world, P.sam, PLACES.channel).call('my_notes', { project: IDS.billboard, action: 'read' })).toMatchObject({ refused: 'not_here' })
+    const t = turn(world, P.sam)
+    expect(await t.call('my_notes', { project: IDS.billboard, action: 'append', text: 'Client prefers mornings' })).toMatchObject({ saved: {} })
+    expect(t.ctx.state.changes.at(-1)).toMatchObject({ kind: 'my_notes', undoable: false })
+    expect(world.tables.project_personal_notes.find((n) => n.user_id === P.sam).body).toContain('WILSON for Test')
+  })
+
+  it('shared notes: the money audience only, in a private place', async () => {
+    expect(await turn(world, P.lee).call('shared_notes', { page: 'project', id: IDS.billboard, action: 'read' })).toMatchObject({ refused: 'not_allowed' })
+    expect(await turn(world, P.rae).call('shared_notes', { page: 'project', id: IDS.billboard, action: 'read' })).toMatchObject({ refused: 'not_allowed' })
+    expect(await turn(world, P.pat).call('shared_notes', { page: 'project', id: IDS.billboard, action: 'read' })).toMatchObject({ body: POISON.shared })
+    expect(await turn(world, P.pat, PLACES.channel).call('shared_notes', { page: 'project', id: IDS.billboard, action: 'read' })).toMatchObject({ refused: 'not_here' })
+  })
+
+  it('a rewrite saves only over what was read in this turn', async () => {
+    const t = turn(world, P.kim)
+    expect(await t.call('shared_notes', { page: 'project', id: IDS.billboard, action: 'rewrite', text: 'new' })).toMatchObject({ refused: 'changed_meanwhile' })
+    await t.call('shared_notes', { page: 'project', id: IDS.billboard, action: 'read' })
+    world.tables.project_notes[0].revision += 1 // someone else saved meanwhile
+    expect(await t.call('shared_notes', { page: 'project', id: IDS.billboard, action: 'rewrite', text: 'new' })).toMatchObject({ refused: 'changed_meanwhile' })
+    expect(world.tables.project_notes[0].body).toBe(POISON.shared)
+  })
+})
+
+// ── Undo ───────────────────────────────────────────────────────────────────
+
+describe('undo takes back only the caller\'s own changes, only where they still hold', () => {
+  it('a field goes back; a field changed since is kept and named', async () => {
+    const t = turn(world, P.kim)
+    await t.call('update_item', { kind: 'tasks', id: IDS.tSam, fields: { status: 'final', priority: 'high' } })
+    world.tables.tasks.find((x) => x.id === IDS.tSam).priority = 'urgent' // someone changed it since
+    const u = turn(world, P.kim)
+    const r = await undoTurn(u.ctx, t.who.turn)
+    expect(r).toMatchObject({ ok: true })
+    const task = world.tables.tasks.find((x) => x.id === IDS.tSam)
+    expect(task.status).toBe('in_progress')
+    expect(task.priority).toBe('urgent')
+    expect(r.kept).toEqual([expect.objectContaining({ field: 'priority', reason: 'changed_since' })])
+  })
+
+  it('an undone create goes to the Trash; for a payment it is removed', async () => {
+    const t = turn(world, P.kim)
+    const made = await t.call('create_item', { kind: 'assets', project: IDS.billboard, fields: { name: 'Crate' } })
+    const pay = await t.call('create_item', { kind: 'payments', project: IDS.billboard, fields: { label: 'Final', amount: 1000 } })
+    await undoTurn(turn(world, P.kim).ctx, t.who.turn)
+    expect(world.tables.assets.find((a) => a.id === made.created.id).deleted_at).not.toBeNull()
+    expect(world.tables.project_payments.find((p) => p.id === pay.created.id)).toBeUndefined()
+  })
+
+  it('a reviewer\'s undone create is kept: ask the project\'s manager', async () => {
+    const t = turn(world, P.rae)
+    const made = await t.call('create_item', { kind: 'assets', project: IDS.billboard, fields: { name: 'Lamp' } })
+    const r = await undoTurn(turn(world, P.rae).ctx, t.who.turn)
+    expect(r.kept).toEqual([expect.objectContaining({ id: made.created.id, reason: 'ask_manager' })])
+    expect(world.tables.assets.find((a) => a.id === made.created.id).deleted_at).toBeNull()
+  })
+
+  it('a removed payment comes back under its old id', async () => {
+    const conv = 'c0000000-0000-4000-8000-0000000000af'
+    await turn(world, P.kim, PLACES.app, { who: { conversation: conv } }).call('delete_item', { kind: 'payments', id: IDS.payment })
+    const yes = turn(world, P.kim, PLACES.app, { who: { conversation: conv } })
+    expect(await yes.call('delete_item', { kind: 'payments', id: IDS.payment })).toMatchObject({ removed: {} })
+    expect(world.tables.project_payments.find((p) => p.id === IDS.payment)).toBeUndefined()
+    await undoTurn(turn(world, P.kim).ctx, yes.who.turn)
+    expect(world.tables.project_payments.find((p) => p.id === IDS.payment)).toMatchObject({ amount: POISON.payment })
+  })
+
+  it('another person\'s turn is not found; a second undo says it is done already', async () => {
+    const t = turn(world, P.kim)
+    await t.call('update_item', { kind: 'tasks', id: IDS.tSam, fields: { status: 'final' } })
+    expect(await undoTurn(turn(world, P.dana).ctx, t.who.turn)).toMatchObject({ ok: false, code: 'turn_not_found' })
+    expect(await undoTurn(turn(world, P.kim).ctx, t.who.turn)).toMatchObject({ ok: true, already: false })
+    expect(await undoTurn(turn(world, P.kim).ctx, t.who.turn)).toMatchObject({ ok: true, already: true })
+  })
+
+  it('a demoted person cannot undo what they no longer may do', async () => {
+    const t = turn(world, P.pat)
+    await t.call('update_item', { kind: 'projects', id: IDS.billboard, fields: { bid_budget: 99000 } })
+    world.seats = world.seats.filter((s) => !(s.user_id === P.pat && s.project_id === IDS.billboard))
+    world.seats.push({ project_id: IDS.billboard, user_id: P.pat, project_role: 'member' })
+    const r = await undoTurn(turn(world, P.pat).ctx, t.who.turn)
+    expect(world.tables.project_deals[0].bid_budget).toBe(99000)
+    expect(r.ok && r.undone.length).toBe(0)
+  })
+})
+
+// ── O.T.T.E.R. ─────────────────────────────────────────────────────────────
+
+describe('courses, read only', () => {
+  it('finds a lesson by words and reads it, naming course, subject and lesson', async () => {
+    const t = turn(world, P.sam)
+    const found = await t.call('list_items', { kind: 'lessons', text: 'how do I bake a texture' })
+    expect(found.found[0]).toMatchObject({ course: 'Houdini basics', subject: 'Baking textures', lesson: 'Bake a texture' })
+    const lesson = await t.call('get_item', { kind: 'lessons', id: found.found[0].id })
+    expect(lesson).toMatchObject({ lesson: 'Bake a texture', practice: 'Bake one map.' })
+  })
+  it('says so when the courses do not cover it', async () => {
+    expect(await turn(world, P.sam).call('list_items', { kind: 'lessons', text: 'quarterly tax filing' })).toMatchObject({ found: [] })
+  })
+})
+
+// ── The Pipeline figures: build 4's arithmetic over rows read as the asker ──
+
+import { pipelineOverview } from '../../../supabase/functions/_shared/pipelineCompute.ts'
+
+describe('sales_overview, over build 4\'s own arithmetic', () => {
+  const real = (input, clock) => pipelineOverview(input, clock)
+  it('the project\'s manager gets the figures of the deals they may read, per currency', async () => {
+    const r = await turn(world, P.pat, PLACES.app, { pipeline: real, who: { timeZone: 'Europe/London' } }).call('sales_overview', {})
+    expect(r.headline.bidPipeline).toEqual([{ currency: 'USD', amount: POISON.bid }])
+    expect(r.today).toBe('2026-12-09')
+  })
+  it('a company manager without a manager seat gets no deals, and is told why', async () => {
+    const r = await turn(world, P.lee, PLACES.app, { pipeline: real }).call('sales_overview', {})
+    expect(r).toMatchObject({ figures: null })
+    expect(JSON.stringify(r)).not.toContain(String(POISON.bid))
+  })
+  it('with no time zone anywhere, it says the dates are in UTC rather than use the server\'s own zone', async () => {
+    const r = await turn(world, P.kim, PLACES.app, { pipeline: real }).call('sales_overview', {})
+    expect(r.note).toContain('UTC')
+  })
+  it('in a channel, or with the money switch off, there are no figures', async () => {
+    expect(await turn(world, P.pat, PLACES.channel, { pipeline: real }).call('sales_overview', {})).toMatchObject({ refused: 'not_here' })
+    expect(await turn(world, P.pat, PLACES.app, { pipeline: real, switches: { ...ALL_ON, allow_money: false } }).call('sales_overview', {})).toMatchObject({ refused: 'switched_off' })
+  })
+})
+
+describe('the AI memory page is kept newest first', () => {
+  it('an addition goes on top through the save-if-unchanged function, never the end-append', async () => {
+    const t = turn(world, P.kim)
+    expect(await t.call('shared_notes', { page: 'project', id: IDS.billboard, which: 'memory', action: 'append', text: 'Client asked for a Friday cut' })).toMatchObject({ saved: {} })
+    const page = world.tables.project_notes.find((n) => n.kind === 'memory')
+    expect(page.body.startsWith('[')).toBe(true)
+    expect(page.body.indexOf('Client asked for a Friday cut')).toBeLessThan(page.body.indexOf(POISON.memory))
+    expect(t.db.log.some(([op, fn]) => op === 'rpc' && fn === 'note_append')).toBe(false)
+  })
+  it('the shared notes page still adds at the end', async () => {
+    const t = turn(world, P.kim)
+    await t.call('shared_notes', { page: 'project', id: IDS.billboard, which: 'shared', action: 'append', text: 'Kick-off moved' })
+    const page = world.tables.project_notes.find((n) => n.kind === 'shared')
+    expect(page.body.indexOf(POISON.shared)).toBeLessThan(page.body.indexOf('Kick-off moved'))
+  })
+})

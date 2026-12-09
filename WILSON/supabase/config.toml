@@ -153,6 +153,12 @@ verify_jwt = false
 [functions.ai-files]
 verify_jwt = false
 
+# assistant-chat (2026-12-09): the app's way to the server-side assistant. Like every
+# function here it checks its caller itself (the token through GoTrue, then a live
+# membership row), so the gateway's own check is off.
+[functions.assistant-chat]
+verify_jwt = false
+
 # storage-gc (Session 14, Block E): admin-invoked blob disposal with
 # certificates. Rides _shared/adminGuard.ts — same in-function validation as
 # the Session 9 admin set.
