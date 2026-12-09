@@ -62,10 +62,41 @@ function shortText(v: unknown): unknown {
 }
 
 function likeExact(text: string): string {
-  return text.replace(/[\\%_]/g, (c) => `\\${c}`)
+  // PostgREST reads * as %: it is matched as any one character, and an exact match is checked again here.
+  return text.replace(/[\\%_]/g, (c) => `\\${c}`).replace(/\*/g, '_')
 }
 
-function labelOf(kind: Kind, row: Row | null | undefined): string {
+/**
+ * A project's deal figures: the row is updated, or inserted when there is none. Never an
+ * upsert: PostgREST's upsert sets project_id again in its DO UPDATE, and a person may update
+ * the three figures only (0143), so Postgres refuses every upsert there (42501), row or not.
+ * When someone makes the row in between (23505), it is updated once more.
+ */
+export async function writeDeal(db: PersonDb, project: string, fields: Row): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    const rows = await db.select('project_deals', { columns: ['id'], where: [['project_id', 'eq', project]], limit: 1 })
+    if (rows[0]) {
+      if (!(await db.update('project_deals', String(rows[0].id), fields, ['id']))) throw new DbRefused('rls', 'the deal could not be written', '42501')
+      return
+    }
+    try {
+      await db.insert('project_deals', { project_id: project, ...fields }, ['id'])
+      return
+    } catch (err) {
+      if (attempt === 0 && err instanceof DbRefused && err.code === 'conflict') continue
+      throw err
+    }
+  }
+}
+
+export function labelOf(kind: Kind, row: Row | null | undefined, ctx?: ExecCtx, verdict?: Verdict | null): string {
+  const fd = kind.fields[kind.nameColumn]
+  if (ctx && fd) {
+    // A payment's label is money; a client's name is a sales fact: in a place that may not show
+    // them, the label is the kind's own word ("payment", "client").
+    if ((fd.sales && salesHidden(ctx.who.place)) || (SALES_KINDS.has(kind.name) && salesHidden(ctx.who.place))) return kind.label
+    if (!hears(fd.class, rulesCtx(ctx, verdict ?? null), true)) return kind.label
+  }
   const v = row?.[kind.nameColumn]
   return typeof v === 'string' && v ? v.slice(0, 80) : kind.label
 }
@@ -162,7 +193,7 @@ async function mayWrite(ctx: ExecCtx, kind: Kind): Promise<ToolResult | null> {
   const count = mayCountChange(ctx)
   if (count === 'ceiling') return refuse(ctx, 'not_allowed', { kind: kind.name, detail: `One reply makes at most ${TURN_CHANGES_MAX} changes.` })
   if (count === 'plan_first') {
-    await askForPlan(ctx)
+    askForPlan(ctx)
     return refuse(ctx, 'plan_first', { kind: kind.name, detail: 'Show the person the whole plan, with how many changes, and ask for a yes.' })
   }
   if (!(await marksArrive(ctx))) {
@@ -171,16 +202,15 @@ async function mayWrite(ctx: ExecCtx, kind: Kind): Promise<ToolResult | null> {
   return null
 }
 
-async function askForPlan(ctx: ExecCtx): Promise<void> {
+/**
+ * More than ten changes from a file: the reply describes the whole plan and asks for a yes. The
+ * plan is carried out in the person's next message, typed with no files attached (a file turn
+ * never makes more than ten changes, whatever was agreed). Nothing is stored for it.
+ */
+function askForPlan(ctx: ExecCtx): void {
   if (ctx.state.pending?.kind === 'plan') return
   const expires = new Date(ctx.now().getTime() + PENDING_MINUTES * 60_000).toISOString()
-  try {
-    await ctx.db.insert('assistant_pending', {
-      conversation_key: ctx.who.conversation, turn_id: ctx.who.turn, kind: 'plan',
-      target: { reason: 'more than ten changes from a file' }, count: TURN_CHANGES_MAX, expires_at: expires,
-    }, ['id'])
-  } catch { /* the refusal stands either way; without the table no plan can be agreed */ }
-  ctx.state.pending = { kind: 'plan', label: 'the plan for the attached file', count: TURN_CHANGES_MAX, expires }
+  ctx.state.pending = { kind: 'plan', label: 'the plan for the attached file', expires }
 }
 
 // ── list_items ─────────────────────────────────────────────────────────────
@@ -211,10 +241,25 @@ export async function listItems(ctx: ExecCtx, input: Record<string, unknown>): P
     if (limitTo) {
       if (kind.name === 'projects') where.push(['id', 'in', limitTo])
       else if (kind.projectColumn) where.push([kind.projectColumn, 'in', limitTo])
+      else if (kind.parent?.kind === 'tasks') {
+        const tasks = limitTo.length ? await ctx.db.select('tasks', { columns: ['id'], where: [['project_id', 'in', limitTo]], limit: 5000 }) : []
+        where.push([kind.parent.column, 'in', tasks.map((t) => t.id)])
+      }
     }
   }
-  if (kind.parent?.kind === 'clients' && isUuid(input.client)) where.push([kind.parent.column, 'eq', input.client])
-  if (kind.parent?.kind === 'tasks' && isUuid(input.task)) where.push([kind.parent.column, 'eq', input.task])
+  // A channel linked to clients sees only those clients and their links.
+  if (ctx.who.place.kind === 'channel') {
+    if (kind.name === 'clients') where.push(['id', 'in', ctx.who.place.clients])
+    if (kind.name === 'client_links') where.push(['client_id', 'in', ctx.who.place.clients])
+  }
+  // A parent named in the request must be one the person may reach here.
+  for (const [param, parentKind] of [['client', 'clients'], ['task', 'tasks']] as const) {
+    if (kind.parent?.kind === parentKind && input[param] !== undefined && input[param] !== null) {
+      const located = await locate(ctx, KINDS[parentKind], input[param])
+      if (isRefusal(located)) return located
+      where.push([kind.parent.column, 'eq', input[param]])
+    }
+  }
   if (input.mine === true) {
     if (!kind.ownColumn || !(await available(ctx.db, kind.table, kind.ownColumn))) return { items: [], note: `Nothing of this kind can be assigned to a person yet.` }
     where.push([kind.ownColumn, 'eq', ctx.who.userId])
@@ -324,7 +369,8 @@ async function projectExtras(ctx: ExecCtx, projectId: string): Promise<Row> {
     if (!rows.length) continue
     const by: Record<string, number> = {}
     for (const r of rows) by[String(r.status)] = (by[String(r.status)] ?? 0) + 1
-    progress[k] = { total: rows.length, by_status: by }
+    // The server returns at most 1,000 rows a read: at that cap the count says "at least".
+    progress[k] = rows.length >= 1000 ? { total: rows.length, at_least: true, by_status: by } : { total: rows.length, by_status: by }
   }
   const out: Row = { team: team.map((t) => ({ user_id: t.user_id, name: nameOf(t.user_id), seat: t.project_role })), progress }
   if (await available(ctx.db, 'project_links')) {
@@ -408,7 +454,8 @@ export async function createItem(ctx: ExecCtx, input: Record<string, unknown>): 
       const dupWhere: Where[] = [[kind.nameColumn, 'ilike', likeExact(name.trim())]]
       if (kind.parent && parentId) dupWhere.push([kind.parent.column, 'eq', parentId])
       else if (project && kind.projectColumn && kind.name !== 'projects') dupWhere.push([kind.projectColumn, 'eq', project])
-      const twins = await ctx.db.select(kind.table, { columns: ['id'], where: dupWhere, limit: 1 })
+      const near = await ctx.db.select(kind.table, { columns: ['id', kind.nameColumn], where: dupWhere, limit: 20 })
+      const twins = near.filter((r) => String(r[kind.nameColumn] ?? '').trim().toLowerCase() === name.trim().toLowerCase())
       if (twins.length) return refuse(ctx, 'duplicate', { kind: kind.name, id: String(twins[0].id), detail: 'If a second one is really wanted, say so.' })
     }
   }
@@ -422,17 +469,17 @@ export async function createItem(ctx: ExecCtx, input: Record<string, unknown>): 
   }
   ctx.state.changeCount++
   const madeProject = kind.name === 'projects' ? String(made.id) : project
-  recordChange(ctx, { kind: kind.name, id: String(made.id), project: madeProject, action: 'created', fields: Object.keys(row), label: labelOf(kind, made), undoable: kind.history })
+  recordChange(ctx, { kind: kind.name, id: String(made.id), project: madeProject, action: 'created', fields: Object.keys(row), label: labelOf(kind, made, ctx, verdict), undoable: kind.history })
   if (Object.keys(deal).length && madeProject) {
     // A new project's deal: the creator holds its manager seat (0020), so the database lets them.
     try {
-      await ctx.db.upsert('project_deals', { project_id: madeProject, ...deal }, 'project_id', ['id'])
-      recordChange(ctx, { kind: 'projects', id: madeProject, project: madeProject, action: 'updated', fields: Object.keys(deal), label: labelOf(kind, made), undoable: true })
+      await writeDeal(ctx.db, madeProject, deal)
+      recordChange(ctx, { kind: 'projects', id: madeProject, project: madeProject, action: 'updated', fields: Object.keys(deal), label: labelOf(kind, made, ctx, verdict), undoable: true })
     } catch (err) {
       return { created: { kind: kind.name, id: made.id }, ...refuseDb(ctx, err, { kind: 'projects', id: madeProject }) }
     }
   }
-  return { created: { kind: kind.name, id: made.id, name: made[kind.nameColumn] ?? null } }
+  return { created: { kind: kind.name, id: made.id, name: labelOf(kind, made, ctx, verdict) } }
 }
 
 /**
@@ -505,26 +552,27 @@ export async function updateItem(ctx: ExecCtx, input: Record<string, unknown>): 
     }
     if (!after) return refuse(ctx, 'db_refused', { kind: kind.name, id: String(row.id) })
     changed.push(...Object.keys(patch))
+    ctx.state.changeCount++
   }
   if (Object.keys(deal).length && project) {
     try {
-      await ctx.db.upsert('project_deals', { project_id: project, ...deal }, 'project_id', ['id'])
+      await writeDeal(ctx.db, project, deal)
     } catch (err) {
-      if (changed.length) recordUpdate(ctx, kind, row, project, changed)
+      if (changed.length) recordUpdate(ctx, kind, row, project, changed, verdict)
       return refuseDb(ctx, err, { kind: kind.name, id: String(row.id) })
     }
+    if (!changed.length) ctx.state.changeCount++
     changed.push(...Object.keys(deal))
   }
-  ctx.state.changeCount++
-  recordUpdate(ctx, kind, row, project, changed)
+  recordUpdate(ctx, kind, row, project, changed, verdict)
   if (kind.name === 'tasks' && typeof patch.status === 'string' && ['approved', 'final'].includes(patch.status)) {
     await warnUnfinishedPredecessor(ctx, String(row.id))
   }
   return { updated: { kind: kind.name, id: row.id, fields: changed } }
 }
 
-function recordUpdate(ctx: ExecCtx, kind: Kind, row: Row, project: string | null, fields: string[]): void {
-  recordChange(ctx, { kind: kind.name, id: String(row.id), project, action: 'updated', fields, label: labelOf(kind, row), undoable: kind.history })
+function recordUpdate(ctx: ExecCtx, kind: Kind, row: Row, project: string | null, fields: string[], verdict: Verdict | null = null): void {
+  recordChange(ctx, { kind: kind.name, id: String(row.id), project, action: 'updated', fields, label: labelOf(kind, row, ctx, verdict), undoable: kind.history })
 }
 
 /** The app's own warning (dependencyStatus.statusWarning): approved while an earlier task is unfinished. */
@@ -551,32 +599,18 @@ export async function deleteItem(ctx: ExecCtx, input: Record<string, unknown>): 
   const own = kind.parent?.kind === 'tasks' ? await isOwn(ctx, kind, row) : false
   const decision = mayRemove(kind, rulesCtx(ctx, verdict), own)
   if (!decision.ok) return refuse(ctx, decision.code, { kind: kind.name, id: String(row.id), who: decision.who })
-  const label = labelOf(kind, row)
-  // Ask first: only a request made in an EARLIER turn of this conversation, by this person, unexpired, lets it go ahead.
-  let pending: Row[]
-  try {
-    pending = await ctx.db.select('assistant_pending', {
-      columns: ['id', 'turn_id', 'target', 'expires_at'],
-      where: [['conversation_key', 'eq', ctx.who.conversation], ['kind', 'eq', 'delete']], limit: 50,
-    })
-  } catch (err) {
-    return refuseDb(ctx, err, { kind: kind.name, id: String(row.id) })
-  }
-  const mine = pending.filter((p) => {
-    const t = p.target as Row | null
-    return t && t.kind === kind.name && t.id === row.id
-  })
+  const label = labelOf(kind, row, ctx, verdict)
+  // Ask first. Only a request made in the turn just before this one (loaded when this turn
+  // started and removed when it ends) lets it go ahead, and never in a turn that carries files.
   const now = ctx.now().getTime()
-  // A turn that carries files never removes anything: a file cannot be the yes.
-  const earlier = ctx.who.hasFiles ? undefined : mine.find((p) => p.turn_id !== ctx.who.turn && Date.parse(String(p.expires_at)) > now)
-  if (!earlier && ctx.who.hasFiles && mine.some((p) => p.turn_id !== ctx.who.turn)) {
+  const key = `${kind.name}:${row.id}`
+  const earlier = ctx.state.earlierPending.find((p) => p.kind === 'delete' && p.target?.kind === kind.name && p.target?.id === row.id)
+  if (earlier && Date.parse(String(earlier.expires_at)) <= now) return refuse(ctx, 'expired', { kind: kind.name, id: String(row.id) })
+  if (earlier && ctx.who.hasFiles) {
     return refuse(ctx, 'needs_yes', { kind: kind.name, id: String(row.id), detail: 'A removal goes ahead only on a yes typed in a message with no files attached.' })
   }
   if (!earlier) {
-    const stale = mine.find((p) => p.turn_id !== ctx.who.turn && Date.parse(String(p.expires_at)) <= now)
-    for (const p of mine.filter((x) => x.turn_id !== ctx.who.turn)) await ctx.db.remove('assistant_pending', String(p.id)).catch(() => false)
-    if (stale) return refuse(ctx, 'expired', { kind: kind.name, id: String(row.id) })
-    if (!mine.some((p) => p.turn_id === ctx.who.turn)) {
+    if (!ctx.state.askedThisTurn.has(key)) {
       const expires = new Date(now + PENDING_MINUTES * 60_000).toISOString()
       try {
         await ctx.db.insert('assistant_pending', {
@@ -586,10 +620,11 @@ export async function deleteItem(ctx: ExecCtx, input: Record<string, unknown>): 
       } catch (err) {
         return refuseDb(ctx, err, { kind: kind.name, id: String(row.id) })
       }
+      ctx.state.askedThisTurn.add(key)
       // A plan that waits for a yes is the bigger wait: it stays the reply's pending.
       if (ctx.state.pending?.kind !== 'plan') ctx.state.pending = { kind: 'delete', label, expires }
     }
-    return refuse(ctx, 'needs_yes', { kind: kind.name, id: String(row.id), detail: `Ask the person to confirm removing "${label}". It goes ${kind.remove === 'delete' ? 'away, and Undo can bring it back' : 'to the Trash, where it can be restored'}.` })
+    return refuse(ctx, 'needs_yes', { kind: kind.name, id: String(row.id), detail: `Ask the person to confirm removing "${label}" in their next message. It goes ${kind.remove === 'delete' ? 'away, and Undo can bring it back' : 'to the Trash, where it can be restored'}.` })
   }
   const stop = await mayWrite(ctx, kind)
   if (stop) return stop
@@ -600,8 +635,8 @@ export async function deleteItem(ctx: ExecCtx, input: Record<string, unknown>): 
   } catch (err) {
     return refuseDb(ctx, err, { kind: kind.name, id: String(row.id) })
   }
-  await ctx.db.remove('assistant_pending', String(earlier.id)).catch(() => false)
   ctx.state.changeCount++
-  recordChange(ctx, { kind: kind.name, id: String(row.id), project, action: kind.remove === 'delete' ? 'removed' : 'trashed', label, undoable: kind.history })
-  return { removed: { kind: kind.name, id: row.id, to: kind.remove === 'delete' ? 'gone (Undo brings it back)' : 'the Trash' } }
+  const isProject = kind.name === 'projects'
+  recordChange(ctx, { kind: kind.name, id: String(row.id), project, action: kind.remove === 'delete' ? 'removed' : 'trashed', label, undoable: kind.history && !isProject })
+  return { removed: { kind: kind.name, id: row.id, to: kind.remove === 'delete' ? 'gone (Undo brings it back)' : isProject ? 'the Trash (restore it from the Trash in the app; Undo does not cover a project)' : 'the Trash' } }
 }

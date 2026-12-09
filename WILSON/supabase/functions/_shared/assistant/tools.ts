@@ -15,6 +15,7 @@ import { myNotes, reminders, sharedNotes } from './notes.ts'
 import { getLesson, listCourses, listLessons } from './otter.ts'
 import { listPeople, salesOverview, startOutline } from './extras.ts'
 import { refuse, type ExecCtx, type ToolResult } from './state.ts'
+import { TOOL_REFUSALS, type RefusalCode } from './refusals.ts'
 import { dataHere, personalPlace, privateEnough, type Surface, type Who } from './who.ts'
 import type { PersonDb, Row } from './door.ts'
 
@@ -158,7 +159,7 @@ export function offeredTools(who: Who, opts: { allowNotes: boolean; allowMoney: 
   if (!dataHere(who.place)) return extra
   return [
     ...allTools().filter((t) => {
-      if (t.name === 'my_notes') return personalPlace(who.place)
+      if (t.name === 'my_notes' || t.name === 'reminders') return personalPlace(who.place)
       if (t.name === 'shared_notes') return privateEnough(who.place) && opts.allowNotes
       if (t.name === 'sales_overview') return privateEnough(who.place) && opts.allowMoney && opts.pipeline
       return true
@@ -170,11 +171,14 @@ export function offeredTools(who: Who, opts: { allowNotes: boolean; allowMoney: 
 /** Run one tool call. Unknown names are refused; extra tools run with the same door. */
 export async function runTool(ctx: ExecCtx, name: string, input: unknown, opts: { extra: ExtraTool[]; turnFiles: Row[] }): Promise<ToolResult> {
   const args = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
-  ctx.state.tools.push(name)
+  // The record holds tool NAMES only: a name the model made up is written as 'unknown', never as text.
+  const known = allTools().some((t) => t.name === name) || opts.extra.some((t) => t.name === name)
+  ctx.state.tools.push(known ? name : 'unknown')
   const extra = opts.extra.find((t) => t.name === name && t.surfaces.includes(ctx.who.surface))
   if (extra) {
     const r = await extra.run(ctx.who, args, ctx.db)
-    if (r.refusal) ctx.state.refusals.push({ code: 'not_allowed' })
+    // A refusal keeps its own code (and the step shows as refused), with the tool's own words.
+    if (r.refusal) return refuse(ctx, (r.refusal in TOOL_REFUSALS ? r.refusal : 'not_allowed') as RefusalCode, { detail: r.text })
     return { result: r.text }
   }
   if (!dataHere(ctx.who.place)) return refuse(ctx, 'not_here')

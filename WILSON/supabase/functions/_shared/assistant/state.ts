@@ -46,10 +46,16 @@ export type TurnState = {
   marks: 'unchecked' | 'ok' | 'failed'
   /** Changes made this turn (the plan-first count). */
   changeCount: number
-  /** How many changes an agreed plan allows this turn; null: none agreed. */
-  planAllowance: number | null
   /** Turn ids of the conversation's earlier replies, oldest first (from the app's history). */
   historyTurns: string[]
+  /**
+   * Requests waiting for a yes, made in an EARLIER turn of this conversation by this person,
+   * loaded when the turn starts. Good for this turn only: the turn removes them when it ends,
+   * so the yes must be the very next message, and any other answer uses them up.
+   */
+  earlierPending: { id: string; kind: 'delete' | 'plan'; target: Row; count: number; expires_at: string }[]
+  /** Delete requests this turn asked about (one ask per thing). */
+  askedThisTurn: Set<string>
   /** For the assistant's record: classes of data read, item ids, tools run. */
   classes: Set<string>
   items: Set<string>
@@ -60,7 +66,7 @@ export function newState(historyTurns: string[] = []): TurnState {
   return {
     changes: [], refusals: [], warnings: [], actions: [], pending: null,
     reload: new Set(), verdicts: new Map(), marks: 'unchecked',
-    changeCount: 0, planAllowance: null, historyTurns,
+    changeCount: 0, historyTurns, earlierPending: [], askedThisTurn: new Set(),
     classes: new Set(), items: new Set(), tools: [],
   }
 }
@@ -227,7 +233,8 @@ export function checkValue(field: Field, value: unknown): Checked {
       return { ok: true, value: v }
     }
     case 'date': {
-      if (typeof value !== 'string' || !DATE_RE.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`))) {
+      if (typeof value !== 'string' || !DATE_RE.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`))
+        || new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) !== value) {
         return { ok: false, detail: `${field.label} must be a date like 2026-12-31.` }
       }
       return { ok: true, value }
@@ -274,8 +281,7 @@ export function mayCountChange(ctx: ExecCtx): 'ok' | 'plan_first' | 'ceiling' {
   const n = ctx.state.changeCount
   if (n >= TURN_CHANGES_MAX) return 'ceiling'
   if (ctx.who.hasFiles) {
-    const allowance = ctx.state.planAllowance ?? FILE_TURN_CHANGES
-    if (n >= allowance) return 'plan_first'
+    if (n >= FILE_TURN_CHANGES) return 'plan_first'
   }
   return 'ok'
 }
@@ -288,4 +294,27 @@ export function noteRead(ctx: ExecCtx, classes: Iterable<string>, ids: Iterable<
 export function kindByTable(table: string): Kind | null {
   for (const k of Object.values(KINDS)) if (k.table === table) return k
   return null
+}
+
+/**
+ * The conversation's requests waiting for a yes, from EARLIER turns, are good for this turn
+ * only (the person's very next message): loaded now, removed when the turn ends. A plan agreed
+ * here lets this turn, if it carries files, make more than ten changes (contract 2.4).
+ */
+export async function loadPending(ctx: ExecCtx): Promise<void> {
+  try {
+    const rows = await ctx.db.select('assistant_pending', {
+      columns: ['id', 'turn_id', 'kind', 'target', 'count', 'expires_at'],
+      where: [['conversation_key', 'eq', ctx.who.conversation]], limit: 50,
+    })
+    ctx.state.earlierPending = rows.filter((r) => r.turn_id !== ctx.who.turn).map((r) => ({
+      id: String(r.id), kind: r.kind === 'plan' ? 'plan' : 'delete', target: (r.target ?? {}) as Record<string, unknown>,
+      count: Number(r.count) || 0, expires_at: String(r.expires_at),
+    }))
+  } catch { /* no table yet: nothing can be waiting */ }
+}
+
+/** Whatever this turn did, the earlier requests are used up. */
+export async function dropEarlierPending(ctx: ExecCtx): Promise<void> {
+  for (const p of ctx.state.earlierPending) await ctx.db.remove('assistant_pending', p.id).catch(() => false)
 }
