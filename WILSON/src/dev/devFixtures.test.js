@@ -67,6 +67,10 @@ const SEAMS = [
   'pipeline/data/cloudPipelineData.js',
   // The assistant's track, build 5: the notes pages answer from the fixtures.
   'pipeline/notes/notesApi.js',
+  // The assistant's track, build 4 (wave 3): the Overview's own reads answer
+  // from the fixtures, and the viewer's clock reads the fixture person's zone.
+  'pipeline/overview/overviewReads.js',
+  'pipeline/viewerClock.js',
   'tools/otter_v0.3.1/adapters/index.js',
   'tools/rabbit_v0.1.0/adapters/index.js',
   'tools/rabbit_v0.1.0/state/RabbitProvider.jsx',
@@ -116,6 +120,8 @@ describe('the dev fixtures switch is gated on import.meta.env.DEV', () => {
       // The assistant's track, build 7: Slack's server function, and the settings' table.
       ['cloud/slackSettingsApi.js', /callEdgeFunction\(/],
       ['cloud/assistantSettingsApi.js', /\.from\('workspace_assistant_settings'\)/],
+      // The assistant's track, build 4 (wave 3): the viewer's clock reads the person's time zone.
+      ['pipeline/viewerClock.js', /\.from\('user_settings'\)/],
     ]
     for (const [f, call] of guarded) {
       const code = codeLines(read(join(SRC, f))).join('\n')
@@ -125,6 +131,8 @@ describe('the dev fixtures switch is gated on import.meta.env.DEV', () => {
       expect(callAt, `${f}: call`).toBeGreaterThan(-1)
       expect(guardAt, `${f}: the guard must precede the network call`).toBeLessThan(callAt)
     }
+    // The viewer's clock asks the database in one place, so the one guard above covers it.
+    expect((codeLines(read(join(SRC, 'pipeline/viewerClock.js'))).join('\n').match(/\.(from|rpc)\(/g) || []).length).toBe(1)
     // The control: a guard placed after the call is caught.
     const bad = 'const t = await supabase.auth.getSession()\nif (import.meta.env.DEV && devFixtures()) return'
     expect(bad.indexOf('import.meta.env.DEV && devFixtures()')).toBeGreaterThan(bad.search(/supabase\.auth\.getSession\(\)/))
