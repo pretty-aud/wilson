@@ -165,6 +165,12 @@ verify_jwt = false
 [functions.storage-gc]
 verify_jwt = false
 
+# assistant-files-sweep (0168): removes the pet chat's files once they are a
+# day old, through the Storage API. Any active member's chat box calls it;
+# _shared/memberGuard.ts validates in-function, as ai-proxy does.
+[functions.assistant-files-sweep]
+verify_jwt = false
+
 # Session 15 Platform Operator Console (/wilsonadmin, locked #18). These are
 # the PLATFORM tier, not the company-admin tier: they ride
 # _shared/operatorGuard.ts, which checks a live public.platform_operators row

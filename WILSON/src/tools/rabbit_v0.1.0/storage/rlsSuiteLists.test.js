@@ -99,7 +99,7 @@ describe('rls.yml\'s failure-replay list', () => {
     // Build 6's 0150: suite 156, no table.
     // 0162 (Slack): suites 172 to 175, workspace_slack, slack_identities, slack_events_seen and slack_channels,
     // each in RLS_TABLES; workspace_slack_secrets maps to 172 in COVERED_BY.
-    expect(listed.slice(-15)).toEqual(['138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '143_clients.sql', '144_workspace_table_views.sql', '145_project_deals.sql', '156_assigned_to.sql', '164_assistant_record.sql', '165_assistant_grid.sql', '172_workspace_slack.sql', '173_slack_identities.sql', '174_slack_events_seen.sql', '175_slack_channels.sql'])
+    expect(listed.slice(-15)).toEqual(['139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '143_clients.sql', '144_workspace_table_views.sql', '145_project_deals.sql', '156_assigned_to.sql', '164_assistant_record.sql', '165_assistant_grid.sql', '172_workspace_slack.sql', '173_slack_identities.sql', '174_slack_events_seen.sql', '175_slack_channels.sql', '180_assistant_files.sql'])
   })
 })
 
@@ -149,7 +149,7 @@ describe('scripts/tap-all.mjs picks suites by number', () => {
     const files = readdirSync(SUITE_DIR)
     const picked = pickSuites(files)
     expect(picked).toHaveLength(files.filter((f) => f.endsWith('.sql')).length)
-    expect(picked.slice(-16)).toEqual(['137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '143_clients.sql', '144_workspace_table_views.sql', '145_project_deals.sql', '156_assigned_to.sql', '164_assistant_record.sql', '165_assistant_grid.sql', '172_workspace_slack.sql', '173_slack_identities.sql', '174_slack_events_seen.sql', '175_slack_channels.sql'])
+    expect(picked.slice(-16)).toEqual(['138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '143_clients.sql', '144_workspace_table_views.sql', '145_project_deals.sql', '156_assigned_to.sql', '164_assistant_record.sql', '165_assistant_grid.sql', '172_workspace_slack.sql', '173_slack_identities.sql', '174_slack_events_seen.sql', '175_slack_channels.sql', '180_assistant_files.sql'])
     expect(picked.indexOf('10_task_dependencies.sql')).toBeLessThan(picked.indexOf('11_task_links.sql'))
   })
 })

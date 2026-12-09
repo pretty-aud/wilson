@@ -3,9 +3,8 @@
 // ============================================================
 //
 // Otter-specific system prompt + edit context block. Used by the
-// shared AgentProvider whenever the active tool is Otter. RABBIT
-// has its own prompt at src/tools/rabbit_v0.1.0/agent/rabbitAgentPrompt.js
-// and the provider picks the right one based on the active tool.
+// shared AgentProvider whenever the active tool is Otter. (R.A.B.B.I.T.'s
+// planned prompt is gone: the assistant on the server works on projects.)
 //
 // History note: this used to live at src/agent/agentPrompts.js as
 // the only prompt the agent knew about. As of v0.6 the agent is
