@@ -85,9 +85,10 @@ export function createPipelineData({ getClient }) {
     }
   }
 
-  // Rows for many projects: their ids in batches of 200 (each id is in the
-  // request's address, and a gateway refuses a long one), each batch read whole.
-  const ID_BATCH = 200
+  // Rows for many projects: their ids in batches of 100 (each id is in the
+  // request's address, about 40 characters with its encoded comma, and a
+  // gateway refuses an address past 8 KB), each batch read whole.
+  const ID_BATCH = 100
   async function forIds(projectIds, makeQuery) {
     const ids = [...new Set((projectIds || []).filter(Boolean))]
     const out = []

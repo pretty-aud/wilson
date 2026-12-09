@@ -16,7 +16,7 @@ export const PIPELINE_UNAVAILABLE_WORDS = 'Clients and deals are not on this ser
 export const SIGNED_OUT_WORDS = 'Sign in to your workspace to see clients and deals.'
 export const REFUSED_WORDS = 'Not saved: you can no longer change this, or it was removed meanwhile.'
 export const NOT_ALLOWED_WORDS = 'You may not make this change.'
-export const TRY_AGAIN_WORDS = 'The connection dropped before this was saved. Try again.'
+export const TRY_AGAIN_WORDS = 'The connection dropped. Try again.'
 
 // A relation, a function or a column the database does not have (Postgres and
 // PostgREST's own codes for it).

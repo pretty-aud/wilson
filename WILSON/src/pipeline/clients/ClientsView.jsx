@@ -229,8 +229,10 @@ export default function ClientsView({ shown = true }) {
     }
     try {
       await data.trashClient(row.id)
-      const at = shownRows.findIndex(r => r.id === row.id)
-      focusNext.current = (shownRows[at + 1] || shownRows[at - 1])?.id || null
+      // The next name as drawn (in a grouped table, the groups' order).
+      const drawn = groups ? groups.flatMap(g => g.rows) : shownRows
+      const at = drawn.findIndex(r => r.id === row.id)
+      focusNext.current = (drawn[at + 1] || drawn[at - 1])?.id || null
       setState(s => ({ ...s, rows: s.rows.filter(r => r.id !== row.id) }))
       // Undo is used once: the toast goes with the press.
       const toastId = toast?.push({

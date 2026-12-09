@@ -447,6 +447,9 @@ export default function App() {
   const [transitionState, setTransitionState] = useState('idle');
   const [transitionTitle, setTransitionTitle] = useState('');
   const transitionRef = useRef(false);
+  // The page a running transition is going to (null for the welcome), so a
+  // second request for that same page is not told it stayed.
+  const transitionTargetRef = useRef(null);
   // S6a: true from the sign-in's hand-over until title-hold (two frames at
   // normal speed, longer on a slow machine). The sign-in's reveal
   // has already closed the bars to COMPRESSED, so the chrome must STAND there
@@ -1780,7 +1783,7 @@ export default function App() {
   // running, or Keep editing), so a request waiting on it is dropped.
   const navigateTo = useCallback((targetPage, fromHistory = false, asked = false, onStay = null) => {
     if (targetPage === currentPage) return;
-    if (transitionRef.current) { onStay?.(); return; }
+    if (transitionRef.current) { if (transitionTargetRef.current !== targetPage) onStay?.(); return; }
     // Post-overhaul S3c, step 7 (D12): leaving R.A.B.B.I.T. with an unsaved
     // edit asks first — BEFORE the transition, which is untouchable (C2).
     // Keep editing stays; after a back/forward press the address goes back
@@ -1796,6 +1799,7 @@ export default function App() {
       return;
     }
     transitionRef.current = true;
+    transitionTargetRef.current = targetPage;
     // Phase 3: the Create Egg result describes one press, not a lasting state.
     // Without this it survived every later visit to Settings, so a success
     // banner outlived the egg it described — and after the egg hatched it was
@@ -1841,6 +1845,7 @@ export default function App() {
               setTransitionTitle('');
               setShowNavMenu(false);
               transitionRef.current = false;
+              transitionTargetRef.current = null;
               // Show pet sprite after transition completes
               setPetVisible(true);
             }, TRANSITION.fadeIn);
@@ -1911,6 +1916,7 @@ export default function App() {
     if (transitionRef.current || welcomePlayedRef.current) return;
     welcomePlayedRef.current = true;
     transitionRef.current = true;
+    transitionTargetRef.current = null;
     setTransitionTitle('Welcome');
     setPetVisible(false);
     setCompanionOpen(false);
