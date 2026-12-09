@@ -230,6 +230,8 @@ const fake = vi.hoisted(() => {
     // Review round 1: the pair keys wilson-dev holds (measured): the same
     // fact under another id.
     if (table === 'task_items' && has(table, i => i.task_id === row.task_id && i.entity_type === row.entity_type && i.entity_id === row.entity_id)) return dup('task_items_task_entity_key')
+    // 0143: one deal row per project.
+    if (table === 'project_deals' && has(table, d => d.project_id === row.project_id)) return dup('project_deals_project_id_key')
     if (table === 'task_dependencies' && has(table, d => d.predecessor_id === row.predecessor_id && d.successor_id === row.successor_id)) return dup('task_dependencies_predecessor_id_successor_id_key')
     if (table === 'bin_locations' &&has(table, r => String(r.unc_path).toLowerCase() === String(row.unc_path).toLowerCase())) return dup('bin_locations_workspace_unc_key')
     if (table === 'shot_lists' && has(table, l => l.project_id === row.project_id && sameName(l, row))) return dup('shot_lists_project_title_version_key')
@@ -342,22 +344,15 @@ const fake = vi.hoisted(() => {
       // refused, as Postgres refuses it (project_members has no id).
       order(col) { if (col && COLUMNS[table] && !COLUMNS[table].split(',').includes(col)) q.badOrder = col; return api },
       range(from, to) { q.range = [from, to]; state.ranges.push([table, from, to]); return api },
-      // A project's deal (its money) is written by an upsert on its project
-      // (the data contract's 5.3), over the empty row the database makes when
-      // a project gets a stage. No other table here takes an upsert.
+      // A project's deal (its money): 0143 grants INSERT of the row and UPDATE
+      // of the three figures only, never of project_id. PostgREST's upsert
+      // sets every column it sends, the conflict column included, so the
+      // database refuses it, whether or not a row is there (measured shape).
       ...(table === 'project_deals' ? {
         upsert: async (row, opts) => {
           state.log.push(table)
           state.upserts.push({ table, row, opts })
-          const override = state.failWith?.(table, row)
-          if (override) return { error: override }
-          const rows = (state.lists[table] ||= [])
-          const there = opts?.onConflict === 'project_id' ? rows.find(r => r.project_id === row.project_id) : null
-          if (there) { Object.assign(there, row); return { error: null } }
-          if (rows.some(r => r.project_id === row.project_id)) return { error: dup('project_deals_project_id_key') }
-          rows.push({ ...row })
-          ;(state.inserts[table] ||= []).push(row)
-          return { error: null }
+          return { error: no('42501', 'permission denied for table project_deals') }
         },
       } : {}),
       maybeSingle: async () => {
@@ -1891,6 +1886,7 @@ describe('the old Budget amount moves as the bid budget of the new project\'s de
     expect(report.projects.inserted).toBe(1)
     expect(ins('projects')[0]).not.toHaveProperty('budget_total')
     expect(ins('project_deals')).toEqual([{ project_id: b.project.id, bid_budget: 80000 }])
+    expect(fake.state.upserts).toEqual([])
     expect(report.bidBudgets).toEqual({ carried: 1, notCarried: 0 })
     expect(report.errors.filter(e => e.scope === 'bid_budget')).toEqual([])
   })
@@ -1929,14 +1925,15 @@ describe('the old Budget amount moves as the bid budget of the new project\'s de
     expect(report.errors.filter(e => e.scope === 'bid_budget').map(e => e.message)).toEqual(['The Budget amount of Zenith, -5 USD, could not be carried over. Type it as the bid budget.'])
   })
 
-  it('the empty deal row the database already made: the amount fills it, by the contract\'s upsert on the project', async () => {
+  it('the empty deal row the database already made: the insert meets it, and the figure is updated on it (never an upsert, which the grants refuse)', async () => {
     const b = zenith()
     serve([b])
     fake.state.lists.project_deals = [{ id: 'd0', project_id: b.project.id, bid_budget: null, actual_budget: null, award_chance: null }]
     const report = await runMigration({ workspaceId: WS, locations: SALT_LOCATIONS })
     expect(report.bidBudgets).toEqual({ carried: 1, notCarried: 0 })
     expect(fake.state.lists.project_deals).toEqual([{ id: 'd0', project_id: b.project.id, bid_budget: 80000, actual_budget: null, award_chance: null }])
-    expect(fake.state.upserts).toEqual([{ table: 'project_deals', row: { project_id: b.project.id, bid_budget: 80000 }, opts: { onConflict: 'project_id' } }])
+    expect(fake.state.updates.filter(u => u.table === 'project_deals').map(u => [u.patch, u.filters])).toEqual([[{ bid_budget: 80000 }, [['project_id', b.project.id]]]])
+    expect(fake.state.upserts).toEqual([])
     expect(report.errors.filter(e => e.scope === 'bid_budget')).toEqual([])
   })
 
