@@ -34,9 +34,9 @@
 //                          cross-project task model loads no dependency rows,
 //                          so the check has nothing to read (statusWarning
 //                          returns null, not a clean bill). docs/OUTSTANDING.md.
-//   rabbitAgentTools.js    set_status, AND update_task (an arbitrary patch that
-//                          may carry a status): the agent's DiffView approval
-//                          is the gate; the person approves the diff first.
+//   the assistant          its executor is on the server (assistant-chat) and
+//                          answers the same warning there (done.warnings,
+//                          predecessor_unfinished), which the chat box shows.
 //   RelationsPanel.jsx     NewTaskSidePopup's status select is CREATE-only
 //                          (no updateTask in the file; pinned below).
 //   editHistoryRevert.js   a revert restores an earlier status; interrupting

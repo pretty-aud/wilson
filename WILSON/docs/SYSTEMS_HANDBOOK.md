@@ -5815,11 +5815,12 @@ apply over every queued edit with no further per-item review.
 enable checkboxes live in `otter-settings` and are documentation-only today —
 nothing checks them before executing an action.
 
-> R.A.B.B.I.T. is listed as an agent tool and has its own prompt and an
-> eight-action tool surface, but neither its `registerTool` call nor its tool
-> factory has any call site — its agent integration is prompt-selection only,
-> and the DiffView gate is exercised solely by O.T.T.E.R. (§17). D.O.G. has no
-> agent integration at all.
+> R.A.B.B.I.T. is no longer listed as an agent tool: its prompt and its
+> eight-action tool surface, which nothing ever called, were removed when the
+> chat box gained the assistant's road. The DiffView gate is exercised solely
+> by O.T.T.E.R. (§17). D.O.G. has no agent integration of its own; the
+> assistant's "Open D.O.G. with this" fills its context box and files and
+> generates nothing.
 
 ---
 
@@ -6679,8 +6680,8 @@ of a session — this section is limits by design, that file is faults.
   exemption becomes a GRANT and admits a write `rabbit_files_money_insert` was
   refusing. **One keyword re-opens what 0038 shipped and 0039 closed.**
 - 🚨 **A RESTRICTIVE policy is evaluated for EVERY INSERT into
-  `storage.objects`, not just the bucket it is about.** Three buckets share that
-  table, so the predicate is written to PASS for everything it is not about
+  `storage.objects`, not just the bucket it is about.** Four buckets share that
+  table (`assistant-files`, the pet's chat files, since 0168), so the predicate is written to PASS for everything it is not about
   (`bucket_id <> 'rabbit-files' OR …`). Without that leading arm, a company
   over its media quota stops being able to upload AVATARS.
 - 🚨 **NULL-safety INVERTS under a restrictive policy** — a NULL denies rather
@@ -7754,13 +7755,13 @@ global Space shortcut firing from every page.
   ever read; courses live under `getDataDir()` regardless. The `Library` control
   is in its place. The project-files location in WILSON’s own General settings
   is a different setting and is real.
-- R.A.B.B.I.T.'s agent integration is prompt-selection only — and in fact
-  **unreachable**, not merely unwired: `App.jsx` hard-gates the whole agent
-  surface to the O.T.T.E.R. page, so the RABBIT prompt can never reach the
-  model and no user can hit a silent no-op. Session 17 corrected the Settings
-  copy that advertised it; the wiring is post-1.0.
+- ~~R.A.B.B.I.T.'s agent integration is prompt-selection only~~ — **REMOVED**
+  with the chat box's assistant road: `rabbitAgentTools.js`, `rabbitAgentPrompt.js`
+  and its Agent skills entry are gone. Projects are changed through the
+  assistant on the server (`assistant-chat`), which the chat box calls when
+  `VITE_ASSISTANT_CHAT=on`.
 - The Agent Skills checkboxes gate nothing — `isSkillEnabled` has zero call
-  sites repo-wide, for O.T.T.E.R. as well as RABBIT. The copy claiming they
+  sites repo-wide, for O.T.T.E.R. (the one tool the section now lists). The copy claiming they
   "control which actions are honored at runtime" was corrected in S17; the
   state is still loaded, persisted, rendered and read by nothing.
 - ~~D.O.G. cloud attachments: refused at the write layer~~ — **CLOSED, Track C
@@ -7818,8 +7819,9 @@ class rather than re-hardcoding a version).
 
 The intake drift is worth remembering for its shape rather than its content:
 it had **three** sites, and the third was not a comment. The RABBIT knowledge
-snippet in `App.jsx` is appended to the companion's context at runtime, so the
-agent was actively telling users about wizard steps that no longer existed.
+snippet in `App.jsx` was appended to the companion's context at runtime (it was
+removed with the R.A.B.B.I.T. agent files, when the chat box gained the
+assistant's road), so the agent was actively telling users about wizard steps that no longer existed.
 When a fact is duplicated into prompt text, stale documentation stops being
 documentation and starts being wrong answers.
 - `backups.yml`'s comment illustrates a 30-day B2 lifecycle; the configured

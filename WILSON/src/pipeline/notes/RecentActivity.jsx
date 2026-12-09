@@ -6,11 +6,12 @@
 // words, drawn by the history list lifted out of R.A.B.B.I.T.'s history drawer
 // (EditHistoryDrawer.jsx, HistoryList): who made each change and from where
 // ("WILSON for Sam", "(Slack)", "WILSON (scheduled)"), when, and what changed.
-// It folds, and remembers that per device. Folded, it reads nothing.
+// It folds, and remembers that per device. Folded, it reads nothing. Until
+// its first answer it says it is loading, never that nothing changed.
 //
-// The database decides what each person reads: a project's manager sees the
-// changes of the projects whose money they may see, and a client's changes
-// are an admin's. So a short list, or an empty one, is an ordinary answer.
+// The database decides what each person reads: a project's money rows go to
+// its money audience, and a client's changes are an admin's. So a short list,
+// or an empty one, is an ordinary answer.
 //
 //   nameOf(entry)  the client's or project's name for an entry, from the
 //                  Overview's own rows; without it, projects are named from
@@ -24,9 +25,10 @@ import { SectionTitle } from '../../ui/SectionTitle'
 import { IconButton } from '../../ui/IconButton'
 import { HistoryList } from '../../tools/rabbit_v0.1.0/components/EditHistoryDrawer'
 import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
+import { useRabbitProjects } from '../../tools/rabbit_v0.1.0/state/rabbitLive'
 import { usePermissions } from '../../permissions/usePermissions'
 import { notesApi } from './notesApi'
-import { kindLabel, pipelineLinesOf, pipelineSummaryOf } from './historyKinds'
+import { NOTES_KINDS, kindLabel, pipelineLinesOf, pipelineSummaryOf } from './historyKinds'
 
 export const RECENT_ACTIVITY_FOLD_KEY = 'wilson.pipeline.recent-activity.folded'
 
@@ -51,12 +53,13 @@ function defaultName(entry, projectsIndex) {
 
 export function RecentActivity({ nameOf = null, refreshKey = 0, limit = 6, api = notesApi }) {
   const perms = usePermissions()
-  const rabbit = useRabbit()
-  const projectsIndex = rabbit?.projectsIndex
+  // R.A.B.B.I.T.'s project list only, for names: not its whole context.
+  const projectsIndex = useRabbitProjects(useRabbit)?.projectsIndex
   const workspaceId = perms?.workspaceId ?? null
   const [folded, setFolded] = useState(readFolded)
   const [rows, setRows] = useState([])
-  const [loading, setLoading] = useState(false)
+  const [pageKinds, setPageKinds] = useState(() => new Map())
+  const [loading, setLoading] = useState(() => !readFolded())
   const [error, setError] = useState(null)
   const listId = useId()
   const seqRef = useRef(0)
@@ -74,13 +77,27 @@ export function RecentActivity({ nameOf = null, refreshKey = 0, limit = 6, api =
     setError(null)
     try {
       const data = await api.listRecentActivity(workspaceId, limit)
-      if (mountedRef.current && seq === seqRef.current) setRows(Array.isArray(data) ? data : [])
+      const list = Array.isArray(data) ? data : []
+      // A notes page's change names its page: the Notes or the AI memory.
+      const noteIds = list.filter((r) => NOTES_KINDS.has(r.entity_type)).map((r) => r.entity_id)
+      const kinds = noteIds.length && api.listNoteKinds ? await api.listNoteKinds(noteIds).catch(() => new Map()) : new Map()
+      if (!mountedRef.current || seq !== seqRef.current) return
+      setPageKinds(kinds)
+      setRows(list)
     } catch (err) {
       if (mountedRef.current && seq === seqRef.current) setError(err?.message || String(err))
     } finally {
       if (mountedRef.current && seq === seqRef.current) setLoading(false)
     }
   }, [api, workspaceId, limit])
+
+  // Another company: the last one's rows go at once, before the new read.
+  useEffect(() => {
+    seqRef.current++
+    setRows([])
+    setError(null)
+    setLoading(!readFolded())
+  }, [workspaceId])
 
   useEffect(() => {
     if (!folded) load()
@@ -89,12 +106,13 @@ export function RecentActivity({ nameOf = null, refreshKey = 0, limit = 6, api =
   const toggle = () => {
     const next = !folded
     writeFolded(next)
+    if (!next) setLoading(true)
     setFolded(next)
   }
 
   const labelOf = (entry) => {
     const name = (nameOf ? nameOf(entry) : null) ?? defaultName(entry, projectsIndex)
-    const kind = kindLabel(entry.entity_type)
+    const kind = kindLabel(entry.entity_type, pageKinds.get(entry.entity_id) ?? entry.diff?.new?.kind ?? null)
     return name ? `${name} · ${kind}` : kind
   }
 
@@ -132,5 +150,3 @@ export function RecentActivity({ nameOf = null, refreshKey = 0, limit = 6, api =
     </section>
   )
 }
-
-export default RecentActivity

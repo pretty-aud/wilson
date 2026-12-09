@@ -25,6 +25,7 @@ import PipelineOverview from './overview/PipelineOverview'
 import ClientsView from './clients/ClientsView'
 import { ClientPanel } from './panels/ClientPanel'
 import { ProjectPanel } from './panels/ProjectPanel'
+import { CompanyNotesButton, CompanyNotesPanel } from './notes/NotesPanel'
 import './pipeline.css'
 
 // Every table on the pipeline topic (fn_sales_thin_broadcast).
@@ -125,6 +126,8 @@ export default function PipelinePane({ shown = true }) {
         <div className="pipe-pane">
           <div className="pipe-pane-bar">
             <Tabs label="Pipeline views" panelId={PANE_ID} items={VIEWS} value={current.id} onChange={setView} />
+            {/* Build 5: the company's notes page, for admins and company managers; one of the pane's panels. */}
+            <div className="ml-auto"><CompanyNotesButton onOpen={() => setPanel({ kind: 'company' })} /></div>
           </div>
           <div className="pipe-pane-body" id={PANE_ID} role="tabpanel" aria-label={`${current.label} view`}>
             {current.id === 'overview' && <PipelineOverview shown={shown} />}
@@ -137,6 +140,7 @@ export default function PipelinePane({ shown = true }) {
         {panel?.kind === 'project' && (
           <ProjectPanel key={`project:${panel.id}`} projectId={panel.id} onClose={closePanel} />
         )}
+        {panel?.kind === 'company' && <CompanyNotesPanel onClose={closePanel} />}
       </PipelineLiveContext.Provider>
     </PipelinePanelsContext.Provider>
   )
