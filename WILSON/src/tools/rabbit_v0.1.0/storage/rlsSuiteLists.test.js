@@ -99,7 +99,7 @@ describe('rls.yml\'s failure-replay list', () => {
     // company_notes map to it); 0145: suite 147, project_personal_notes (its versions map to it); 0146: suite 148,
     // workspace_assistant_settings (the state, next steps, reminders, Slack channel links and pending requests map to it).
     // Build 6's 0150: suite 156, no table.
-    expect(listed.slice(-15)).toEqual(['135_board_elements.sql', '136_folder_trash_and_moves.sql', '137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '143_clients.sql', '144_workspace_table_views.sql', '145_project_deals.sql', '146_project_notes.sql', '147_project_personal_notes.sql', '148_workspace_assistant_settings.sql', '156_assigned_to.sql'])
+    expect(listed.slice(-15)).toEqual(['137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '143_clients.sql', '144_workspace_table_views.sql', '145_project_deals.sql', '146_project_notes.sql', '147_project_personal_notes.sql', '148_workspace_assistant_settings.sql', '156_assigned_to.sql', '164_assistant_record.sql', '165_assistant_grid.sql'])
   })
 })
 
@@ -149,7 +149,7 @@ describe('scripts/tap-all.mjs picks suites by number', () => {
     const files = readdirSync(SUITE_DIR)
     const picked = pickSuites(files)
     expect(picked).toHaveLength(files.filter((f) => f.endsWith('.sql')).length)
-    expect(picked.slice(-16)).toEqual(['134_boards.sql', '135_board_elements.sql', '136_folder_trash_and_moves.sql', '137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '143_clients.sql', '144_workspace_table_views.sql', '145_project_deals.sql', '146_project_notes.sql', '147_project_personal_notes.sql', '148_workspace_assistant_settings.sql', '156_assigned_to.sql'])
+    expect(picked.slice(-16)).toEqual(['136_folder_trash_and_moves.sql', '137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '143_clients.sql', '144_workspace_table_views.sql', '145_project_deals.sql', '146_project_notes.sql', '147_project_personal_notes.sql', '148_workspace_assistant_settings.sql', '156_assigned_to.sql', '164_assistant_record.sql', '165_assistant_grid.sql'])
     expect(picked.indexOf('10_task_dependencies.sql')).toBeLessThan(picked.indexOf('11_task_links.sql'))
   })
 })
