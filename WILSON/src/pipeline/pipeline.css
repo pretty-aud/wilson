@@ -1,0 +1,241 @@
+@layer theme, base, components, utilities;
+
+/* ═══════════════════════════════════════════════════════════════
+   The Pipeline — the Dashboard's Pipeline tab, the clients table, the
+   pill, the two side panels and a project's commercial fields.
+
+   THE @layer STATEMENT ABOVE IS THE FIRST LINE, and it has to be: a layer's
+   place in the cascade is fixed where it is FIRST named, and this sheet is
+   imported from a component that may load before src/index.css. Named in
+   Tailwind's order, it changes nothing when index.css leads.
+
+   Layout and the few states the kit has no component for. Every colour, size
+   and line comes from a token in index.css; no hex is written here. Only
+   overdue and failed use the danger tone.
+   ═══════════════════════════════════════════════════════════════ */
+
+@layer components {
+  /* ── The pane ── */
+  .pipe-pane {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    gap: 12px;
+  }
+  .pipe-pane-bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .pipe-pane-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+
+  /* ── The clients table ── */
+  .pipe-clients {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    gap: 8px;
+  }
+  .pipe-clients-toolbar { gap: 8px; }
+  .pipe-clients-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+  .pipe-clients-table { width: 100%; }
+  .pipe-client-name {
+    font: inherit;
+    color: var(--color-ink);
+    background: none;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+    text-align: left;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pipe-client-name:hover { color: var(--color-signal-ink); text-decoration: underline; }
+  .pipe-group-band { color: var(--color-ink-2); font-size: var(--text-label); }
+  .pipe-search {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    position: relative;
+  }
+  .pipe-search-icon {
+    position: absolute;
+    left: 8px;
+    width: 14px;
+    height: 14px;
+    color: var(--color-ink-3);
+    pointer-events: none;
+  }
+  .pipe-search-input { padding-left: 28px; width: 200px; }
+  .pipe-filters {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 0;
+  }
+  .pipe-filter-actions { display: flex; gap: 8px; }
+  .pipe-from-names { display: flex; flex-direction: column; gap: 8px; }
+  .pipe-from-names-list { margin: 0; padding-left: 20px; }
+
+  /* ── Small words ── */
+  .pipe-muted { color: var(--color-ink-3); font-size: var(--text-caption); }
+  .pipe-field-error { color: var(--color-danger); font-size: var(--text-caption); margin: 4px 0 0; }
+
+  /* ── The pill: one choice, at most 22 characters wide ── */
+  .pipe-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: calc(22ch + 24px);
+    padding: 2px 8px;
+    border: 1px solid var(--color-rule);
+    border-radius: 999px;
+    background: var(--color-paper-raised);
+    color: var(--color-ink);
+    font: inherit;
+    font-size: var(--text-dense);
+    cursor: pointer;
+    transition: border-color var(--duration-state) var(--ease-response);
+  }
+  .pipe-pill:hover { border-color: var(--color-ink-3); }
+  .pipe-pill[data-static="true"] { cursor: default; }
+  .pipe-pill[data-empty="true"] { color: var(--color-ink-3); }
+  .pipe-pill[data-hint="true"] { font-style: italic; }
+  .pipe-pill[data-tone="signal"] { border-color: var(--color-signal); }
+  .pipe-pill[data-tone="success"] { border-color: var(--color-success); }
+  .pipe-pill[data-tone="warning"] { border-color: var(--color-warning); }
+  .pipe-pill-words {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 22ch;
+  }
+  .pipe-pill-chevron { width: 12px; height: 12px; flex: none; color: var(--color-ink-3); }
+
+  /* The pill's card */
+  .pipe-pick { display: flex; flex-direction: column; gap: 6px; padding: 8px; }
+  .pipe-pick-search { position: relative; display: flex; align-items: center; }
+  .pipe-pick-search-icon {
+    position: absolute;
+    left: 8px;
+    width: 14px;
+    height: 14px;
+    color: var(--color-ink-3);
+    pointer-events: none;
+  }
+  .pipe-pick-input { width: 100%; padding-left: 28px; }
+  .pipe-pick-list { display: flex; flex-direction: column; max-height: 240px; overflow-y: auto; }
+  .pipe-pick-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: var(--radius-control);
+    cursor: pointer;
+    color: var(--color-ink);
+  }
+  .pipe-pick-row:hover,
+  .pipe-pick-row:focus-visible { background: var(--color-signal-tint); }
+  .pipe-pick-row[aria-selected="true"] { color: var(--color-signal-ink); }
+  .pipe-pick-row[data-kind="create"],
+  .pipe-pick-row[data-kind="clear"] { color: var(--color-ink-2); }
+  .pipe-pick-glyph { width: 14px; height: 14px; flex: none; }
+  .pipe-pick-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pipe-pick-note { margin: 0; padding: 6px 8px; color: var(--color-ink-3); font-size: var(--text-caption); }
+  .pipe-pick-note[data-tone="danger"] { color: var(--color-danger); }
+  .pipe-pick-foot {
+    margin: 0;
+    padding: 6px 8px 0;
+    border-top: 1px solid var(--color-rule);
+    color: var(--color-ink-3);
+    font-size: var(--text-caption);
+  }
+
+  /* ── The side panels ── */
+  .pipe-panel-body { display: flex; flex-direction: column; gap: 16px; }
+  .pipe-props { display: flex; flex-direction: column; gap: 8px; }
+  .pipe-prop { display: flex; flex-direction: column; gap: 2px; }
+  .pipe-prop-label { color: var(--color-ink-3); font-size: var(--text-label); }
+  .pipe-section { display: flex; flex-direction: column; gap: 6px; }
+  .pipe-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .pipe-section-title { color: var(--color-ink-2); font-size: var(--text-label); font-weight: 600; }
+  .pipe-stats { display: flex; gap: 16px; }
+  .pipe-project-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .pipe-project-row { display: flex; align-items: center; gap: 8px; }
+  .pipe-project-name {
+    font: inherit;
+    color: var(--color-ink);
+    background: none;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+    text-align: left;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pipe-project-name:hover { color: var(--color-signal-ink); text-decoration: underline; }
+  .pipe-project-money { font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--color-ink-2); }
+  .pipe-new-project { display: flex; flex-direction: column; gap: 4px; }
+  .pipe-new-project-form { display: flex; gap: 6px; align-items: center; }
+
+  /* ── A project's commercial fields ── */
+  .pipe-client-field { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .pipe-commercial { display: flex; flex-direction: column; gap: 12px; }
+  .pipe-deal { display: flex; flex-direction: column; gap: 8px; }
+  .pipe-deal-numbers { display: flex; flex-wrap: wrap; gap: 12px; }
+  .pipe-deal-number { display: flex; flex-direction: column; gap: 4px; min-width: 160px; }
+  .pipe-number { display: inline-flex; align-items: center; gap: 6px; }
+  .pipe-rabbit-figure { margin: 0; display: flex; align-items: center; gap: 6px; color: var(--color-ink-2); font-size: var(--text-caption); }
+  .pipe-over { margin: 0; color: var(--color-warning); font-size: var(--text-dense); }
+  .pipe-payments { display: flex; flex-direction: column; gap: 6px; }
+  .pipe-pay-grid { display: flex; flex-direction: column; gap: 4px; }
+  .pipe-pay-row {
+    display: grid;
+    grid-template-columns: minmax(96px, 1.4fr) minmax(88px, 1fr) minmax(128px, 1.2fr) minmax(128px, 1.2fr) minmax(128px, 1.2fr) 32px;
+    gap: 6px;
+    align-items: center;
+  }
+  .pipe-pay-head { color: var(--color-ink-3); font-size: var(--text-label); }
+  .pipe-pay-due { display: flex; align-items: center; gap: 4px; }
+  .pipe-overdue { color: var(--color-danger); }
+  .pipe-pay-bar {
+    display: flex;
+    height: 6px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--color-paper-recessed);
+  }
+  .pipe-pay-bar-part[data-part="paid"] { background: var(--color-success); }
+  .pipe-pay-bar-part[data-part="invoiced"] { background: var(--color-signal); }
+  .pipe-pay-bar-part[data-part="scheduled"] { background: var(--color-ink-3); }
+  .pipe-pay-totals { margin: 0; color: var(--color-ink-2); font-size: var(--text-caption); }
+
+  /* Links */
+  .pipe-links { display: flex; flex-direction: column; gap: 6px; }
+  .pipe-links-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+  .pipe-link { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .pipe-link-a { display: inline-flex; align-items: center; gap: 6px; color: var(--color-signal-ink); min-width: 0; overflow-wrap: anywhere; }
+  .pipe-link-glyph { width: 14px; height: 14px; flex: none; }
+  .pipe-link-add { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pipe-pill { transition: none; }
+}

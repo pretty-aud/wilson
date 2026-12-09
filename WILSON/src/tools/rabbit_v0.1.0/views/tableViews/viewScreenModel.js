@@ -346,6 +346,14 @@ export function fieldsSummary(effective) {
 
 // ── The bar (design §4.4, derived on render: step 0 review, finding 4) ───
 
+// The two sentences a table may say in its own words.
+const OWN_BAR_WORDS = Object.freeze(['cannotWrite', 'gate'])
+function pickBarWords(words) {
+  const out = {}
+  for (const k of OWN_BAR_WORDS) if (typeof words?.[k] === 'string' && words[k]) out[k] = words[k]
+  return out
+}
+
 export const BAR_WORDS = Object.freeze({
   cannotWrite: 'Only the project\'s editors can save views.',
   unavailable: 'Changed for now. Saved views are not on this server yet.',
@@ -377,19 +385,22 @@ export const BAR_WORDS = Object.freeze({
 export function barStateOf({
   isAll = false, name = '', ownChange = false, deleted = false, moved = false,
   revisedBy = null, me = null, whoName = null, canWrite = false, available = true,
-  refusal = null, newer = false,
+  refusal = null, newer = false, words = null,
 } = {}) {
   if (!ownChange) return null
-  const still = BAR_WORDS.stillOnScreen
-  if (!available) return { tone: 'info', words: BAR_WORDS.unavailable, actions: ['reset'], disabled: {} }
+  // A table that is not a project's says who saves its views in its own
+  // words (`description.viewWords`: `cannotWrite`, `gate`).
+  const W = words ? { ...BAR_WORDS, ...pickBarWords(words) } : BAR_WORDS
+  const still = W.stillOnScreen
+  if (!available) return { tone: 'info', words: W.unavailable, actions: ['reset'], disabled: {} }
   if (deleted && !isAll) {
     return { tone: 'info', words: `${name} was deleted. ${still}`, actions: canWrite ? ['reset', 'saveAsNew'] : ['reset'], disabled: {} }
   }
   if (!canWrite) {
-    return { tone: 'info', words: `${isAll ? 'All' : name}: changed for now. ${BAR_WORDS.cannotWrite}`, actions: ['reset'], disabled: {} }
+    return { tone: 'info', words: `${isAll ? 'All' : name}: changed for now. ${W.cannotWrite}`, actions: ['reset'], disabled: {} }
   }
   if (refusal?.kind === 'filtered') {
-    return { tone: 'danger', words: BAR_WORDS.gate, actions: ['reset', 'saveAsNew'], disabled: { saveAsNew: BAR_WORDS.gate } }
+    return { tone: 'danger', words: W.gate, actions: ['reset', 'saveAsNew'], disabled: { saveAsNew: W.gate } }
   }
   if (refusal?.kind === 'failed' && !isAll) {
     const reason = String(refusal.reason || 'the request failed').replace(/[.\s]+$/, '')
