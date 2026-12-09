@@ -108,6 +108,38 @@ describe('who sees the section', () => {
   })
 })
 
+describe('a change made elsewhere', () => {
+  it('🚨 coming back into view reads again, without the grey rows, and shows the new number', async () => {
+    const { rerender } = render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    await screen.findByLabelText('Quiet after')
+    expect(api.load).toHaveBeenCalledTimes(1)
+    rerender(<AssistantSection isActive={false} workspaceId="w-1" wm={wm} />)
+    // Changed from the Pipeline meanwhile.
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, quiet_days: 30 } }))
+    rerender(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    await waitFor(() => expect(screen.getByLabelText('Quiet after').value).toBe('30'))
+    expect(api.load).toHaveBeenCalledTimes(1)
+  })
+
+  it('🚨 the window coming back into focus reads again', async () => {
+    render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    await screen.findByLabelText('Quiet after')
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, quiet_days: 7 } }))
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(screen.getByLabelText('Quiet after').value).toBe('7'))
+  })
+
+  it('🚨 after such a read, the old number can be chosen and is saved', async () => {
+    render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    await screen.findByLabelText('Quiet after')
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, quiet_days: 30 } }))
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(screen.getByLabelText('Quiet after').value).toBe('30'))
+    fireEvent.change(screen.getByLabelText('Quiet after'), { target: { value: '14' } })
+    await waitFor(() => expect(api.save).toHaveBeenCalledWith('w-1', { quiet_days: 14 }))
+  })
+})
+
 describe('the switches', () => {
   it('every switch starts off and says, in one sentence, what turning it on means', async () => {
     render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
@@ -167,6 +199,22 @@ describe('each card says what it is doing', () => {
     api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS } }))
     fireEvent.click(screen.getAllByRole('button', { name: /Try again/ })[0])
     expect(await screen.findByRole('switch', { name: 'The assistant' })).toBeTruthy()
+  })
+
+  it('a brief switched on with no time zone says to choose one (and only then)', async () => {
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, brief_daily: true, brief_timezone: null } }))
+    const { unmount } = render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    expect(await screen.findByText('Choose a time zone: no brief is made without one.')).toBeTruthy()
+    unmount()
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, brief_daily: true, brief_timezone: 'Europe/London' } }))
+    const second = render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    expect(await screen.findByLabelText('Hour')).toBeTruthy()
+    expect(screen.queryByText(/Choose a time zone/)).toBeNull()
+    second.unmount()
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS } }))
+    render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    expect(await screen.findByLabelText('Hour')).toBeTruthy()
+    expect(screen.queryByText(/Choose a time zone/)).toBeNull()
   })
 
   it('briefs and memory keep their defaults and say the timer comes later', async () => {

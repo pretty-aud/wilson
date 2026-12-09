@@ -29,8 +29,13 @@ export const LEADS = 'C0LEADS'
 
 export const sign = (secret, ts, body) => 'v0=' + createHmac('sha256', secret).update(`v0:${ts}:${body}`).digest('hex')
 
+/** Every message a test sent, as Slack keeps it: ts -> { user, text, channel }. */
+const SENT = new Map()
+
 /** A request as Slack would send it, signed (or not) as asked. */
 export function slackRequest(payload, { secret = SIGNING, ts = NOW, raw, headers = {}, method = 'POST' } = {}) {
+  const e = payload?.event
+  if (e && typeof e.ts === 'string') SENT.set(e.ts, { user: e.user, text: e.text, channel: e.channel })
   const body = raw ?? JSON.stringify(payload)
   const h = {
     'content-type': 'application/json',
@@ -85,15 +90,15 @@ export function tableOf(rows, { key = null } = {}) {
       return { data: null, error: null }
     }
     if (q.op === 'update') {
-      for (const r of applyFilters(rows, q.filters)) Object.assign(r, q.values)
-      return { data: null, error: null }
+      const hit = applyFilters(rows, q.filters)
+      for (const r of hit) Object.assign(r, q.values)
+      return { data: q.returning ? hit.map((r) => ({ ...r })) : null, error: null }
     }
     if (q.op === 'upsert') {
       const on = (q.options?.onConflict ?? '').split(',').filter(Boolean)
       for (const v of values) {
         const at = on.length ? rows.find((r) => on.every((k) => r[k] === v[k])) : null
-        if (at) Object.assign(at, v)
-        else rows.push({ ...v })
+        if (at) { if (!q.options?.ignoreDuplicates) Object.assign(at, v) } else rows.push({ ...v })
       }
       return { data: null, error: null }
     }
@@ -107,7 +112,15 @@ export function tableOf(rows, { key = null } = {}) {
 }
 
 /** A Slack that answers from a script and records every call; any other host fails the test. */
-export function fakeSlack({ users = {}, members = {}, channels = {}, messages = {}, errors = {} } = {}) {
+/**
+ * The fake Slack. `authors`, when given, replaces what the tests sent: ts -> { user, text, channel } (an empty
+ * object: Slack shows no such message, as for a forged event).
+ */
+export function fakeSlack({ users = {}, members = {}, channels = {}, messages = {}, errors = {}, authors = null } = {}) {
+  const shown = (ts, channel) => {
+    const m = authors ? authors[ts] : SENT.get(ts)
+    return m && m.channel === channel ? [{ ts, user: m.user, text: m.text }] : []
+  }
   const calls = []
   const http = async (req) => {
     if (!req.url.startsWith('https://slack.com/api/')) throw new Error(`a test reached ${req.url}`)
@@ -119,7 +132,10 @@ export function fakeSlack({ users = {}, members = {}, channels = {}, messages = 
     else if (method === 'users.info') out = users[args.user] ? { ok: true, user: users[args.user] } : { ok: false, error: 'user_not_found' }
     else if (method === 'conversations.members') out = { ok: true, members: members[args.channel] ?? [] }
     else if (method === 'conversations.info') out = { ok: true, channel: channels[args.channel] ?? { id: args.channel, name: 'zenith', is_channel: true } }
-    else if (method === 'conversations.replies' || method === 'conversations.history') out = { ok: true, messages: messages[args.channel] ?? [] }
+    else if ((method === 'conversations.history' || method === 'conversations.replies') && args.latest) {
+      // One message, to confirm it: Slack shows it only in its own conversation, as it was written.
+      out = { ok: true, messages: shown(args.latest, args.channel) }
+    } else if (method === 'conversations.replies' || method === 'conversations.history') out = { ok: true, messages: messages[args.channel] ?? [] }
     else if (method === 'auth.test') out = { ok: true, team_id: TEAM, team: 'Acme Studio', user_id: BOT }
     return { status: 200, json: async () => out }
   }
@@ -290,6 +306,7 @@ export function fakeDb({ verdicts = {}, isAdmin = false, titles = {}, insertErro
       if (insertError) throw insertError
       return { id: 'link-1' }
     },
+    upsert: async (table, row) => { calls.push({ op: 'upsert', table, row }); return { id: 'row-1' } },
     update: async () => null,
     remove: async () => false,
     rpc: async (fn, args) => {

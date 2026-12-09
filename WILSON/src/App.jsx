@@ -47,7 +47,7 @@ import RateCardPageRoot from './components/RateCard'
 import TeamMembersPageRoot from './components/TeamMembers/TeamMembersPage'
 import ProjectFilesExplorer from './components/Resources/ProjectFilesExplorer'
 import DashboardPageRoot from './components/Dashboard/DashboardPage'
-import { notePipelineRequest } from './pipeline/openPipeline'
+import { notePipelineRequest, takePendingPipeline } from './pipeline/openPipeline'
 import AdminTerminalPage from './components/AdminTerminal/AdminTerminalPage'
 import HelpPageRoot from './components/HelpPage'
 import UpdatePrompt from './components/UpdatePrompt'
@@ -100,7 +100,7 @@ import { RabbitProvider, useRabbit } from './tools/rabbit_v0.1.0/state/RabbitPro
 import { ASSISTANT_CHAT } from './agent/assistantSwitch'
 import { useAssistantChat } from './agent/useAssistantChat'
 import { useDueReminders } from './agent/useDueReminders'
-import { handOffToDog, filesForDog } from './agent/dogHandOff'
+import { handOffToDog, filesForDog, takeDogHandOff } from './agent/dogHandOff'
 import { followAssistantLink, OPEN_ITEM, openItemFromEvent } from './agent/chatLinks'
 // Post-overhaul S3c, step 7 (D12): an unsaved edit asks before every exit.
 import { hasUnsavedWork, confirmLeave, unsavedForClose, subscribeLeaveGuards } from './tools/rabbit_v0.1.0/state/leaveGuard'
@@ -447,6 +447,9 @@ export default function App() {
   const [transitionState, setTransitionState] = useState('idle');
   const [transitionTitle, setTransitionTitle] = useState('');
   const transitionRef = useRef(false);
+  // The page a running transition is going to (null for the welcome), so a
+  // second request for that same page is not told it stayed.
+  const transitionTargetRef = useRef(null);
   // S6a: true from the sign-in's hand-over until title-hold (two frames at
   // normal speed, longer on a slow machine). The sign-in's reveal
   // has already closed the bars to COMPRESSED, so the chrome must STAND there
@@ -1776,15 +1779,19 @@ export default function App() {
   // Transition: fade-out(250ms) → compress(600ms) → title-hold(400ms) → [swap] → expand(600ms) → fade-in(250ms) → idle
   // fromHistory: true when the browser back/forward button initiated the
   // navigation — the URL is already right, so don't push a new entry.
-  const navigateTo = useCallback((targetPage, fromHistory = false, asked = false) => {
-    if (transitionRef.current || targetPage === currentPage) return;
+  // `onStay`: told when this navigation does not happen (a transition already
+  // running, or Keep editing), so a request waiting on it is dropped.
+  const navigateTo = useCallback((targetPage, fromHistory = false, asked = false, onStay = null) => {
+    if (targetPage === currentPage) return;
+    if (transitionRef.current) { if (transitionTargetRef.current !== targetPage) onStay?.(); return; }
     // Post-overhaul S3c, step 7 (D12): leaving R.A.B.B.I.T. with an unsaved
     // edit asks first — BEFORE the transition, which is untouchable (C2).
     // Keep editing stays; after a back/forward press the address goes back
     // to this page, so the two never disagree.
     if (!asked && currentPage === 'rabbit' && hasUnsavedWork('page')) {
       confirmLeave('page').then((go) => {
-        if (go) { navigateToRef.current(targetPage, fromHistory, true); return; }
+        if (go) { navigateToRef.current(targetPage, fromHistory, true, onStay); return; }
+        onStay?.();
         if (fromHistory && URL_ROUTING_ENABLED) {
           try { window.history.pushState({ page: currentPage }, '', urlForPage(currentPage)); } catch { /* keep the page */ }
         }
@@ -1792,6 +1799,7 @@ export default function App() {
       return;
     }
     transitionRef.current = true;
+    transitionTargetRef.current = targetPage;
     // Phase 3: the Create Egg result describes one press, not a lasting state.
     // Without this it survived every later visit to Settings, so a success
     // banner outlived the egg it described — and after the egg hatched it was
@@ -1837,6 +1845,7 @@ export default function App() {
               setTransitionTitle('');
               setShowNavMenu(false);
               transitionRef.current = false;
+              transitionTargetRef.current = null;
               // Show pet sprite after transition completes
               setPetVisible(true);
             }, TRANSITION.fadeIn);
@@ -1907,6 +1916,7 @@ export default function App() {
     if (transitionRef.current || welcomePlayedRef.current) return;
     welcomePlayedRef.current = true;
     transitionRef.current = true;
+    transitionTargetRef.current = null;
     setTransitionTitle('Welcome');
     setPetVisible(false);
     setCompanionOpen(false);
@@ -1968,8 +1978,9 @@ export default function App() {
     const toDashboard = () => { navigateToRef.current('dashboard'); };
     window.addEventListener('wilson:open-dashboard-note', toDashboard);
     // The Pipeline tab (src/pipeline/openPipeline.js), asked for the same way;
-    // the request waits there until the Pipeline takes it.
-    const toPipeline = (e) => { notePipelineRequest(e?.detail); navigateToRef.current('dashboard'); };
+    // the request waits there until the Pipeline takes it, and is dropped when
+    // the shell stays where it is (Keep editing).
+    const toPipeline = (e) => { notePipelineRequest(e?.detail); navigateToRef.current('dashboard', false, false, takePendingPipeline); };
     window.addEventListener('wilson:open-pipeline', toPipeline);
     return () => {
       window.removeEventListener('wilson:open-dashboard-note', toDashboard);
@@ -2206,7 +2217,7 @@ export default function App() {
         {currentPage === 'project-files' && <ProjectFilesExplorer />}
       </PageSurface>
       <PageSurface id="dashboard" currentPage={currentPage}>
-        <DashboardPage />
+        <DashboardPage pageActive={currentPage === 'dashboard'} />
       </PageSurface>
       <PageSurface id="admin-terminal" currentPage={currentPage}>
         <AdminTerminalPage />
@@ -2835,13 +2846,16 @@ export default function App() {
 // The assistant's view of the screen (build 8): R.A.B.B.I.T.'s open project, its
 // store and its reload, and the Pipeline panel that says it is open. Drawn only on
 // the assistant's road, so on the old road nothing renders for a R.A.B.B.I.T. change.
-function AssistantScreenProbe({ into }) {
+function AssistantScreenProbe({ into, onMode }) {
   const rabbit = useRabbit();
   useLayoutEffect(() => {
     into.current.rabbitProjectId = rabbit?.activeProjectId ?? null;
     into.current.adapterMode = rabbit?.adapterMode ?? null;
     into.current.reloadActiveProject = rabbit?.reloadActiveProject;
   });
+  // The store's mode is state for the host only when it changes: the paperclip says why it is off.
+  const mode = rabbit?.adapterMode ?? null;
+  useEffect(() => { onMode(mode); }, [mode, onMode]);
   useEffect(() => {
     const onOpen = (e) => { into.current.pipelineItem = openItemFromEvent(e); };
     window.addEventListener(OPEN_ITEM, onOpen);
@@ -2891,11 +2905,13 @@ function PetHost({
   // ── The assistant's road (build 8; src/agent/assistantSwitch.js says when) ──
   const assistantCtxRef = useRef({});
   assistantCtxRef.current.page = currentPage;
+  const [rabbitMode, setRabbitMode] = useState(null);
   const assistant = useAssistantChat({
     enabled: ASSISTANT_CHAT && !!authed,
     userId: perms?.userId || null,
     personChangesRef,
     contextRef: assistantCtxRef,
+    cloud: rabbitMode == null || rabbitMode === 'supabase',
   });
   const assistantRef = useRef(assistant);
   assistantRef.current = assistant;
@@ -2937,6 +2953,7 @@ function PetHost({
         setShowHatchModal(false);
         setHatchNameInput('');
         assistantRef.current.reset();
+        takeDogHandOff(); // a hand-off still waiting for D.O.G. is the last person's
       }
       setPetData(next);
     },
@@ -3462,7 +3479,7 @@ function PetHost({
   const handleCompanionNavLink = useCallback((navStr) => {
     // navStr format: "nav:type:slug" or "nav:type:slug:subslug"
     const parts = navStr.replace(/^nav:/, '').split(':');
-    if (followAssistantLink(parts, { navigateTo })) { setCompanionOpen(false); return; }
+    if (followAssistantLink(parts)) { setCompanionOpen(false); return; }
     const type = parts[0];
     if (type === 'quiz' || type === 'library' || type === 'hotkeys' || type === 'functions') {
       navigateTo('otter');
@@ -3645,21 +3662,35 @@ function PetHost({
       onAccepted: () => { chatInputRef.current = ''; setChatInput(''); },
     });
   }, []);
-  const openDog = useCallback(async (action) => {
+  const handOverToDog = async (action) => {
+    const asked = personChangesRef.current;
     const { files, missing } = await filesForDog(action?.files, { userId: perms?.userId || null });
+    // The files are the asker's: a sign-out or a change of person while they
+    // came down hands nothing to whoever opens D.O.G. next.
+    if (personChangesRef.current !== asked) return;
     handOffToDog({ context: action?.context, files });
     if (missing.length) {
       assistantRef.current.note(`${missing.join(', ')} could not be brought to D.O.G. Attach ${missing.length === 1 ? 'it' : 'them'} there.`);
     }
     navigateTo('dog');
     setCompanionOpen(false);
-  }, [perms?.userId, navigateTo, setCompanionOpen]);
+  };
+  const handOverRef = useRef(handOverToDog);
+  handOverRef.current = handOverToDog;
+  const openDogBusyRef = useRef(false);
+  const openDog = useCallback(async (action) => {
+    // One hand-off at a time: a second press while the files come down does nothing.
+    if (openDogBusyRef.current) return;
+    openDogBusyRef.current = true;
+    try { await handOverRef.current(action); } finally { openDogBusyRef.current = false; }
+  }, []);
   const assistantView = ASSISTANT_CHAT ? {
     files: assistant.files,
     attachBlocked: assistant.attachBlocked,
     onUndo: assistant.undo,
-    onReply: (text) => assistantRef.current.send(text),
-    onContinue: () => assistantRef.current.send('continue'),
+    // A button's answer never takes the files waiting in the box.
+    onReply: (text) => assistantRef.current.send(text, { withFiles: false }),
+    onContinue: () => assistantRef.current.send('continue', { withFiles: false }),
     onOpenDog: openDog,
   } : null;
 
@@ -3713,7 +3744,7 @@ function PetHost({
   return (
     <PetSettingsContext.Provider value={petSettings}>
       <PetCompanionContext.Provider value={petCompanion}>
-        {ASSISTANT_CHAT && <AssistantScreenProbe into={assistantCtxRef} />}
+        {ASSISTANT_CHAT && <AssistantScreenProbe into={assistantCtxRef} onMode={setRabbitMode} />}
         {children}
       </PetCompanionContext.Provider>
     </PetSettingsContext.Provider>

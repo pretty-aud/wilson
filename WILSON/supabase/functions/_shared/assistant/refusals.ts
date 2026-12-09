@@ -15,6 +15,7 @@ export const BEFORE_TURN = Object.freeze({
   bad_request: { status: 400, sentence: 'That message could not be sent.' },
   too_large: { status: 413, sentence: 'That is too much to send at once. Send fewer or smaller files.' },
   file_not_found: { status: 400, sentence: 'One of the files is no longer there. Attach it again.' },
+  files_off: { status: 403, sentence: 'An admin has switched attached files off for the assistant.' },
   turn_not_found: { status: 404, sentence: 'There is nothing of yours to take back in that reply.' },
   already_undone: { status: 409, sentence: 'That was already taken back.' },
   server_error: { status: 500, sentence: 'Something went wrong on the server. Nothing was changed.' },

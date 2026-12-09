@@ -14,7 +14,7 @@
 //   * On a server without clients yet, the host's own box (`fallback`).
 // =============================================================================
 
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { ArrowUpRight } from 'lucide-react'
 import { Button, IconButton, useOptionalToast } from '../../ui'
 import { usePermissions } from '../../permissions/usePermissions'
@@ -22,7 +22,7 @@ import { usePipelineData } from '../data/PipelineDataContext'
 import { wordsOf } from '../data/errors'
 import { openPipeline } from '../openPipeline'
 import { Pill } from '../ui/Pill'
-import { CLIENT_STAGE_REASON } from './useMoneyAccess'
+import { CLIENT_STAGE_REASON, moneyReason } from './useMoneyAccess'
 import { useProjectSales } from './useProjectSales'
 
 export const NOT_LISTED_WORDS = 'Not here? Ask an admin of your company to link the client.'
@@ -38,9 +38,13 @@ export function ClientField({ projectId, money, fallback = null, onChanged }) {
   const data = usePipelineData()
   const perms = usePermissions()
   const toast = useOptionalToast()
-  const { status, sales, setSales } = useProjectSales(projectId)
+  // A failed read can be read again (Try again); a message said about one
+  // project is not left on the next.
+  const [retry, setRetry] = useState(0)
+  const { status, sales, setSales, error } = useProjectSales(projectId, { refreshKey: retry })
   const [clients, setClients] = useState({ status: 'idle', rows: [], error: null })
   const [failure, setFailure] = useState(null)
+  useEffect(() => { setFailure(null) }, [projectId])
   const isAdmin = perms.ready && perms.role === 'admin'
   const mayCreate = perms.ready && typeof perms.can === 'function' && perms.can('project.create')
 
@@ -90,6 +94,15 @@ export function ClientField({ projectId, money, fallback = null, onChanged }) {
   }
 
   if (status === 'unavailable') return fallback
+  // A read that failed is said, never drawn as "No client".
+  if (status === 'failed') {
+    return (
+      <span className="pipe-field-error" role="alert">
+        The client could not be read: {error}{' '}
+        <Button size="sm" variant="ghost" onClick={() => setRetry(n => n + 1)}>Try again</Button>
+      </span>
+    )
+  }
   const clientId = sales?.client_id || null
   const typedName = sales?.client_name || null
   const options = clients.rows.map(c => ({ value: c.id, label: c.name }))
@@ -104,7 +117,7 @@ export function ClientField({ projectId, money, fallback = null, onChanged }) {
         placeholder="No client"
         readOnly={!money.ready || status !== 'ready'}
         allowed={money.allowed}
-        reason={CLIENT_STAGE_REASON}
+        reason={moneyReason(money, CLIENT_STAGE_REASON)}
         clearLabel={clientId ? 'No client' : null}
         loading={clients.status === 'loading' || clients.status === 'idle'}
         error={clients.error}

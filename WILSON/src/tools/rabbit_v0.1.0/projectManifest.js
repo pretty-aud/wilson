@@ -73,6 +73,10 @@ const OMIT_FROM_PROJECT = new Set([
   // D.O.G.'s unified-store fields ride on the project object in memory but
   // are not columns; they are content, not settings.
   'documents', 'visualAssets',
+  // The old Budget amount is money now: only an admin or the project's
+  // manager may read it (it moved to the deal as the bid budget), and this
+  // file is readable by everyone who can open the project.
+  'budget_total',
 ])
 
 function projectSettings(project) {

@@ -18,7 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { v4 as uuidv4 } from 'uuid'
 import {
   normalizeViewName, viewNameProblem, viewConfigProblem, writeViewConfig, viewsOfTable,
-  nextViewPosition, isViewIdOrAll,
+  nextViewPosition, isViewIdOrAll, ALL_VIEW_ID,
 } from '../../tools/rabbit_v0.1.0/state/tableViewsModel'
 import { usePipelineData } from '../data/PipelineDataContext'
 
@@ -47,6 +47,8 @@ function readLast(workspaceId, tableKey) {
  * @param {string|null} p.workspaceId
  * @param {string|null} p.userId
  */
+const VIEWS_WAIT_MS = 2000
+
 export function useWorkspaceViews({ tableKey, shown, refreshKey = 0, workspaceId = null, userId = null }) {
   const data = usePipelineData()
   const [state, setState] = useState({ status: 'loading', rows: [], error: null })
@@ -63,11 +65,24 @@ export function useWorkspaceViews({ tableKey, shown, refreshKey = 0, workspaceId
       (err) => {
         if (!live) return
         if (err?.code === 'pipeline_unavailable') setState({ status: 'unavailable', rows: [], error: null })
-        else setState(s => ({ status: 'failed', rows: s.rows, error: err?.message || String(err) }))
+        // A refresh that fails keeps the views already read, and saving them:
+        // a dropped connection is not "not on this server".
+        else setState(s => (s.status === 'ready'
+          ? { ...s, error: err?.message || String(err) }
+          : { status: 'failed', rows: s.rows, error: err?.message || String(err) }))
       },
     )
     return () => { live = false }
   }, [data, tableKey, shown, refreshKey, reloads])
+
+  // The table waits for the views two seconds at most (R.A.B.B.I.T.'s own
+  // wait), then shows All; views that come later are there to choose.
+  const [waitedOut, setWaitedOut] = useState(false)
+  useEffect(() => {
+    if (!shown || state.status !== 'loading') return undefined
+    const timer = setTimeout(() => setWaitedOut(true), VIEWS_WAIT_MS)
+    return () => clearTimeout(timer)
+  }, [shown, state.status])
 
   const merge = useCallback((incoming) => {
     const list = (incoming || []).filter(Boolean)
@@ -145,9 +160,11 @@ export function useWorkspaceViews({ tableKey, shown, refreshKey = 0, workspaceId
 
   // The last used view, per device.
   const [lastIds, setLastIds] = useState({})
+  // After the wait ran out, this visit stays on All: views that land later
+  // are there to choose, never applied by themselves under someone's typing.
   const lastViewOf = useCallback((key) => (
-    Object.prototype.hasOwnProperty.call(lastIds, key) ? lastIds[key] : readLast(workspaceId, key)
-  ), [lastIds, workspaceId])
+    Object.prototype.hasOwnProperty.call(lastIds, key) ? lastIds[key] : (waitedOut ? ALL_VIEW_ID : readLast(workspaceId, key))
+  ), [lastIds, workspaceId, waitedOut])
   const setTableViewLast = useCallback((key, viewId) => {
     if (!isViewIdOrAll(viewId)) return Promise.resolve(null)
     setLastIds(m => ({ ...m, [key]: viewId }))
@@ -169,13 +186,13 @@ export function useWorkspaceViews({ tableKey, shown, refreshKey = 0, workspaceId
     addTableView, updateTableView, renameTableView, deleteTableView, reorderTableViews,
     lastViewOf, setTableViewLast,
     // Until the views are read, the table waits rather than flashing All.
-    tableViewLast: { status: state.status === 'loading' ? 'loading' : 'ready' },
+    tableViewLast: { status: state.status === 'loading' && !waitedOut ? 'loading' : 'ready' },
     tableViewsAvailable: state.status === 'ready',
-    tableViewsError: state.status === 'failed' ? state.error : null,
+    tableViewsError: state.error || null,
     authUserId: userId,
     reloadViews: reload,
   }), [
     viewsOf, viewDraftOf, setViewDraft, addTableView, updateTableView, renameTableView, deleteTableView,
-    reorderTableViews, lastViewOf, setTableViewLast, state.status, state.error, userId, reload,
+    reorderTableViews, lastViewOf, setTableViewLast, state.status, state.error, userId, reload, waitedOut,
   ])
 }

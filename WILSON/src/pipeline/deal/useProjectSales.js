@@ -23,7 +23,9 @@ export function useProjectSales(projectId, { refreshKey = 0 } = {}) {
     )
     return () => { alive = false }
   }, [data, projectId, refreshKey])
-  const setSales = useCallback((row) => setState(s => ({ ...s, status: 'ready', sales: row, error: null })), [])
+  // A write's answer for another project (it was switched while the write
+  // was on its way) is not this one's.
+  const setSales = useCallback((row) => setState(s => (row?.id && s.key && row.id !== s.key ? s : { ...s, status: 'ready', sales: row, error: null })), [])
   // A row read for another project is not this one's.
   const mine = state.key === projectId
   return {

@@ -64,7 +64,8 @@ describe('the "Scenes & shot lists" help page (S3b)', () => {
     const text = page()
     expect(text).toContain('A scene or shot is one row shared by every shot list that holds it')
     expect(text).toContain('The Timeline, Budget, Tasks, Assets, Bins and every other tab show only the active list\'s scenes and shots.')
-    expect(text).toContain('Reviewers can make and change shot lists, but cannot add, rename or delete a scene or shot.')
+    // Build 6 (0151): a reviewer adds, renames and changes scenes and shots, and still deletes none.
+    expect(text).toContain('Reviewers can make and change shot lists, and add, rename and change scenes and shots, but cannot delete a scene or shot.')
     expect(text).toContain('On the Local Server there are no roles, so everything is open.')
     // Remove is not Delete, in the page's words.
     expect(text).toContain('nothing is deleted, and every other list keeps it')

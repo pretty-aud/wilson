@@ -156,8 +156,9 @@ describe('A. the gate', () => {
     expect((await run(slackRequest(mention(), { headers: { 'x-slack-retry-num': '1', 'x-slack-retry-reason': 'http_timeout' } }))).status).toBe(200)
     expect((await run(slackRequest(mention(), { ts: NOW - 60 }))).status).toBe(200)
     expect(assistant.turns).toHaveLength(1)
-    expect(state.seen.size).toBe(1)
-    expect(w.count((c) => c.name === 'slack_event_claim')).toBe(3)
+    // The event id once, and the message itself once (whatever event carries it).
+    expect(state.seen.size).toBe(2)
+    expect(w.count((c) => c.name === 'slack_event_claim')).toBe(4)
   })
 
   it('a body past the cap is 413 and reads no company', async () => {
@@ -273,19 +274,25 @@ describe('B. who is asking', () => {
       users: { U0SAM: slackUser(PEOPLE.sam) },
       messages: { C0ZENITH: [
         { ts: '1765260000.000001', user: 'U0SAM', text: 'Earlier question' },
-        { ts: '1765260000.000002', user: 'U0LEE', text: 'A colleague\'s words' },
-        { ts: '1765260000.000003', user: BOT, bot_id: 'B0WILSON', text: 'An earlier answer' },
+        { ts: '1765260000.000002', user: BOT, bot_id: 'B0WILSON', text: 'An earlier answer' },
+        { ts: '1765260000.000003', user: 'U0LEE', text: 'A colleague\'s words' },
+        { ts: '1765260000.000004', user: BOT, bot_id: 'B0WILSON', text: 'An answer to the colleague' },
+        { ts: '1765260000.000005', user: 'U0OTHERBOT', bot_id: 'B0OTHER', text: 'Another bot' },
+        { ts: '1765280000.000009', user: 'U0SAM', text: 'Written after the question' },
       ] },
     })
     await deliver(slackRequest(mention({}, { thread_ts: '1765260000.000001' })), { world: linked(), slack, assistant })
     const t = assistant.turns[0]
     expect(t.who).toMatchObject({ userId: PEOPLE.sam.user, workspaceId: WS, surface: 'slack', name: 'Sam', place: { kind: 'unlinked' }, conversation: `slack:${TEAM}:C0ZENITH:1765260000.000001` })
     expect(t.who.claims.aal).toBe('aal1')
+    expect(t.who.turn).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
     expect(t.input.history).toEqual([{ role: 'user', text: 'Earlier question' }, { role: 'assistant', text: 'An earlier answer' }])
     expect(t.input).toMatchObject({ message: 'how is Zenith?', files: [], fileRefs: [] })
     expect(t.tools).toEqual(['link_channel', 'answer_in_dm'])
-    // The reply in the same thread; the eyes first.
-    expect(slack.calls[0]).toMatchObject({ method: 'reactions.add', args: { name: 'eyes' } })
+    // The person checked, then the message confirmed with Slack, then the eyes; the reply in the same thread.
+    const order = slack.calls.map((c) => c.method)
+    expect(order.indexOf('users.info')).toBeLessThan(order.indexOf('reactions.add'))
+    expect(order.indexOf('conversations.replies')).toBeLessThan(order.indexOf('reactions.add'))
     expect(slack.posts()).toEqual([{ channel: 'C0ZENITH', text: 'Zenith is in Bidding.', thread: '1765260000.000001' }])
   })
 
@@ -373,7 +380,7 @@ function leadsWorld({ channelMembers, identities, members, extra = {} }) {
       channelRows: [{ slack_channel_id: LEADS, name: 'leads', is_private: true }],
       ...extra,
     },
-    slack: fakeSlack({ users: { U0SAM: slackUser(PEOPLE.sam) }, members: { [LEADS]: [BOT, ...channelMembers] } }),
+    slack: fakeSlack({ users: { U0SAM: slackUser(PEOPLE.sam) }, members: { [LEADS]: [BOT, ...channelMembers] }, channels: { [LEADS]: { id: LEADS, name: 'leads', is_private: true } } }),
   }
 }
 const adminRows = ADMINS.map((k) => ({ user_id: PEOPLE[k].user, app_role: 'admin', display_name: PEOPLE[k].name }))
@@ -492,5 +499,242 @@ describe('WILSON added to a channel', () => {
     const payload = { type: 'event_callback', team_id: TEAM, event_id: 'Ev0JOIN', event: { type: 'member_joined_channel', user: BOT, channel: 'C0ZENITH' } }
     const { slack } = await deliver(slackRequest(payload), { world: linked() })
     expect(slack.posts()).toEqual([{ channel: 'C0ZENITH', text: LINES.join, thread: undefined }])
+  })
+})
+
+// ── Review round 1: the guards added ────────────────────────────────────────
+
+describe('review round 1', () => {
+  it('a message Slack does not show (forged with the signing secret) is not answered, not even with a reaction', async () => {
+    const assistant = fakeAssistant()
+    const slack = fakeSlack({ users: { U0SAM: slackUser(PEOPLE.sam) }, authors: {} })
+    await deliver(slackRequest(mention()), { world: linked(), slack, assistant })
+    expect(assistant.turns).toHaveLength(0)
+    expect(slack.calls.map((c) => c.method)).not.toContain('reactions.add')
+    expect(slack.posts()).toEqual([])
+  })
+  it('a guest gets no reaction either', async () => {
+    const slack = fakeSlack({ users: { U0SAM: slackUser(PEOPLE.sam, { is_restricted: true }) } })
+    await deliver(slackRequest(mention()), { world: linked(), slack })
+    expect(slack.calls.map((c) => c.method)).toEqual(['users.info'])
+  })
+  it('a channel shared with another organisation: one line, no turn', async () => {
+    const assistant = fakeAssistant()
+    const slack = fakeSlack({ users: { U0SAM: slackUser(PEOPLE.sam) }, channels: { C0ZENITH: { id: 'C0ZENITH', name: 'zenith', is_ext_shared: true } } })
+    await deliver(slackRequest(mention()), { world: linked(), slack, assistant })
+    expect(slack.notes().map((n) => n.text)).toEqual([LINES.shared])
+    expect(assistant.turns).toHaveLength(0)
+  })
+  it('a links read that fails stops the turn with one line (no guessing "unlinked")', async () => {
+    const assistant = fakeAssistant()
+    const { w } = acmeWorld({ secrets: sealed, ...linked() })
+    w.table('slack_channel_links', () => ({ data: null, error: { code: '57014', message: 'timeout' } }))
+    const slack = fakeSlack({ users: { U0SAM: slackUser(PEOPLE.sam) } })
+    const pending = []
+    await handleSlackEvents(slackRequest(mention()), { admin: serviceAdmin(), http: slack.http, nowMs: () => NOW * 1000, waitUntil: (p) => pending.push(p), assistant: assistant.assistant })
+    await Promise.all(pending)
+    expect(slack.notes().map((n) => n.text)).toEqual([LINES.notChecked])
+    expect(assistant.turns).toHaveLength(0)
+  })
+  it('an asker demoted while the turn worked gets one line, not the reply composed under their old rights', async () => {
+    const { w, state } = acmeWorld({ secrets: sealed, ...linked({ claims: CLAIMS(PEOPLE.sam, 'admin') }) })
+    let calls = 0
+    w.rpc('assistant_claims_for', () => ({ data: ++calls === 1 ? CLAIMS(PEOPLE.sam, 'admin')[PEOPLE.sam.user] : CLAIMS(PEOPLE.sam, 'user')[PEOPLE.sam.user] }))
+    const slack = fakeSlack({ users: { U0SAM: slackUser(PEOPLE.sam) } })
+    const assistant = fakeAssistant(() => 'Every deal: Zenith at $80,000.')
+    const pending = []
+    await handleSlackEvents(slackRequest(direct()), { admin: serviceAdmin(), http: slack.http, nowMs: () => NOW * 1000, waitUntil: (p) => pending.push(p), assistant: assistant.assistant })
+    await Promise.all(pending)
+    expect(slack.posts()).toEqual([{ channel: 'D0SAM', text: LINES.changed, thread: undefined }])
+    expect(state.stamps).toEqual([true])
+  })
+  it('a leads channel that is not open never gets the model\'s own words, even when it answers in place', async () => {
+    const { world, slack } = leadsWorld({ channelMembers: ['U0SAM', 'U0DANA'], identities: adminLinks, members: adminRows })
+    const assistant = fakeAssistant(() => 'Zenith (client Acme), Negotiation, worth 80k; next step: send the bid Friday.')
+    await deliver(slackRequest(mention({}, { channel: LEADS })), { world, slack, assistant })
+    expect(slack.posts().filter((p) => p.channel === LEADS)).toEqual([{ channel: LEADS, text: LINES.leadsDm, thread: '1765270000.000100' }])
+    expect(slack.posts().filter((p) => p.channel === 'U0SAM')).toHaveLength(1)
+  })
+  it('the direct-message re-run after a change: counted, fresh claims, writes refused, told what was done; nothing else crosses', async () => {
+    const db = fakeDb()
+    const seen = []
+    const assistant = fakeAssistant(async (who, input, deps, call) => {
+      seen.push({ place: who.place.kind, history: input.history, message: input.message })
+      if (who.place.kind === 'dm') {
+        let refused = null
+        try { await deps.db.insert('project_payments', { amount: 2000 }, ['id']) } catch (err) { refused = err.code }
+        return `total sent; write ${refused}`
+      }
+      await deps.db.insert('project_payments', { amount: 2000 }, ['id'])
+      await call('answer_in_dm')
+      return 'Logged.'
+    }, { db })
+    const original = assistant.assistant.runTurn
+    assistant.assistant.runTurn = async (...a) => {
+      const r = await original(...a)
+      if (a[0].place.kind !== 'dm') r.done.changes = [{ kind: 'project_payments', action: 'created', label: 'Payment 2' }]
+      return r
+    }
+    const { slack, state } = await deliver(slackRequest(mention({}, { thread_ts: '1765260000.000001' })), {
+      world: linked(zenithChannel), assistant,
+      slack: fakeSlack({ users: { U0SAM: slackUser(PEOPLE.sam) }, messages: { C0ZENITH: [{ ts: '1765260000.000001', user: 'U0SAM', text: 'Earlier' }] } }),
+    })
+    expect(seen[0].history).toEqual([{ role: 'user', text: 'Earlier' }])
+    expect(seen[1]).toEqual({ place: 'dm', history: [], message: 'how is Zenith?\n\n(Already done for this question, in the channel: Payment 2. Do not do it again; answer the rest.)' })
+    expect(db.calls.filter((c) => c.op === 'insert')).toHaveLength(1)
+    expect(slack.posts().at(-1)).toEqual({ channel: 'U0SAM', text: 'total sent; write rls', thread: undefined })
+    expect(state.rpcs.filter((r) => r.name === 'assistant_claims_for').length).toBeGreaterThanOrEqual(3)
+  })
+  it('one answer for every refused request: no oracle of who is a customer', async () => {
+    const unknown = await deliver(slackRequest({ ...mention(), team_id: 'T0ZENITH' }))
+    const forged = await deliver(slackRequest(mention(), { secret: 'madeupwrongsecretzenith0123456789' }), { world: linked() })
+    expect([await unknown.res.text(), await forged.res.text()]).toEqual(['unauthorized', 'unauthorized'])
+  })
+  it('answer_in_dm refuses in an unlinked channel; a malformed event id runs nothing', async () => {
+    let said = null
+    const assistant = fakeAssistant(async (who, input, deps, call) => { said = await call('answer_in_dm'); return 'ok' })
+    await deliver(slackRequest(mention()), { world: linked(), assistant })
+    expect(said).toMatchObject({ refusal: 'not_here' })
+    const quiet = fakeAssistant()
+    const { state } = await deliver(slackRequest(mention({ eventId: 'bad id!' })), { world: linked(), assistant: quiet })
+    expect([state.seen.size, quiet.turns.length]).toEqual([0, 0])
+  })
+})
+
+describe('review round 1: the burst guard', () => {
+  it('refuses when it cannot count: no turn', async () => {
+    const assistant = fakeAssistant()
+    const { w } = acmeWorld({ secrets: sealed, ...linked() })
+    w.rpc('fn_rate_limit_hit', (a) => (a.p_bucket === 'slack-turn' ? { data: null, error: { message: 'down' } } : { data: false }))
+    const slack = fakeSlack({ users: { U0SAM: slackUser(PEOPLE.sam) } })
+    const pending = []
+    await handleSlackEvents(slackRequest(direct()), { admin: serviceAdmin(), http: slack.http, nowMs: () => NOW * 1000, waitUntil: (p) => pending.push(p), assistant: assistant.assistant })
+    await Promise.all(pending)
+    expect(assistant.turns).toHaveLength(0)
+    expect(slack.posts()).toEqual([{ channel: 'D0SAM', text: LINES.burst, thread: undefined }])
+  })
+})
+
+describe('review round 2', () => {
+  const run = async ({ authors, payload = mention(), world = linked(), assistant = fakeAssistant() } = {}) => {
+    const slack = fakeSlack({ users: { U0SAM: slackUser(PEOPLE.sam) }, ...(authors ? { authors } : {}) })
+    const r = await deliver(slackRequest(payload), { world, slack, assistant })
+    return { ...r, assistant }
+  }
+  it('a real message\'s ts with other words, by another person, or in another conversation is not answered', async () => {
+    for (const authors of [
+      { '1765270000.000100': { user: 'U0SAM', text: `<@${BOT}> something else`, channel: 'C0ZENITH' } },
+      { '1765270000.000100': { user: 'U0LEE', text: `<@${BOT}> how is Zenith?`, channel: 'C0ZENITH' } },
+      { '1765270000.000100': { user: 'U0SAM', text: `<@${BOT}> how is Zenith?`, channel: 'C0GENERAL' } },
+    ]) {
+      const { assistant, slack, state } = await run({ authors })
+      expect([assistant.turns.length, slack.posts().length, slack.notes().length]).toEqual([0, 0, 0])
+      expect(state.identities.filter((i) => i.via === 'email')).toEqual([])
+    }
+  })
+  it('one message carried by two events runs once', async () => {
+    const assistant = fakeAssistant()
+    const slack = fakeSlack({ users: { U0SAM: slackUser(PEOPLE.sam) } })
+    const { state } = acmeWorld({ secrets: sealed, ...linked() })
+    for (const eventId of ['Ev0FIRST', 'Ev0SECOND']) {
+      const pending = []
+      await handleSlackEvents(slackRequest(mention({ eventId })), { admin: serviceAdmin(), http: slack.http, nowMs: () => NOW * 1000, waitUntil: (p) => pending.push(p), assistant: assistant.assistant })
+      await Promise.all(pending)
+    }
+    expect(assistant.turns).toHaveLength(1)
+    expect(state.seen.size).toBe(3)
+  })
+  it.each([['is_shared'], ['is_org_shared']])('a channel with %s gets one line and no turn', async (flag) => {
+    const assistant = fakeAssistant()
+    const slack = fakeSlack({ users: { U0SAM: slackUser(PEOPLE.sam) }, channels: { C0ZENITH: { id: 'C0ZENITH', name: 'zenith', [flag]: true } } })
+    await deliver(slackRequest(mention()), { world: linked(), slack, assistant })
+    expect([slack.notes().map((n) => n.text), assistant.turns.length]).toEqual([[LINES.shared], 0])
+  })
+  it('a second link in the same turn is refused', async () => {
+    const db = fakeDb({ verdicts: { [ZENITH]: { can_open: true, can_access_deal: true } } })
+    const said = []
+    const assistant = fakeAssistant(async (who, input, deps, call) => {
+      said.push(await call('link_channel', { project_id: ZENITH }))
+      said.push(await call('link_channel', { project_id: ZENITH }))
+      return 'ok'
+    }, { db })
+    await deliver(slackRequest(mention()), { world: linked(), assistant })
+    expect(said.map((r) => r.refusal ?? 'linked')).toEqual(['linked', 'duplicate'])
+    expect(db.calls.filter((c) => c.op === 'insert')).toHaveLength(1)
+  })
+  it('the re-run that only reads: a writing function is refused, a reading one is not', async () => {
+    const db = fakeDb()
+    const asked = []
+    const assistant = fakeAssistant(async (who, input, deps, call) => {
+      if (who.place.kind === 'dm') {
+        for (const fn of ['note_append', 'soft_delete_row', 'project_access_verdict']) {
+          try { await deps.db.rpc(fn, {}); asked.push(`${fn}:ok`) } catch (err) { asked.push(`${fn}:${err.code}`) }
+        }
+        try { await deps.db.upsert('reminders', {}, 'id', ['id']); asked.push('upsert:ok') } catch (err) { asked.push(`upsert:${err.code}`) }
+        return 'read'
+      }
+      await call('answer_in_dm')
+      return 'Logged.'
+    }, { db })
+    const original = assistant.assistant.runTurn
+    assistant.assistant.runTurn = async (...a) => {
+      const r = await original(...a)
+      if (a[0].place.kind !== 'dm') r.done.changes = [{ kind: 'reminders', action: 'created', label: 'Chase Acme' }]
+      return r
+    }
+    await deliver(slackRequest(mention()), { world: linked(zenithChannel), assistant })
+    expect(asked).toEqual(['note_append:rls', 'soft_delete_row:rls', 'project_access_verdict:ok', 'upsert:rls'])
+  })
+  it('the re-run is counted: past the limit, one line, and the asker is told what was already done', async () => {
+    const { w } = acmeWorld({ secrets: sealed, ...linked(zenithChannel) })
+    let turnsCounted = 0
+    w.rpc('fn_rate_limit_hit', (a) => ({ data: a.p_bucket === 'slack-turn' ? ++turnsCounted > 1 : false }))
+    const assistant = fakeAssistant(async (who, input, deps, call) => { await call('answer_in_dm'); return 'x' })
+    const original = assistant.assistant.runTurn
+    assistant.assistant.runTurn = async (...a) => {
+      const r = await original(...a)
+      r.done.changes = [{ kind: 'reminders', action: 'created', label: 'Chase Acme' }]
+      return r
+    }
+    const slack = fakeSlack({ users: { U0SAM: slackUser(PEOPLE.sam) } })
+    const pending = []
+    await handleSlackEvents(slackRequest(mention()), { admin: serviceAdmin(), http: slack.http, nowMs: () => NOW * 1000, waitUntil: (p) => pending.push(p), assistant: assistant.assistant })
+    await Promise.all(pending)
+    expect(assistant.turns).toHaveLength(1)
+    expect(slack.notes().map((n) => n.text)).toEqual([LINES.burst])
+    expect(slack.posts()).toEqual([{ channel: 'U0SAM', text: 'Done: Chase Acme. Ask again for the rest.', thread: undefined }])
+  })
+  it('claims that change in any part (not only the role) stop the reply', async () => {
+    const { w } = acmeWorld({ secrets: sealed, ...linked() })
+    let calls = 0
+    const base = CLAIMS(PEOPLE.sam)[PEOPLE.sam.user]
+    w.rpc('assistant_claims_for', () => ({ data: ++calls === 1 ? base : { ...base, app_metadata: { ...base.app_metadata, workspace_ids: ['another'] } } }))
+    const slack = fakeSlack({ users: { U0SAM: slackUser(PEOPLE.sam) } })
+    const assistant = fakeAssistant()
+    const pending = []
+    await handleSlackEvents(slackRequest(direct()), { admin: serviceAdmin(), http: slack.http, nowMs: () => NOW * 1000, waitUntil: (p) => pending.push(p), assistant: assistant.assistant })
+    await Promise.all(pending)
+    expect(slack.posts()).toEqual([{ channel: 'D0SAM', text: LINES.changed, thread: undefined }])
+  })
+  it('a closed leads channel: the saved line names a project, never a payment\'s label or an amount', async () => {
+    for (const [changes, want] of [
+      [[{ kind: 'projects', action: 'created', label: 'Zenith' }], 'Saved in WILSON: Zenith. I sent you the rest in a direct message, because not everyone in this channel is an admin.'],
+      [[{ kind: 'payments', action: 'created', label: 'Deposit' }, { kind: 'projects', action: 'created', label: 'Zenith $80k' }], LINES.leadsDm],
+    ]) {
+      const { world, slack } = leadsWorld({ channelMembers: ['U0SAM', 'U0DANA'], identities: adminLinks, members: adminRows })
+      const assistant = fakeAssistant(() => 'Saved.')
+      const original = assistant.assistant.runTurn
+      assistant.assistant.runTurn = async (...a) => { const r = await original(...a); r.done.changes = changes; return r }
+      await deliver(slackRequest(mention({}, { channel: LEADS })), { world, slack, assistant })
+      expect(slack.posts().filter((p) => p.channel === LEADS).map((p) => p.text)).toEqual([want])
+    }
+  })
+})
+
+describe('review round 2: the card', () => {
+  it('one message\'s trouble (a channel Slack will not show) does not mark the connection unreachable', async () => {
+    const slack = fakeSlack({ users: { U0SAM: slackUser(PEOPLE.sam) }, errors: { 'conversations.info': 'channel_not_found' } })
+    const { state } = await deliver(slackRequest(mention()), { world: linked(), slack })
+    expect(state.conn[0].last_error_code).toBeNull()
   })
 })

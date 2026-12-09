@@ -252,12 +252,19 @@ export async function listItems(ctx: ExecCtx, input: Record<string, unknown>): P
     if (kind.name === 'clients') where.push(['id', 'in', ctx.who.place.clients])
     if (kind.name === 'client_links') where.push(['client_id', 'in', ctx.who.place.clients])
   }
-  // A parent named in the request must be one the person may reach here.
+  // A parent named in the request must be one the person may reach here; a task's things are
+  // then heard with that task's verdict, and as the asker's own when the task is theirs.
+  let ownParent = false
   for (const [param, parentKind] of [['client', 'clients'], ['task', 'tasks']] as const) {
     if (kind.parent?.kind === parentKind && input[param] !== undefined && input[param] !== null) {
       const located = await locate(ctx, KINDS[parentKind], input[param])
       if (isRefusal(located)) return located
       where.push([kind.parent.column, 'eq', input[param]])
+      if (parentKind === 'tasks') {
+        const parent = located as Located
+        verdict = verdict ?? parent.verdict
+        ownParent = await isOwn(ctx, KINDS.tasks, parent.row)
+      }
     }
   }
   if (input.mine === true) {
@@ -272,7 +279,11 @@ export async function listItems(ctx: ExecCtx, input: Record<string, unknown>): P
     if (fd.sales && salesHidden(ctx.who.place)) continue
     if (!(await fieldOnServer(ctx.db, kind, fd))) continue
     if (fd.class === 'money_sales' || fd.class === 'money_budget') { if (!verdict || !hears(fd.class, rc, false)) continue }
-    else if (fd.class !== 'facts') { if (!hears(fd.class, rc, false)) continue }
+    else if (fd.class !== 'facts') {
+      // A project's things are heard only with that project's verdict: a list across projects keeps to the facts.
+      if (!verdict && (kind.projectColumn || kind.parent?.kind === 'tasks')) continue
+      if (!hears(fd.class, rc, ownParent)) continue
+    }
     fields.push(fd)
   }
   if (kind.name === 'payments' && !fields.some((fd) => fd.class === 'money_sales')) {

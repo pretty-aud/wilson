@@ -32,6 +32,7 @@ import { detectDocumentKind } from '../../tools/rabbit_v0.1.0/components/Project
 import { documentKindFor, NEW_ATTACHMENT_IS_CORE } from '../../tools/rabbit_v0.1.0/deckAttachments'
 import { isLegalFile, LEGAL_NOT_CORE_REASON } from '../../tools/rabbit_v0.1.0/fileTags'
 import ProjectListPanel from './ProjectListPanel'
+import ProjectsWithoutTeamPanel from './ProjectsWithoutTeamPanel'
 import ProjectDetailPanel from './ProjectDetailPanel'
 import { Banner, Button, Field, Input } from '../../ui'
 import { hasLocalServer } from '../../lib/localData'
@@ -42,6 +43,24 @@ import '../Resources/resources.css'
 
 function isMediaMime(t) {
   return (t || '').startsWith('image/') || (t || '').startsWith('video/')
+}
+
+// 0151 (build 6): what the list says when a status change does not land. The
+// database lets only a person who may write the project change its row
+// (can_write_project: an admin, a company manager, or a manager or member
+// seat; a project with no team, the admins and company managers alone), and
+// it refuses an UPDATE three ways: a policy named, a permission denied, or the
+// row hidden from the UPDATE so `.single()` has no row to answer with. Any of
+// those is said as the rule; anything else (a dropped connection) in its own
+// words, without the adapter's "[supabase]" tag.
+const REFUSED_RE = /row-level security|permission denied|42501|single JSON object|\(or no\) rows/i
+function statusNotChangedWords(title, err) {
+  const name = title ? `“${title}”` : 'this project'
+  const said = String(err?.message || '').replace(/^\[[^\]]*\]\s*/, '').trim()
+  if (REFUSED_RE.test(said)) {
+    return `The status of ${name} was not changed. Only an admin, a company manager, or one of the project's managers or members can change it; while it has no team, only an admin or a company manager can.`
+  }
+  return `The status of ${name} was not changed${said ? `: ${said}` : '.'}`
 }
 
 export default function ProjectsPage({ onNavigate }) {
@@ -193,6 +212,20 @@ export default function ProjectsPage({ onNavigate }) {
       setSaveError(err.message || 'Failed to save changes.')
     }
   }, [activeId, updateProject])
+
+  // 0151: the list's status select. The list holds no project's seat, so it
+  // cannot grey the select ahead of time; a refusal is caught here and said in
+  // the page's banner (statusNotChangedWords), never left unhandled, and the
+  // select keeps the stored status (the provider changes nothing it was refused).
+  const updateStatus = async (id, status) => {
+    if (!updateProject) return
+    try {
+      await updateProject(id, { status })
+      setSaveError('')
+    } catch (err) {
+      setSaveError(statusNotChangedWords(projectsIndex[id]?.title, err))
+    }
+  }
 
   // ── The project's file rows (Session 27; both backends since C3) ──
   //
@@ -645,9 +678,10 @@ export default function ProjectsPage({ onNavigate }) {
     <ProjectListPanel
       projects={projects}
       offline={heldOffline}
+      notice={<ProjectsWithoutTeamPanel />}
       onCreate={canCreate && !heldOffline ? () => setView('create') : null}
       onOpen={handleOpen}
-      onUpdateStatus={(id, status) => updateProject?.(id, { status })}
+      onUpdateStatus={updateStatus}
       deleteConfirm={deleteConfirm}
       onRequestDelete={canDelete ? (id) => setDeleteConfirm(id) : null}
       onConfirmDelete={(id) => handleDeleteProject(id)}

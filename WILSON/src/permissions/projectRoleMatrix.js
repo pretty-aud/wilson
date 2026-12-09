@@ -37,14 +37,21 @@
 //   app admin/manager  → true for every action (workspace-wide bypass) —
 //                        EXCEPT project.shotlist.activate, where an app
 //                        MANAGER does not qualify (D8; see canOnProject)
-//   UNSTAFFED project  → entity + comment writes open to every active
-//                        member. Every pre-Session-6 project is unstaffed,
-//                        so local/legacy flows are unaffected until a
-//                        roster row exists.
+//   UNSTAFFED project  → (0151) closed to everyone else for every WRITE:
+//                        entity, items, shot lists and bins. Only comments
+//                        and opening the control panel stay open, as the
+//                        database's can_comment_project keeps its no-team
+//                        line. A company user opens and reads it.
 //   staffed            → per-seat, see canOnProject() below
 //   roster management  → app admin/manager or project manager ONLY — no
 //                        unstaffed opening; the first seat is placed by an
 //                        app admin/manager.
+//   items (0150/0151)  → project.items.write ↔ can_write_production_items:
+//                        project.entity.write plus the REVIEWER seat, for
+//                        creating and changing assets, scenes, shots, levels
+//                        and experiences, and for working on the reviewer's
+//                        OWN task (canWorkOnTask below). Deleting and the
+//                        Trash stay project.entity.write.
 //
 // MO1 (0110): on a PERSONAL SPACE the seats do not decide. Its owner writes,
 // comments and builds shot lists there, and nobody else does, workspace admins
@@ -77,22 +84,28 @@ export const PROJECT_ACTIONS = Object.freeze([
   'project.bins.write',
   'project.comment.write',
   'project.entity.write',
+  'project.items.write',
   'project.roster.manage',
   'project.settings.open',
   'project.shotlist.activate',
   'project.shotlist.write',
 ])
 
-// The actions the personal arm decides (0110's restated helpers). The other two
-// keep their rules on a personal space.
+// The actions the personal arm decides (0110's restated helpers, and 0151's
+// can_write_production_items, which answers as can_write_project there). The
+// other two keep their rules on a personal space.
 const PERSONAL_ARM_ACTIONS = Object.freeze([
   'project.bins.write',
   'project.comment.write',
   'project.entity.write',
+  'project.items.write',
   'project.roster.manage',
   'project.settings.open',
   'project.shotlist.write',
 ])
+
+// 0151: the sentence for every write refused because a project has no team.
+const NO_TEAM_REASON = 'This project has no team yet. Until an admin or company manager sets its team, only they can change it.'
 
 /**
  * Session 24 — MONEY. Deliberately NOT part of PROJECT_ACTIONS / canOnProject.
@@ -320,7 +333,7 @@ export function projectFolderDeniedReason(ctx) {
 export function projectActionDeniedReason(ctx, action) {
   if (canOnProject(ctx, action)) return null
 
-  const { projectRole, isPersonal } = ctx || {}
+  const { projectRole, isPersonal, isStaffed } = ctx || {}
   const seated = projectRole != null
 
   // MO1 (0110): the personal arm's two refusals. Its owner is refused only the
@@ -331,16 +344,27 @@ export function projectActionDeniedReason(ctx, action) {
       : 'Only the owner of a personal space can change it.'
   }
 
+  // 0151: on a project with no team every write is the admins' and company
+  // managers' (comments and the control panel stay open, so they never get
+  // here unstaffed).
+  if (!isStaffed && action !== 'project.roster.manage' && action !== 'project.shotlist.activate'
+      && action !== 'project.bins.vet') {
+    return NO_TEAM_REASON
+  }
+
   switch (action) {
     // Denied only when staffed AND (reviewer | no seat).
-    // The reviewer sentence names what a reviewer CAN write since 0084 (D8:
-    // shot lists and edits, project.shotlist.write) — "cannot change
-    // anything" became false the day reviewers could build a list, and a
-    // reason that drifts from the rule teaches the user something false.
+    // The reviewer sentence names what a reviewer CAN change since 0151
+    // (project.items.write) and 0084 (shot lists and edits) — a reason that
+    // drifts from the rule teaches the user something false.
     case 'project.entity.write':
       return seated
-        ? 'Reviewers can read, comment and build shot lists and edits, but cannot change scenes, shots, tasks, budgets or the project\'s other items. Ask a project manager for a member or manager seat.'
+        ? 'Reviewers can create and change assets, scenes, shots, levels and experiences, work on their own tasks, and build shot lists and edits, but cannot delete them or change the project, its phases, milestones, budget or files. Ask a project manager for a member or manager seat.'
         : 'You have no seat on this project. Only its managers and members can add or change items — ask a project manager to add you.'
+
+    // 0151: denied only when staffed AND no seat (every seat writes items).
+    case 'project.items.write':
+      return 'You have no seat on this project. Only its managers, members and reviewers can add or change its assets, scenes, shots, levels and experiences — ask a project manager to add you.'
 
     // Denied only when staffed AND no seat (any seat may comment).
     case 'project.comment.write':
@@ -448,6 +472,12 @@ export function canOnProject(ctx, action) {
   const isShotListAction = action === 'project.shotlist.activate' || action === 'project.shotlist.write'
     || action === 'project.bins.write'
   if (noRoles === true && isShotListAction) return true
+  // 0151: the two write actions lost their unstaffed opening, which is how the
+  // Local Server (no roles, no roster: always "unstaffed") reached them. Its
+  // routes check no seat, so they are open there by noRoles instead. Every
+  // call site must pass noRoles (useProjectAccess does; writeGate.test.js
+  // pins the others).
+  if (noRoles === true && (action === 'project.entity.write' || action === 'project.items.write')) return true
 
   // 🚨 project.shotlist.activate MUST be decided BEFORE the admin/manager
   // short-circuit below. D8 (Audrey, 2026-09-29): set active and archive are
@@ -473,9 +503,16 @@ export function canOnProject(ctx, action) {
   // current_app_role() IN ('admin', 'manager') — bypasses every gate below.
   if (appRole === 'admin' || appRole === 'manager') return true
   switch (action) {
-    // can_write_project(): unstaffed is open; staffed needs manager/member.
+    // can_write_project() (0151): a manager or member seat. No unstaffed
+    // opening: a project with no team is the admins' and company managers'.
     case 'project.entity.write':
-      return !isStaffed || projectRole === 'manager' || projectRole === 'member'
+      return projectRole === 'manager' || projectRole === 'member'
+    // can_write_production_items() (0150/0151): can_write_project plus the
+    // REVIEWER seat. Creating and changing assets, scenes, shots, levels and
+    // experiences, and a reviewer's own task (canWorkOnTask). Never deleting
+    // or the Trash: those stay project.entity.write.
+    case 'project.items.write':
+      return projectRole === 'manager' || projectRole === 'member' || projectRole === 'reviewer'
     // can_comment_project(): unstaffed is open; staffed needs any seat —
     // reviewers comment too, which is the point of the separate gate.
     case 'project.comment.write':
@@ -517,19 +554,53 @@ export function canOnProject(ctx, action) {
     // edits." 🚨 Never reuse this for scenes, shots, tasks or budgets — a
     // reviewer may put an existing shot in a list but may not change the shot
     // itself (its columns are shared by every list, D3); those stay on
-    // project.entity.write. The unstaffed opening matches the SQL's
-    // NOT project_is_staffed() leg.
+    // project.entity.write. 0151 removed the SQL's NOT project_is_staffed()
+    // leg, and with it the unstaffed opening here.
     case 'project.shotlist.write':
-      return !isStaffed || projectRole === 'manager' || projectRole === 'member' || projectRole === 'reviewer'
+      return projectRole === 'manager' || projectRole === 'member' || projectRole === 'reviewer'
     // Bins on the cloud (0091, BC1): Audrey's B6, "reviewers may do everything
     // members may" in bins — add and remove bins and clips, log, flag, assign
     // takes. The database's gate for all four bins tables IS
     // can_edit_shot_lists() (no bins gate was invented), so this mirrors
     // project.shotlist.write exactly. BC3 gates the browser's Bins controls
     // on it; the signed-out Local Server has no roles (noRoles opens it).
+    // 0151: no unstaffed opening, as can_edit_shot_lists.
     case 'project.bins.write':
-      return !isStaffed || projectRole === 'manager' || projectRole === 'member' || projectRole === 'reviewer'
+      return projectRole === 'manager' || projectRole === 'member' || projectRole === 'reviewer'
     default:
       return false
   }
+}
+
+/**
+ * 0150/0151 — may the caller work on THIS task? A rule about one row, so it is
+ * not an action (the shot-list withdraw precedent): project.entity.write as
+ * before, or a reviewer seat (project.items.write) on a task whose assignee is
+ * the caller. tasks_update's own-task arm in the database keeps such a task the
+ * reviewer's and out of the Trash, so a reviewer may change its fields and its
+ * links but not hand it to someone else, put it in the Trash, or delete it
+ * (those controls stay on project.entity.write).
+ *
+ * @param {object} ctx — as canOnProject
+ * @param {{ assignee_id?: string|null }|null|undefined} task
+ * @param {string|null|undefined} userId — the signed-in person's auth id
+ * @returns {boolean}
+ */
+export function canWorkOnTask(ctx, task, userId) {
+  if (canOnProject(ctx, 'project.entity.write')) return true
+  if (!task || !userId || task.assignee_id !== userId) return false
+  return canOnProject(ctx, 'project.items.write')
+}
+
+/**
+ * The reason canWorkOnTask refused, or null when it allows. A reviewer is told
+ * that only their own tasks are theirs to change; everyone else gets
+ * project.entity.write's sentence.
+ */
+export function taskWorkDeniedReason(ctx, task, userId) {
+  if (canWorkOnTask(ctx, task, userId)) return null
+  if (canOnProject(ctx, 'project.items.write')) {
+    return 'Reviewers can change only the tasks assigned to them. Ask a project manager to assign it to you.'
+  }
+  return projectActionDeniedReason(ctx, 'project.entity.write')
 }

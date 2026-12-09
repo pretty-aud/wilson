@@ -411,6 +411,12 @@ SELECT is(
 
 
 -- ── 27-30: a plain member on the public project: the projects guard ──────────
+SELECT set_config('request.jwt.claims', '{}', true);
+RESET ROLE;
+-- 0151: a project with no team is closed to company users; seat user_c so only the guard refuses.
+INSERT INTO public.project_members (project_id, user_id, project_role) VALUES
+  ('aaaa1111-0000-0000-0000-000000000001', 'cccccccc-cccc-cccc-cccc-cccccccccccc', 'member');
+
 
 SELECT set_config('request.jwt.claims', json_build_object(
   'sub', 'cccccccc-cccc-cccc-cccc-cccccccccccc',

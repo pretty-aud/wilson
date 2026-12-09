@@ -14,6 +14,9 @@
 import { supabase } from '../cloud/auth/supabaseClient'
 import { CHAT_FILES_BUCKET, parseChatFilePath } from '../../supabase/functions/_shared/chatFileLimits.ts'
 
+/** The kinds D.O.G.'s own upload takes (DeckOutlineGenerator.jsx, handleFileUpload). */
+const DOG_TAKES = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'text/plain', 'text/markdown'])
+
 export const DOG_HANDOFF_EVENT = 'wilson:open-dog'
 
 let waiting = null
@@ -50,7 +53,7 @@ export async function filesForDog(refs, { userId, client = supabase } = {}) {
   for (const f of refs || []) {
     const parts = parseChatFilePath(f?.ref)
     const name = String(f?.name || 'file')
-    if (!parts || parts.userId !== userId) { missing.push(name); continue }
+    if (!parts || parts.userId !== userId || !DOG_TAKES.has(parts.kind.type)) { missing.push(name); continue }
     try {
       const { data, error } = await client.storage.from(CHAT_FILES_BUCKET).download(f.ref)
       if (error || !data) { missing.push(name); continue }

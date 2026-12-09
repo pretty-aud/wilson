@@ -3476,6 +3476,9 @@ function startLocalServer(distPath) {
         'workspace_id', 'created_by', 'updated_by',
         'last_updated_at', 'last_updated_by', 'deleted_at', 'deleted_by',
         'documents', 'visualAssets',
+        // The old Budget amount, as the cloud's builder leaves it out (it is
+        // money there): one file, whichever backend wrote it.
+        'budget_total',
       ]);
       const project = {};
       for (const [k, v] of Object.entries(p)) {

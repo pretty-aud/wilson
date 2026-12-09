@@ -61,7 +61,7 @@ const SEATS = () => [
   { user_id: 'u2', project_role: 'manager' },
 ]
 
-function cloud({ manager = true, seats = SEATS(), members = DIR() } = {}) {
+function cloud({ manager = true, seats = SEATS(), members = DIR(), rosterReady = true } = {}) {
   dir.current = { members, loading: false, error: null }
   const ctx = {
     project: { id: 'p1', title: 'Salt Hours' },
@@ -69,6 +69,7 @@ function cloud({ manager = true, seats = SEATS(), members = DIR() } = {}) {
     projectMembers: seats,
     myProjectRole: manager ? 'manager' : 'reviewer',
     projectIsStaffed: true,
+    projectRosterReady: rosterReady,
     addProjectMember: vi.fn(async () => {}),
     updateProjectMemberRole: vi.fn(async () => {}),
     removeProjectMember: vi.fn(async () => {}),
@@ -170,7 +171,33 @@ describe('FX3: the gallery\'s cards', () => {
     cloud({ seats: [] })
     toGallery()
     expect(screen.queryByRole('list', { name: 'Project roster' })).toBeNull()
-    expect(screen.getByText(/No roster yet/)).toBeTruthy()
+    expect(screen.getByText(NO_TEAM_WORDS)).toBeTruthy()
+  })
+})
+
+// 0151 (build 6): the database closed a project with no team to company users
+// (only an admin or a company manager changes it), and a reviewer seat
+// creates and changes the five kinds and works on its own tasks. The roster
+// said the opposite of both.
+const NO_TEAM_WORDS = 'No team yet — until it has one, only an admin or a company manager can change this project. Add people to give each of them a seat on it.'
+const REVIEWER_WORDS = 'Creates and changes assets, scenes, shots, levels and experiences; works on their own tasks; comments; never deletes'
+describe('0151: the roster\'s words follow the rule', () => {
+  it('a project with no team says who may change it and that adding people seats them, never that everyone can edit it', () => {
+    cloud({ seats: [] })
+    expect(screen.getByText(NO_TEAM_WORDS)).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/everyone in the workspace can edit|Add members to restrict/)
+  })
+  it('while the roster is still being read (or its read failed), no "no team" is stated; CONTROL: once read, it is', () => {
+    cloud({ seats: [], rosterReady: false })
+    expect(screen.queryByText(NO_TEAM_WORDS)).toBeNull()
+    expect(screen.getByText('Reading the team…')).toBeTruthy()
+  })
+  it('the reviewer seat says what a reviewer does, never "read-only"; CONTROL: the member and manager seats keep their words', () => {
+    cloud()
+    expect(screen.getAllByText(REVIEWER_WORDS)).toHaveLength(1)
+    expect(document.body.textContent).not.toMatch(/Read-only, can comment/)
+    expect(screen.getAllByText('Edits project content')).toHaveLength(1)
+    expect(screen.getAllByText('Edits everything and manages this roster')).toHaveLength(2)
   })
 })
 

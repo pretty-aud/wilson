@@ -201,7 +201,9 @@ describe('the fixtures adapter implements the Supabase adapter contract', () => 
     const wm = buildDevFixtures({ variant: 'manager' })
     expect(wm.permissions.role).toBe('manager')
     expect(wm.store.members.find((m) => m.user_id === PERMISSIONS.userId).app_role).toBe('manager')
-    expect(wm.store.projectMembers.filter((m) => m.user_id === PERMISSIONS.userId).every((m) => m.project_role === 'member')).toBe(true)
+    // On Salt Hours, a member seat (the Pipeline's dataset also gives this
+    // variant one manager seat, on Acme spring launch, for its partial view).
+    expect(wm.store.projectMembers.filter((m) => m.user_id === PERMISSIONS.userId && m.project_id === PROJECT_ID).map((m) => m.project_role)).toEqual(['member'])
     const legalEvent = { id: 'ev-legal-wm', file_id: legal.id, project_id: PROJECT_ID, event: 'uploaded', actor_id: 'x', actor_name: 'Theo', detail: {}, created_at: '2026-09-20T10:00:00Z' }
     const invoiceEvent = { id: 'ev-invoice-wm', file_id: invoice.id, project_id: PROJECT_ID, event: 'purged', actor_id: 'x', actor_name: 'Theo', detail: {}, created_at: '2026-09-21T10:00:00Z' }
     wm.store.fileEvents.push(legalEvent, invoiceEvent)

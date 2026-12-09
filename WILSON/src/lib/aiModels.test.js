@@ -26,7 +26,8 @@ describe('REGISTRY integrity', () => {
     // 2026-12-09: 29 with `assistant.turn`, the server-side assistant's one
     // model call (supabase/functions/_shared/assistant/model.ts, chosen on the
     // server by this registry's order; a test there pins the key).
-    expect(REGISTRY).toHaveLength(29)
+    // 2026-12-09: 30 with `assistant.scheduled`, the timer's memory and next-steps calls.
+    expect(REGISTRY).toHaveLength(30)
   })
 
   it('has unique keys', () => {

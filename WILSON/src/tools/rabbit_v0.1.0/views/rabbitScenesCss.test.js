@@ -528,9 +528,10 @@ const READS = [
 /** The near misses each real file holds, in its code: a clean scan of the
     file (below) is a clean scan of these. */
 const NEAR_MISSES = {
-  // S3b: the gate's destructure gained the shot-list seats; it is still a
-  // renaming destructure, the `{ style: s } =` spelling's near miss.
-  scenes: ['width="confirm"', 'onConfirm={', 'setConfirmBulk(', '<ConfirmDialog', 'data-width="confirm"', 'const { canWrite: canWriteProject, writeReason, can: canOn, reasonFor } = useProjectAccess()'],
+  // S3b: the gate's destructure gained the shot-list seats (and, 0151, the
+  // items gate); it is still a renaming destructure, the `{ style: s } =`
+  // spelling's near miss.
+  scenes: ['width="confirm"', 'onConfirm={', 'setConfirmBulk(', '<ConfirmDialog', 'data-width="confirm"', 'const { canWrite: canWriteProject, writeReason, canItems, itemsReason, can: canOn, reasonFor } = useProjectAccess()'],
   bar: [],
   picker: [],
   form: [],

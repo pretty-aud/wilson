@@ -910,6 +910,14 @@
   .rb-asset-card-warn { top: 6px; right: 6px; }
   .rb-asset-card-detail { right: 6px; bottom: 6px; }
   .rb-asset-card-thumb { left: 6px; bottom: 6px; }
+  /* 0151: for a seat that may not change the asset the picture tool is greyed
+     (GatedAction's wrapper), and the wrapper takes the tool's place; the tool
+     inside it keeps the paper. */
+  .rb-asset-card .rb-asset-card-media > .rb-asset-card-thumb-gate { position: absolute; left: 6px; bottom: 6px; }
+  .rb-asset-card .rb-asset-card-thumb-gate .ui-iconbtn.rb-asset-card-tool {
+    background-color: var(--color-paper);
+    border-color: var(--color-rule);
+  }
   /* The kit's StatusBadge, on the paper: its tint reads the same over a
      picture as on the page. */
   .rb-asset-card-status {

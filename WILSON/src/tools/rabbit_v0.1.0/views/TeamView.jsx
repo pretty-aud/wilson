@@ -681,10 +681,13 @@ export default function TeamView() {
 // project-member API; the DB (0013 RLS) is the real gate — canOnProject()
 // here is presentation only. Non-managers get the read-only list.
 
+// 0151 (build 6): the reviewer seat's words follow the rule
+// (projectRoleMatrix.js's project.items.write and canWorkOnTask): a reviewer
+// is no longer read-only.
 const PROJECT_ROLE_OPTIONS = [
   { value: 'member',   label: 'Member',   desc: 'Edits project content' },
   { value: 'manager',  label: 'Manager',  desc: 'Edits everything and manages this roster' },
-  { value: 'reviewer', label: 'Reviewer', desc: 'Read-only, can comment' },
+  { value: 'reviewer', label: 'Reviewer', desc: 'Creates and changes assets, scenes, shots, levels and experiences; works on their own tasks; comments; never deletes' },
 ]
 const PROJECT_ROLE_RANK = { manager: 0, member: 1, reviewer: 2 }
 
@@ -870,8 +873,11 @@ function ProjectMembersPanel({ ctx }) {
           {seated.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 px-6 py-10 text-center">
               <Users className="w-6 h-6" style={{ color: 'var(--color-ink-3)' }} />
+              {/* 0151 (build 6): a project with no team is closed, not open. */}
               <span className="text-caption italic" style={{ color: 'var(--color-ink-3)' }}>
-                No roster yet — everyone in the workspace can edit this project. Add members to restrict it.
+                {ctx?.projectRosterReady === false
+                  ? 'Reading the team…'
+                  : 'No team yet — until it has one, only an admin or a company manager can change this project. Add people to give each of them a seat on it.'}
               </span>
             </div>
           ) : view === 'gallery' ? (
