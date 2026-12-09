@@ -15,6 +15,7 @@ import { Film } from 'lucide-react'
 import { _resetOverlaysForTests } from '../../../ui/overlay'
 import { token, contrast, over, PAPER, PAPER_RAISED, INK_2, INK_3, HOVER } from '../../../ui'
 import { rulesOf } from '../rabbitCssGuards.js'
+import { projectActionDeniedReason } from '../../../permissions/projectRoleMatrix'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -642,9 +643,32 @@ describe('S3c step 1: the relations gate (S3b-01) and links to another shot list
     fireEvent.click(screen.getByRole('button', { name: 'Link shot' }))
     expect(within(screen.getByRole('dialog', { name: 'Link shots' })).queryByRole('switch')).toBeNull()
   })
-  it('(a) the asset popup for a reviewer: its four relation fields greyed with the reason, and none opens a picker', () => {
+  // 0151 (build 6): an asset's links are project.items.write's, which the
+  // reviewer seat has (can_write_production_items): the seat this gate greys
+  // is one that may change no asset, a company user with no seat.
+  it('(a) the asset popup for a viewer with no seat: its four relation fields and the sidebar\'s links greyed with the reason, and none opens a picker', () => {
+    page({ myProjectRole: null, projectIsStaffed: true })
+    perms.current = { role: 'user', ready: true, can: () => false }
+    cleanup()
+    rabbit.current = { ...rabbit.current, myProjectRole: null, projectIsStaffed: true }
+    render(<ProjectAssetsView />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open Mara' }))
+    const popup = screen.getByRole('dialog', { name: 'Mara' })
+    const reason = projectActionDeniedReason({ appRole: 'user', projectRole: null, isStaffed: true }, 'project.items.write')
+    const badges = [...popup.querySelectorAll('.rb-asset-prop-grid .rb-rel-badge')]
+    expect(badges).toHaveLength(4)
+    for (const b of badges) {
+      expect(b.closest('[aria-disabled="true"]')?.getAttribute('title'), b.getAttribute('aria-label')).toBe(reason)
+      fireEvent.click(b)
+    }
+    expect(screen.queryByRole('dialog', { name: 'Link scenes' })).toBeNull()
+    const link = within(popup.querySelector('.rb-asset-detail-side')).getByRole('button', { name: 'Link scene' })
+    expect(link.closest('[aria-disabled="true"]')?.getAttribute('title')).toBe(reason)
+    expect(rabbit.current.updateAsset).not.toHaveBeenCalled()
+  })
+  it('(a) CONTROL, 0151: a reviewer changes an asset\'s links — the four fields and the sidebar live, and a picker\'s row writes', () => {
     page({ myProjectRole: 'reviewer', projectIsStaffed: true })
-    perms.current = { role: 'member', ready: true, can: () => false }
+    perms.current = { role: 'user', ready: true, can: () => false }
     cleanup()
     rabbit.current = { ...rabbit.current, myProjectRole: 'reviewer', projectIsStaffed: true }
     render(<ProjectAssetsView />)
@@ -652,12 +676,11 @@ describe('S3c step 1: the relations gate (S3b-01) and links to another shot list
     const popup = screen.getByRole('dialog', { name: 'Mara' })
     const badges = [...popup.querySelectorAll('.rb-asset-prop-grid .rb-rel-badge')]
     expect(badges).toHaveLength(4)
-    for (const b of badges) {
-      expect(b.closest('[aria-disabled="true"]'), b.getAttribute('aria-label')).toBeTruthy()
-      fireEvent.click(b)
-    }
-    expect(screen.queryByRole('dialog', { name: 'Link scenes' })).toBeNull()
-    expect(rabbit.current.updateAsset).not.toHaveBeenCalled()
+    for (const b of badges) expect(b.closest('[aria-disabled="true"]'), b.getAttribute('aria-label')).toBeNull()
+    expect(within(popup.querySelector('.rb-asset-detail-side')).getByRole('button', { name: 'Link scene' }).closest('[aria-disabled="true"]')).toBeNull()
+    fireEvent.click(badges[0])
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Link scenes' })).getByRole('button', { name: /^Harbour at dawn/ }))
+    expect(rabbit.current.updateAsset).toHaveBeenLastCalledWith('a1', { scene_ids: ['s2'] })
   })
   it('the Scenes popups hand their seat to the relations and to the asset popup they open (S3b-01, S3b-09)', () => {
     const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ScenesView.jsx'), 'utf8').replace(/\r\n/g, '\n')

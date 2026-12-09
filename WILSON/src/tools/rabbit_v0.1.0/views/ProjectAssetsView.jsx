@@ -73,10 +73,16 @@ import { useNavigateTarget } from '../state/rabbitNavigate'
 import { taskCountsByEntity, tasksAbout } from '../state/taskItemsModel'
 import { ASSET_TYPES, assetTypeLabel } from '../state/assetTypes'
 import { useTeamMembers } from '../../../components/TeamMembers/useTeamMembers'
+import { useRosterMembers } from '../../../components/TeamMembers/useRosterMembers'
 import { useTaskTemplates } from '../../../components/TaskTemplates/useTaskTemplates'
 import { usePermissions } from '../../../permissions/usePermissions'
-import { canOnProject, projectActionDeniedReason } from '../../../permissions/projectRoleMatrix'
+import { canWorkOnTask, taskWorkDeniedReason } from '../../../permissions/projectRoleMatrix'
 import GatedAction, { WriteReasonProvider } from '../../../permissions/GatedAction'
+// 0151 (build 6): the project gates, assembled in one place (noRoles and the
+// roster's readiness included), and the "Assigned to" picker (0150).
+import { useProjectAccess } from '../state/useProjectAccess'
+import { useAssignablePeople } from '../state/useAssignablePeople'
+import AssigneeSelect from '../components/AssigneeSelect'
 import AssetStatusWarningModal from '../components/AssetStatusWarningModal'
 // Phase 7 (Track A A2, 2026-09-06): the task rows inside an asset's detail
 // popup write task statuses, so they warn about unfinished predecessors like
@@ -130,6 +136,8 @@ export const TASK_STATUSES = [
 const OLD_SAVED_VIEWS_KEY = 'rabbit_asset_saved_views'
 /** Rows in their own table's order (sort_order), on a copy. */
 const inOwnOrder = (rows) => (Array.isArray(rows) ? [...rows].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)) : rows)
+/** No people: ONE empty list, so a roster not given re-keys no memo. */
+const NO_PEOPLE = Object.freeze([])
 
 // ── Topological sort for dependency-ordered task creation ──
 function topoSort(tasks) {
@@ -208,25 +216,36 @@ export default function ProjectAssetsView() {
 
   // Edit history (Session 5) — DB-side RLS is the real gate; this only
   // hides the affordance below manager.
-  const { can, role, ready: permsReady } = usePermissions()
+  const { can } = usePermissions()
   const canViewHistory = can('rabbit.history.view')
   const [historyAssetId, setHistoryAssetId] = useState(null)
 
-  // Entity writes (Session 6) — DB-side RLS is the real gate; this only
-  // hides write affordances for staffed-project reviewers.
-  // See ProjectTasksView — the New asset button is behind this same flag, so
-  // a session read still in flight would take it away too.
+  // Project writes (Session 6) — DB-side RLS is the real gate; this tells
+  // the user. Session 29 — visible-and-greyed instead of hidden, matching the
+  // Timeline and the Tasks tab. See GatedAction.
   //
-  // Session 29 — visible-and-greyed instead of hidden, matching the Timeline
-  // and the Tasks tab. See GatedAction.
-  const writeGateCtx = {
-    appRole: role,
-    projectRole: ctx?.myProjectRole,
-    isStaffed: ctx?.projectIsStaffed,
-    ready: permsReady,
-  }
-  const canWrite = canOnProject(writeGateCtx, 'project.entity.write')
-  const writeReason = projectActionDeniedReason(writeGateCtx, 'project.entity.write')
+  // 0151 (build 6): the gates are useProjectAccess()'s, never a context built
+  // here by hand (one without `noRoles` greyed every control on the Local
+  // Server, which has no roles; one without the roster's readiness read a
+  // roster still loading as "no team"). And there are two:
+  //   canItems / itemsReason — project.items.write (can_write_production_items):
+  //     creating and changing an asset — New asset, its name, type, phase,
+  //     status, dates, description, picture, Assigned to, and the scenes,
+  //     shots, levels and experiences it is in (a drag into a group too). A
+  //     reviewer seat has it.
+  //   canWrite / writeReason — project.entity.write (can_write_project):
+  //     deleting an asset (the Trash), a task template applied (it creates
+  //     tasks), handing a task to someone, and the views and groupings saved
+  //     for everyone. A reviewer does not have it.
+  const { canWrite, writeReason, canItems, itemsReason } = useProjectAccess()
+
+  // 0150 (build 6): "Assigned to", where the backend keeps it (a cloud
+  // without 0150 does not: the provider's assigneesAvailable). Who may be
+  // chosen is useAssignablePeople's (the Tasks tab's rule); everyone the
+  // company has names an assignee who left the team.
+  const assigneesOn = ctx?.assigneesAvailable !== false
+  const assignable = useAssignablePeople()
+  const allPeople = useRosterMembers().members || NO_PEOPLE
 
   // Collapsed groups
   const [collapsedGroups, setCollapsedGroups] = useState(new Set())
@@ -271,8 +290,9 @@ export default function ProjectAssetsView() {
   }), [ctx?.scenes, ctx?.shots, ctx?.levels, ctx?.experiences])
   const kinds = useMemo(() => assetKindsOf(project, assets), [project, assets])
   const taskCountOf = useCallback((a) => taskCountByAsset[a.id] || 0, [taskCountByAsset])
-  const description = useMemo(() => assetsDescription({ kinds, phases, lookup, kindRows, taskCountOf }),
-    [kinds, phases, lookup, kindRows, taskCountOf])
+  const description = useMemo(() => assetsDescription({
+    kinds, phases, lookup, kindRows, taskCountOf, assignees: assigneesOn, members: assignable, allMembers: allPeople,
+  }), [kinds, phases, lookup, kindRows, taskCountOf, assigneesOn, assignable, allPeople])
   // F10 (rabbit A3): the screen around the views, the four tables' one hook
   // (views/tableViews/useTableScreen.jsx): who changed a view (the roster),
   // the toast, the views' questions, the live region, a refusal's Banner, the
@@ -314,18 +334,28 @@ export default function ProjectAssetsView() {
       let key
       if (groupBy === 'type') key = a.type || 'other'
       else if (groupBy === 'phase_id') key = a.phase_id || '__none__'
+      else if (groupBy === 'assignee_id') key = a.assignee_id || '__none__'
       else key = a.status || 'not_started'
       if (!map[key]) map[key] = []
       map[key].push(a)
     }
+    // 0150: by Assigned to, a group per person the picker offers, then anyone
+    // assigned who is no longer offered (an asset never drops out of the
+    // table for it), then Unassigned.
+    const offered = assignable.map(p => p.id)
     const every = groupBy === 'type' ? ASSET_TYPES
       : groupBy === 'status' ? ASSET_STATUSES
-        : [...phases.map(p => p.id), '__none__']
+        : groupBy === 'assignee_id' ? [...offered, ...Object.keys(map).filter(k => k !== '__none__' && !offered.includes(k)), '__none__']
+          : [...phases.map(p => p.id), '__none__']
     const keys = hideEmpty ? every.filter(k => map[k]) : every
     return keys.map(key => ({ key, label: resolveGroupLabel(groupBy, key), assets: map[key] || [] }))
-  }, [processed, groupBy, groupedKind, hideEmpty, phases, phaseById, description, lookup, kindRows, savedOf])
+  }, [processed, groupBy, groupedKind, hideEmpty, phases, phaseById, description, lookup, kindRows, savedOf, assignable, allPeople])
 
   function resolveGroupLabel(field, key) {
+    if (field === 'assignee_id') {
+      if (key === '__none__') return 'Unassigned'
+      return assignable.find(p => p.id === key)?.name || allPeople.find(p => p.id === key)?.name || 'Someone not on this project'
+    }
     if (key === '__none__') return 'No phase'
     if (field === 'phase_id') return phaseById[key]?.name || key
     if (field === 'status') return STATUS_LABELS[key] || fmt(key)
@@ -340,9 +370,10 @@ export default function ProjectAssetsView() {
   // ("No …": none), one undoable write inside the shell's undo toast (Ctrl+Z
   // is not bound on this tab). Its items of the kind that are not live (not
   // loaded) are kept, as a task's hidden items are (Q-N4). A drop on the
-  // group the asset is in writes nothing.
+  // group the asset is in writes nothing. 0151: changing an asset's links is
+  // project.items.write's (a reviewer drags too).
   function dropOnGroup(assetId, group) {
-    if (!canWrite || !groupedKind || typeof ctx?.updateAsset !== 'function') return
+    if (!canItems || !groupedKind || typeof ctx?.updateAsset !== 'function') return
     const asset = assets.find(a => String(a.id) === String(assetId))
     if (!asset || group.assets.some(a => a.id === asset.id)) return
     const field = ASSET_KIND_FIELD[groupedKind]
@@ -361,7 +392,7 @@ export default function ProjectAssetsView() {
   const showThumb = leading.has('thumbnail')
   // A level or experience group on a cloud without 0099 takes no drop (R1-9).
   const kindKept = linksKept(ctx, groupedKind)
-  const canDrag = canWrite && !!groupedKind && kindKept
+  const canDrag = canItems && !!groupedKind && kindKept
   // Said as well as greyed (code review round 2, R2-5): a greyed control's
   // reason reaches no screen reader, so the live region says it once.
   useEffect(() => { if (groupedKind && !kindKept) announce(ASSET_LINKS_ABSENT_REASON) }, [groupedKind, kindKept, announce])
@@ -370,7 +401,10 @@ export default function ProjectAssetsView() {
   const [showNewAssetPopup, setShowNewAssetPopup] = useState(false)
 
   // ── Handlers ──
+  // 0151: creating an asset is project.items.write's; the funnel refuses
+  // as the button is greyed (jsdom, like a script, ignores `inert`).
   function handleAddAsset() {
+    if (!canItems) return
     setShowNewAssetPopup(true)
   }
 
@@ -405,7 +439,7 @@ export default function ProjectAssetsView() {
               {processed.length}/{assets.length}
             </span>
 
-            <GatedAction allowed={canWrite}>
+            <GatedAction allowed={canItems} reason={itemsReason}>
               <Button size="sm" variant="primary" Icon={Plus} onClick={handleAddAsset}>
                 New asset
               </Button>
@@ -563,6 +597,11 @@ export default function ProjectAssetsView() {
             taskCountByAsset={taskCountByAsset}
             ctx={ctx}
             canWrite={canWrite}
+            writeReason={writeReason}
+            canItems={canItems}
+            itemsReason={itemsReason}
+            people={assignable}
+            allPeople={allPeople}
             canEditViews={tv.canEdit}
             canDrag={canDrag}
             thumbSize={thumbSize}
@@ -593,6 +632,9 @@ export default function ProjectAssetsView() {
                   cardShows={cardShows}
                   ctx={ctx}
                   canWrite={canWrite}
+                  writeReason={writeReason}
+                  canItems={canItems}
+                  itemsReason={itemsReason}
                   thumbRevision={thumbRevision}
                   onThumbChanged={() => setThumbRevision(r => r + 1)}
                   onWarningClick={(id) => setWarningAssetId(id)}
@@ -610,6 +652,9 @@ export default function ProjectAssetsView() {
             cardShows={cardShows}
             ctx={ctx}
             canWrite={canWrite}
+            writeReason={writeReason}
+            canItems={canItems}
+            itemsReason={itemsReason}
             thumbRevision={thumbRevision}
             onThumbChanged={() => setThumbRevision(r => r + 1)}
             onWarningClick={(id) => setWarningAssetId(id)}
@@ -657,13 +702,20 @@ export default function ProjectAssetsView() {
           onClose={() => setDetailAssetId(null)}
           canWrite={canWrite}
           writeReason={writeReason}
+          canItems={canItems}
+          itemsReason={itemsReason}
         />
       )}
 
-      {showNewAssetPopup && (
+      {/* 0151: open only while the seat may create (it closes if the seat
+          goes); its task template is project.entity.write's. */}
+      {showNewAssetPopup && canItems && (
         <NewAssetPopup
           ctx={ctx}
           phases={phases}
+          canWrite={canWrite}
+          writeReason={writeReason}
+          canItems={canItems}
           onCreated={(assetId) => {
             setShowNewAssetPopup(false)
             if (assetId) setDetailAssetId(assetId)
@@ -720,7 +772,13 @@ function GroupingMore({ group, canEditViews, onRemoveGrouping }) {
 // a selection holds only the rows the table shows (defect 4); grouped by a
 // linked kind, a row drags into a group (`canDrag`, `onDropOnGroup`, her
 // Q-D1), and a project grouping's band has its *…* (Q-D5).
-function AssetTable({ assets, groups, groupBy, columns, showThumb = true, phases, taskCountByAsset, ctx, canWrite, canEditViews = false, canDrag = false, thumbSize, thumbRevision, collapsedGroups, toggleGroup, onThumbChanged, onWarningClick, onDetailClick, onHistoryClick, onDropOnGroup, onRemoveGrouping }) {
+// 0151 (build 6): two gates, each with its sentence. `canItems` changes an
+// asset (a row's cells, the bulk bar's Status, Type and Phase); `canWrite`
+// deletes one (a row's Delete, the bulk Delete). A denied control stays,
+// greyed, saying why; each funnel refuses first. Both default closed: the
+// view hands them over. `people` / `allPeople`: the Assigned to picker's
+// (0150), where the view shows that column.
+function AssetTable({ assets, groups, groupBy, columns, showThumb = true, phases, taskCountByAsset, ctx, canWrite = false, writeReason = null, canItems = false, itemsReason = null, people = NO_PEOPLE, allPeople = NO_PEOPLE, canEditViews = false, canDrag = false, thumbSize, thumbRevision, collapsedGroups, toggleGroup, onThumbChanged, onWarningClick, onDetailClick, onHistoryClick, onDropOnGroup, onRemoveGrouping }) {
   // ── Multi-select state ──
   const [selected, setSelected] = useState(new Set())
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false)
@@ -751,6 +809,7 @@ function AssetTable({ assets, groups, groupBy, columns, showThumb = true, phases
   }
   function clearSelection() { setSelected(new Set()) }
   function bulkUpdate(patch) {
+    if (!canItems) return
     for (const id of selected) ctx?.updateAsset?.(id, patch)
     clearSelection()
   }
@@ -758,10 +817,12 @@ function AssetTable({ assets, groups, groupBy, columns, showThumb = true, phases
   // W9: the confirm is the kit's Dialog now, not window.confirm — the same
   // question, and its Delete does exactly what OK did.
   function bulkDelete() {
+    if (!canWrite) return
     setConfirmBulkDelete(true)
   }
   function confirmedBulkDelete() {
     setConfirmBulkDelete(false)
+    if (!canWrite) return
     // Batch deletes reject on partial failure — the provider already
     // records the error in its state, so just swallow the rejection.
     ctx?.deleteAssets?.([...selected])?.catch(() => {})
@@ -790,9 +851,14 @@ function AssetTable({ assets, groups, groupBy, columns, showThumb = true, phases
       taskCount={taskCountByAsset[a.id] || 0}
       warning={ctx?.selectAssetStatusWarning?.(a)}
       thumbRevision={thumbRevision}
-      onUpdate={(patch) => ctx.updateAsset(a.id, patch)}
-      readOnly={!canWrite}
-      onDelete={canWrite ? () => ctx.deleteAsset(a.id) : null}
+      onUpdate={(patch) => { if (canItems) return ctx.updateAsset(a.id, patch) }}
+      readOnly={!canItems}
+      readOnlyReason={itemsReason}
+      onDelete={() => { if (canWrite) ctx.deleteAsset(a.id) }}
+      canDelete={canWrite}
+      deleteReason={writeReason}
+      people={people}
+      allPeople={allPeople}
       onWarningClick={() => onWarningClick?.(a.id)}
       onDetailClick={() => onDetailClick?.(a.id)}
       onHistoryClick={onHistoryClick ? () => onHistoryClick(a.id) : null}
@@ -814,14 +880,18 @@ function AssetTable({ assets, groups, groupBy, columns, showThumb = true, phases
           <span className="rb-asset-bulk-count">
             {selected.size} selected
           </span>
-          {/* See ProjectTasksView's equivalent: one wrapper for the whole bulk
-              group, so it dims and explains itself without six separate
-              tooltips; the sheet gives it the bar's own gap. */}
-          <GatedAction allowed={canWrite} className="rb-asset-bulk-gate">
+          {/* See ProjectTasksView's equivalent: one wrapper per gate, so each
+              group dims and explains itself without a tooltip per control;
+              the sheet gives each the bar's own gap. 0151: the three changes
+              are project.items.write's (a reviewer makes them), Delete is
+              project.entity.write's (a reviewer may not). */}
+          <GatedAction allowed={canItems} reason={itemsReason} className="rb-asset-bulk-gate">
             <span className="rb-asset-divider" aria-hidden="true" />
             <AssetBulkSelect label="Status" options={ASSET_STATUSES} labels={STATUS_LABELS} onPick={v => bulkUpdate({ status: v })} />
             <AssetBulkSelect label="Type" options={ASSET_TYPES} labels={TYPE_LABELS} onPick={v => bulkUpdate({ type: v })} />
             <AssetBulkSelect label="Phase" options={phases.map(p => p.id)} labels={phases.reduce((m, p) => { m[p.id] = p.name; return m }, {})} onPick={v => bulkUpdate({ phase_id: v || null })} allowEmpty />
+          </GatedAction>
+          <GatedAction allowed={canWrite} reason={writeReason} className="rb-asset-bulk-gate">
             <span className="rb-asset-divider" aria-hidden="true" />
             <Button size="sm" variant="danger" Icon={Trash2} onClick={bulkDelete}>
               Delete
@@ -982,7 +1052,14 @@ function AssetBulkSelect({ label, options, labels, onPick, allowEmpty }) {
 // VW1e: `showThumb` (the view may hide the picture, her Q-J); `draggable`
 // (grouped by a linked kind, for a seat that may write, her Q-D1) and `drop`
 // (its group's handlers, AssetGroupRows).
-function AssetRow({ asset, columns, showThumb = true, phaseOptions, taskCount, warning, thumbRevision, onUpdate, onDelete, onWarningClick, onDetailClick, onHistoryClick, onThumbChanged, isSelected, onToggleSelect, readOnly = false, draggable = false, drop = null }) {
+// 0151 (build 6): `readOnly` is project.items.write refused, and
+// `readOnlyReason` its sentence on every disabled control (a select's or a
+// date's `title`, the picture's button greyed); Delete is drawn always and
+// greyed with `deleteReason` when `canDelete` (project.entity.write) is
+// refused, so a reviewer who changes the row sees why it does not go to the
+// Trash. 0150: the Assigned to cell, from `people` (whom the picker offers)
+// and `allPeople` (who an assignee off the team is).
+function AssetRow({ asset, columns, showThumb = true, phaseOptions, taskCount, warning, thumbRevision, onUpdate, onDelete, onWarningClick, onDetailClick, onHistoryClick, onThumbChanged, isSelected, onToggleSelect, readOnly = false, readOnlyReason = null, canDelete = false, deleteReason = null, people = NO_PEOPLE, allPeople = NO_PEOPLE, draggable = false, drop = null }) {
   // Only the remove-thumbnail button still mounts on hover, as it always did;
   // every other hover state is the sheet's (`.rb-asset-row:hover`, the kit's
   // HoverActions), so none of them is decided in a style any more.
@@ -990,8 +1067,12 @@ function AssetRow({ asset, columns, showThumb = true, phaseOptions, taskCount, w
   const hasThumbnail = !!asset.thumbnail_image
   // What every icon-only control on the row is named for.
   const name = asset.name || 'Untitled'
+  // The sentence a disabled control carries (a disabled select or date shows
+  // its own `title`; a disabled button would not, so buttons are GatedAction's).
+  const deniedTitle = readOnly ? (readOnlyReason || undefined) : undefined
 
   const handleSetThumbnail = useCallback(async () => {
+    if (readOnly) return
     if (!window.electronAPI?.rabbit?.pickImage) return
     const imagePath = await window.electronAPI.rabbit.pickImage()
     if (!imagePath) return
@@ -1000,15 +1081,16 @@ function AssetRow({ asset, columns, showThumb = true, phaseOptions, taskCount, w
       await window.electronAPI.rabbit.generateAssetThumbnail({ assetId: asset.id, sourcePath: imagePath })
     } catch (e) { console.error('thumbnail gen failed:', e) }
     onThumbChanged?.()
-  }, [asset.id, onUpdate, onThumbChanged])
+  }, [asset.id, onUpdate, onThumbChanged, readOnly])
 
   const handleClearThumbnail = useCallback(async () => {
+    if (readOnly) return
     await onUpdate({ thumbnail_image: null })
     try {
       await window.electronAPI.rabbit.clearAssetThumbnail({ assetId: asset.id })
     } catch {}
     onThumbChanged?.()
-  }, [asset.id, onUpdate, onThumbChanged])
+  }, [asset.id, onUpdate, onThumbChanged, readOnly])
 
   // The cell selects are the kit's CellSelect: borderless, the cell's own
   // text until the row is hovered or focused. Every one is disabled for a
@@ -1023,6 +1105,7 @@ function AssetRow({ asset, columns, showThumb = true, phaseOptions, taskCount, w
           value={asset[key] || ''}
           onChange={e => onUpdate({ [key]: e.target.value || null })}
           readOnly={readOnly} disabled={readOnly}
+          title={deniedTitle}
           aria-label={`${label} for ${name}`}
           className="rb-asset-date"
           data-empty={asset[key] ? 'false' : 'true'}
@@ -1045,8 +1128,12 @@ function AssetRow({ asset, columns, showThumb = true, phaseOptions, taskCount, w
                 <IconButton size="sm" Icon={History} title={`View edit history for ${name}`} onClick={onHistoryClick} />
               )}
               {onDelete && (
-                // Soft delete — no confirm; the shell-level undo toast covers it.
-                <IconButton size="sm" Icon={Trash2} danger title={`Delete ${name}`} onClick={onDelete} />
+                // Soft delete — no confirm; the shell-level undo toast covers
+                // it. 0151: drawn for every seat, greyed with the reason where
+                // the Trash is not the seat's (a reviewer's).
+                <GatedAction allowed={canDelete} reason={deleteReason}>
+                  <IconButton size="sm" Icon={Trash2} danger title={`Delete ${name}`} onClick={onDelete} />
+                </GatedAction>
               )}
             </>}>
               <CellInlineText value={asset.name || ''} placeholder="Untitled" onCommit={v => onUpdate({ name: v })} readOnly={readOnly} />
@@ -1062,6 +1149,7 @@ function AssetRow({ asset, columns, showThumb = true, phaseOptions, taskCount, w
               onChange={v => onUpdate({ type: v })}
               options={TYPE_OPTIONS}
               disabled={readOnly}
+              title={deniedTitle}
               aria-label={`Type for ${name}`}
             />
           </Td>
@@ -1076,8 +1164,28 @@ function AssetRow({ asset, columns, showThumb = true, phaseOptions, taskCount, w
               placeholder="—"
               options={phaseOptions}
               disabled={readOnly}
+              title={deniedTitle}
               aria-label={`Phase for ${name}`}
             />
+          </Td>
+        )
+      case 'assignee_id':
+        // 0150: the person the asset is assigned to, in the row's quiet
+        // select (the kit CellSelect's look, around the shared picker).
+        return (
+          <Td key={col.key}>
+            <span className="ui-cell-select rb-asset-quiet-select">
+              <AssigneeSelect
+                value={asset.assignee_id || null}
+                people={people}
+                allPeople={allPeople}
+                onChange={assignee_id => onUpdate({ assignee_id })}
+                disabled={readOnly}
+                reason={readOnlyReason}
+                className=""
+                label={`Assigned to for ${name}`}
+              />
+            </span>
           </Td>
         )
       case 'status':
@@ -1093,6 +1201,7 @@ function AssetRow({ asset, columns, showThumb = true, phaseOptions, taskCount, w
                 onChange={v => onUpdate({ status: v })}
                 options={STATUS_OPTIONS}
                 disabled={readOnly}
+                title={deniedTitle}
                 aria-label={`Status for ${name}`}
               />
               {warning && (
@@ -1152,37 +1261,41 @@ function AssetRow({ asset, columns, showThumb = true, phaseOptions, taskCount, w
 
       {/* Thumbnail: the column's one width; a row with no thumbnail
           letterboxes its 36px placeholder in it, centred (R4-04). VW1e: a
-          view may hide the column (her Q-J). */}
+          view may hide the column (her Q-J). 0151: the picture is the
+          asset's (project.items.write): greyed with the reason where the
+          seat may not change it, a block so the placeholder stays centred. */}
       {showThumb && (
       <Td className="rb-asset-thumb-cell">
-        {hasThumbnail ? (
-          <div
-            className="rb-asset-thumb"
-            onClick={handleSetThumbnail}
-            title={`Change thumbnail for ${name}`}
-          >
-            <img
-              className="rb-asset-thumb-img"
-              src={`/api/rabbit/projects/${asset.project_id}/assets/${asset.id}/thumbnail?r=${thumbRevision}`}
-              alt=""
-            />
-            {hovered && (
-              <IconButton size="sm" Icon={ImageOff} danger
-                className="rb-asset-thumb-remove"
-                title={`Remove thumbnail for ${name}`}
-                onClick={(e) => { e.stopPropagation(); handleClearThumbnail() }} />
-            )}
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={handleSetThumbnail}
-            className="rb-asset-thumb-set"
-            title={`Set thumbnail for ${name}`}
-          >
-            <ImagePlus aria-hidden="true" />
-          </button>
-        )}
+        <GatedAction allowed={!readOnly} reason={readOnlyReason} display="block">
+          {hasThumbnail ? (
+            <div
+              className="rb-asset-thumb"
+              onClick={handleSetThumbnail}
+              title={`Change thumbnail for ${name}`}
+            >
+              <img
+                className="rb-asset-thumb-img"
+                src={`/api/rabbit/projects/${asset.project_id}/assets/${asset.id}/thumbnail?r=${thumbRevision}`}
+                alt=""
+              />
+              {hovered && !readOnly && (
+                <IconButton size="sm" Icon={ImageOff} danger
+                  className="rb-asset-thumb-remove"
+                  title={`Remove thumbnail for ${name}`}
+                  onClick={(e) => { e.stopPropagation(); handleClearThumbnail() }} />
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleSetThumbnail}
+              className="rb-asset-thumb-set"
+              title={`Set thumbnail for ${name}`}
+            >
+              <ImagePlus aria-hidden="true" />
+            </button>
+          )}
+        </GatedAction>
       </Td>
       )}
 
@@ -1198,8 +1311,9 @@ function AssetRow({ asset, columns, showThumb = true, phaseOptions, taskCount, w
 // ═════════════════════════════════════════════════════
 // VW1e: `cardShows`, the card's own lines the view shows (her Q-E; Q-P2, one
 // field list for the table and the cards: status, type, phase, tasks). Null
-// shows every line.
-function AssetGallery({ assets, phaseById, taskCountByAsset, cardShows = null, ctx, canWrite, thumbRevision, onThumbChanged, onWarningClick, onDetailClick }) {
+// shows every line. 0151: the table's two gates — `canItems` changes a card's
+// asset, `canWrite` deletes it — each with its sentence; both default closed.
+function AssetGallery({ assets, phaseById, taskCountByAsset, cardShows = null, ctx, canWrite = false, writeReason = null, canItems = false, itemsReason = null, thumbRevision, onThumbChanged, onWarningClick, onDetailClick }) {
   if (assets.length === 0) {
     // The kit's empty state (R4-13), in sentence case.
     return <EmptyState Icon={Boxes} title="No assets" />
@@ -1215,9 +1329,11 @@ function AssetGallery({ assets, phaseById, taskCountByAsset, cardShows = null, c
           shows={cardShows}
           warning={ctx?.selectAssetStatusWarning?.(a)}
           thumbRevision={thumbRevision}
-          onUpdate={(patch) => ctx.updateAsset(a.id, patch)}
-          readOnly={!canWrite}
-          onDelete={canWrite ? () => ctx.deleteAsset(a.id) : null}
+          onUpdate={(patch) => { if (canItems) return ctx.updateAsset(a.id, patch) }}
+          readOnly={!canItems}
+          onDelete={() => { if (canWrite) ctx.deleteAsset(a.id) }}
+          canDelete={canWrite}
+          deleteReason={writeReason}
           onWarningClick={() => onWarningClick?.(a.id)}
           onDetailClick={() => onDetailClick?.(a.id)}
           onThumbChanged={onThumbChanged}
@@ -1232,7 +1348,11 @@ function AssetGallery({ assets, phaseById, taskCountByAsset, cardShows = null, c
 // words and tone from the one STATUS map; the 2px status-colour bar under
 // the picture said the same thing again and is gone), the name at 600 and
 // the task count in the mono.
-function AssetCard({ asset, phaseLabel, taskCount, shows = null, warning, thumbRevision, onUpdate, onDelete, onWarningClick, onDetailClick, onThumbChanged, readOnly = false }) {
+// 0151: `readOnly` (project.items.write refused) leaves the name its words
+// and mounts no picture tool on hover (the tool sits on the picture by the
+// sheet's own position, which a greyed wrapper would undo); Delete is drawn
+// always, greyed with `deleteReason` where `canDelete` is refused.
+function AssetCard({ asset, phaseLabel, taskCount, shows = null, warning, thumbRevision, onUpdate, onDelete, onWarningClick, onDetailClick, onThumbChanged, readOnly = false, canDelete = false, deleteReason = null }) {
   // VW1e: which of the card's own lines the view shows (finding 6's rule,
   // built for the Gallery); the picture block is the card and always stays.
   const show = (key) => !shows || shows.has(key)
@@ -1248,6 +1368,7 @@ function AssetCard({ asset, phaseLabel, taskCount, shows = null, warning, thumbR
     .join('')
 
   const handleSetThumbnail = useCallback(async () => {
+    if (readOnly) return
     if (!window.electronAPI?.rabbit?.pickImage) return
     const imagePath = await window.electronAPI.rabbit.pickImage()
     if (!imagePath) return
@@ -1256,7 +1377,7 @@ function AssetCard({ asset, phaseLabel, taskCount, shows = null, warning, thumbR
       await window.electronAPI.rabbit.generateAssetThumbnail({ assetId: asset.id, sourcePath: imagePath })
     } catch (e) { console.error('thumbnail gen failed:', e) }
     onThumbChanged?.()
-  }, [asset.id, onUpdate, onThumbChanged])
+  }, [asset.id, onUpdate, onThumbChanged, readOnly])
 
   return (
     <Card
@@ -1290,10 +1411,12 @@ function AssetCard({ asset, phaseLabel, taskCount, shows = null, warning, thumbR
               className="rb-asset-card-tool rb-asset-card-detail"
               title={`Open ${name}`}
               onClick={onDetailClick} />
-            <IconButton size="sm" Icon={ImagePlus}
-              className="rb-asset-card-tool rb-asset-card-thumb"
-              title={hasThumbnail ? `Change thumbnail for ${name}` : `Set thumbnail for ${name}`}
-              onClick={handleSetThumbnail} />
+            {!readOnly && (
+              <IconButton size="sm" Icon={ImagePlus}
+                className="rb-asset-card-tool rb-asset-card-thumb"
+                title={hasThumbnail ? `Change thumbnail for ${name}` : `Set thumbnail for ${name}`}
+                onClick={handleSetThumbnail} />
+            )}
           </>
         )}
         {/* On the paper, so the badge's tint reads the same over a picture. */}
@@ -1331,7 +1454,9 @@ function AssetCard({ asset, phaseLabel, taskCount, shows = null, warning, thumbR
         )}
         {onDelete && (
           // Soft delete — no confirm; the shell-level undo toast covers it.
-          <IconButton size="sm" Icon={Trash2} danger title={`Delete ${name}`} onClick={onDelete} />
+          <GatedAction allowed={canDelete} reason={deleteReason}>
+            <IconButton size="sm" Icon={Trash2} danger title={`Delete ${name}`} onClick={onDelete} />
+          </GatedAction>
         )}
       </div>
     </Card>
@@ -1349,7 +1474,12 @@ function AssetCard({ asset, phaseLabel, taskCount, shows = null, warning, thumbR
 // delete question is: the kit Dialog does not portal (B4-KR-2), and a fixed
 // layer inside a transformed host lays out inside that host's box. React
 // events still bubble through the tree it was written in.
-function NewAssetPopup({ ctx, phases, onCreated, onClose }) {
+// 0151 (build 6): creating the asset is project.items.write's (`canItems`; a
+// reviewer creates), and the confirm refuses without it. Its task template
+// creates TASKS, project.entity.write's (`canWrite`): for a seat without it
+// the template field is disabled with `writeReason`, and no template is
+// applied or recorded. Both default closed: the view hands them over.
+function NewAssetPopup({ ctx, phases, onCreated, onClose, canItems = false, canWrite = false, writeReason = null }) {
   const tt = useTaskTemplates()
 
   // Draft state — nothing touches the DB until confirm
@@ -1377,7 +1507,8 @@ function NewAssetPopup({ ctx, phases, onCreated, onClose }) {
     tt.loadProjectTemplates(pid).then(list => setProjectTemplates(list || []))
   }, [ctx?.project?.id, tt.loadProjectTemplates])
 
-  const selectedTemplate = selectedTemplateId
+  // 0151: a template is chosen only by a seat that may create its tasks.
+  const selectedTemplate = selectedTemplateId && canWrite
     ? projectTemplates.find(t => t.id === selectedTemplateId)
     : null
   const previewTasks = selectedTemplate?.tasks || []
@@ -1386,7 +1517,7 @@ function NewAssetPopup({ ctx, phases, onCreated, onClose }) {
 
   // ── Confirm & Create ──
   async function handleConfirm() {
-    if (!ctx?.addAsset || !draft.name.trim()) return
+    if (!canItems || !ctx?.addAsset || !draft.name.trim()) return
     setCreating(true)
     setError(null)
     try {
@@ -1404,7 +1535,8 @@ function NewAssetPopup({ ctx, phases, onCreated, onClose }) {
         // it), and sending `null` unconditionally meant a warning on every
         // single create for a dropdown that is permanently empty in cloud —
         // listProjectTaskTemplates exists only on localServerAdapter.
-        ...(selectedTemplateId ? { task_template_id: selectedTemplateId } : {}),
+        // 0151: and only a template this seat may apply (selectedTemplate).
+        ...(selectedTemplate ? { task_template_id: selectedTemplate.id } : {}),
       })
       if (!created?.id) return
 
@@ -1569,20 +1701,26 @@ function NewAssetPopup({ ctx, phases, onCreated, onClose }) {
           />
         </Field>
 
-        {/* Task template selector */}
+        {/* Task template selector. 0151: it creates tasks, so it is
+            project.entity.write's: greyed with the reason for a reviewer
+            (GatedAction, a block so the field keeps its width; a native
+            `disabled` here would be drawn by the empty field's rule, not the
+            kit's disabled one). */}
         <Field label="Task template">
-          <select
-            value={selectedTemplateId}
-            onChange={e => setSelectedTemplateId(e.target.value)}
-            className="ui-input rb-asset-form-field"
-            data-empty={selectedTemplateId ? 'false' : 'true'}>
-            <option value="">No template</option>
-            {projectTemplates.map(tmpl => {
-              const count = (tmpl.tasks || []).length
-              const days = (tmpl.tasks || []).reduce((s, t) => s + (t.bid_days || 0), 0)
-              return <option key={tmpl.id} value={tmpl.id}>{tmpl.name} ({count} tasks, {days}d)</option>
-            })}
-          </select>
+          <GatedAction allowed={canWrite} reason={writeReason} display="block">
+            <select
+              value={canWrite ? selectedTemplateId : ''}
+              onChange={e => { if (canWrite) setSelectedTemplateId(e.target.value) }}
+              className="ui-input rb-asset-form-field"
+              data-empty={canWrite && selectedTemplateId ? 'false' : 'true'}>
+              <option value="">No template</option>
+              {projectTemplates.map(tmpl => {
+                const count = (tmpl.tasks || []).length
+                const days = (tmpl.tasks || []).reduce((s, t) => s + (t.bid_days || 0), 0)
+                return <option key={tmpl.id} value={tmpl.id}>{tmpl.name} ({count} tasks, {days}d)</option>
+              })}
+            </select>
+          </GatedAction>
         </Field>
 
         {/* Template task preview: a hairline list, its head in the Label step
@@ -1626,12 +1764,35 @@ function NewAssetPopup({ ctx, phases, onCreated, onClose }) {
 // their chrome is the kit's.
 // Exported (post-overhaul S3b, P1-23): the Scenes popups open a related
 // asset in it, over themselves, as a task opens in TaskDetailPopup.
-// `canWrite` (post-overhaul S3c, S3b-01 / S3b-09's relation pickers): whether
-// this seat may change the asset's relations. A reviewer sees the relation
-// fields and the sidebar's links greyed with the reason, and the pickers'
-// funnels refuse. Open by default for a caller that does not say. The rest
-// of the popup's gate is the Assets lane's (OUTSTANDING S3b-09).
-export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onThumbChanged, onClose, canWrite = true, writeReason = null }) {
+// The gates (0151, build 6; S3c's `canWrite` gated the relations alone, open
+// by default, and left the rest to this lane: OUTSTANDING S3b-09):
+//   canItems / itemsReason — project.items.write: the asset's own fields
+//     (its name, picture, type, status, phase, Assigned to, dates,
+//     description) and its scenes, shots, levels and experiences, here and
+//     in the relations sidebar. A reviewer changes them.
+//   canWrite / writeReason — project.entity.write: a task template applied
+//     (it creates tasks), a task handed to someone, the asset's company tags.
+//     A reviewer does not.
+//   Each task in the window is worked on by its own rule, canWorkOnTask: a
+//     reviewer works on the tasks assigned to them, nobody else's.
+// A caller hands its own gates (the Assets tab hands all four; a Scenes
+// popup hands its `canWrite`); one it does not hand is useProjectAccess()'s,
+// never an open default — a caller that said nothing got a window the
+// database refused.
+export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onThumbChanged, onClose, canWrite: canWriteGiven, writeReason: writeReasonGiven, canItems: canItemsGiven, itemsReason: itemsReasonGiven }) {
+  const access = useProjectAccess()
+  const canWrite = canWriteGiven ?? access.canWrite
+  const writeReason = writeReasonGiven ?? access.writeReason
+  const canItems = canItemsGiven ?? access.canItems
+  const itemsReason = itemsReasonGiven ?? access.itemsReason
+  // Who is signed in, for a task's own rule: the cloud's session, else the
+  // permissions' (useRabbit().authUserId is null off the cloud).
+  const perms = usePermissions()
+  const userId = ctx?.authUserId ?? perms?.userId ?? null
+  // 0150: the Assigned to picker's people, where the backend keeps it.
+  const assigneesOn = ctx?.assigneesAvailable !== false
+  const assignable = useAssignablePeople()
+  const allPeople = useRosterMembers().members || NO_PEOPLE
   const tm = useTeamMembers()
   const guard = useDependencyStatusGuard(ctx)
   const tt = useTaskTemplates()
@@ -1688,9 +1849,10 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
     })
   }, [asset?.project_id, tt.loadProjectTemplates])
 
-  // Apply template — create tasks from template definition
+  // Apply template — create tasks from template definition. 0151: creating
+  // tasks is project.entity.write's; the funnel refuses without it.
   async function handleApplyTemplate(templateId) {
-    if (!templateId || !ctx?.addTask || !asset) return
+    if (!canWrite || !templateId || !ctx?.addTask || !asset) return
     const template = projectTemplates.find(t => t.id === templateId)
     if (!template?.tasks?.length) return
 
@@ -1780,11 +1942,18 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
     experiences: asset.experience_ids?.length || 0,
   }
 
+  // The window's one funnel for the asset's own fields (0151): it refuses
+  // before the provider's optimistic write when the seat may not change it.
   function handleUpdateAsset(patch) {
+    if (!canItems) return undefined
     return ctx?.updateAsset?.(asset.id, patch)
   }
+  // A disabled select's or date's own sentence (a disabled button would not
+  // show one: those are GatedAction's).
+  const itemsTitle = canItems ? undefined : (itemsReason || undefined)
 
   async function handleSetThumbnail() {
+    if (!canItems) return
     if (!window.electronAPI?.rabbit?.pickImage) return
     const imagePath = await window.electronAPI.rabbit.pickImage()
     if (!imagePath) return
@@ -1796,6 +1965,7 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
   }
 
   async function handleClearThumbnail() {
+    if (!canItems) return
     handleUpdateAsset({ thumbnail_image: null })
     try {
       await window.electronAPI.rabbit.clearAssetThumbnail({ assetId: asset.id })
@@ -1809,7 +1979,8 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
       className="rb-asset-detail"
       aria-label={name}
       // The editable name, with the entity icon, at the H2 step (R4-09): it
-      // edits exactly as it did.
+      // edits exactly as it did. 0151: the words alone for a seat that may
+      // not change the asset.
       title={(
         <span className="rb-asset-detail-title">
           <Boxes className="rb-asset-detail-icon" aria-hidden="true" />
@@ -1817,6 +1988,7 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
             value={asset.name || ''}
             onCommit={(name) => handleUpdateAsset({ name })}
             placeholder="Untitled asset"
+            readOnly={!canItems}
           />
         </span>
       )}
@@ -1833,9 +2005,10 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
       )}
     >
       <div className="rb-asset-detail-body">
-        {/* LEFT COLUMN — Relations sidebar (RelationsPanel's) */}
+        {/* LEFT COLUMN — Relations sidebar (RelationsPanel's). Its `canWrite`
+            is "may change the asset's relations": project.items.write (0151). */}
         <div className="rb-asset-detail-side">
-          <AssetRelationsSidebar asset={asset} ctx={ctx} canWrite={canWrite} writeReason={writeReason} />
+          <AssetRelationsSidebar asset={asset} ctx={ctx} canWrite={canItems} writeReason={itemsReason} />
         </div>
 
         {/* RIGHT COLUMN — Properties */}
@@ -1860,14 +2033,21 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
               <span className="rb-asset-prop-label text-label uppercase">
                 Thumbnail
               </span>
+              {/* 0151: the picture is the asset's (project.items.write); each
+                  button greyed with the reason on its own, so the row's gap
+                  stays between them. */}
               <div className="rb-asset-detail-thumbacts">
-                <Button size="sm" Icon={ImagePlus} onClick={handleSetThumbnail}>
-                  {hasThumbnail ? 'Change' : 'Set thumbnail'}
-                </Button>
-                {hasThumbnail && (
-                  <Button size="sm" variant="danger" Icon={ImageOff} onClick={handleClearThumbnail}>
-                    Remove
+                <GatedAction allowed={canItems} reason={itemsReason}>
+                  <Button size="sm" Icon={ImagePlus} onClick={handleSetThumbnail}>
+                    {hasThumbnail ? 'Change' : 'Set thumbnail'}
                   </Button>
+                </GatedAction>
+                {hasThumbnail && (
+                  <GatedAction allowed={canItems} reason={itemsReason}>
+                    <Button size="sm" variant="danger" Icon={ImageOff} onClick={handleClearThumbnail}>
+                      Remove
+                    </Button>
+                  </GatedAction>
                 )}
               </div>
               {hasThumbnail && (
@@ -1881,13 +2061,18 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
           {/* Properties grid: the Label step over each value, and every editor
               the table's own — the kit's CellSelect, the lane's date field, a
               quiet button — so the popup and the row it was opened from speak
-              one language. Each control carries its own name. */}
+              one language. Each control carries its own name. 0151: the
+              asset's own fields are project.items.write's, each disabled with
+              its reason where the seat may not change them; the template
+              (it creates tasks) is project.entity.write's. */}
           <div className="rb-asset-prop-grid">
             <PropField label="Type">
               <CellSelect
                 value={asset.type || 'other'}
                 onChange={(type) => handleUpdateAsset({ type })}
                 options={TYPE_OPTIONS}
+                disabled={!canItems}
+                title={itemsTitle}
                 aria-label="Type"
               />
             </PropField>
@@ -1901,6 +2086,8 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
                   value={asset.status || 'not_started'}
                   onChange={(status) => handleUpdateAsset({ status })}
                   options={STATUS_OPTIONS}
+                  disabled={!canItems}
+                  title={itemsTitle}
                   aria-label="Status"
                 />
               </span>
@@ -1911,9 +2098,29 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
                 onChange={(phase_id) => handleUpdateAsset({ phase_id: phase_id || null })}
                 placeholder={'—'}
                 options={phases.map(p => ({ value: p.id, label: p.name || 'Untitled' }))}
+                disabled={!canItems}
+                title={itemsTitle}
                 aria-label="Phase"
               />
             </PropField>
+            {/* 0150: Assigned to, one person or nobody, where the backend
+                keeps it; the kit CellSelect's look around the shared picker. */}
+            {assigneesOn && (
+              <PropField label="Assigned to">
+                <span className="ui-cell-select">
+                  <AssigneeSelect
+                    value={asset.assignee_id || null}
+                    people={assignable}
+                    allPeople={allPeople}
+                    onChange={(assignee_id) => handleUpdateAsset({ assignee_id })}
+                    disabled={!canItems}
+                    reason={itemsReason}
+                    className=""
+                    label="Assigned to"
+                  />
+                </span>
+              </PropField>
+            )}
             <PropField label="Tasks" value={String(tasks.length)} numeric />
             <PropField label="Task template">
               <CellSelect
@@ -1921,7 +2128,8 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
                 onChange={(templateId) => handleApplyTemplate(templateId)}
                 placeholder={applyingTemplate ? 'Applying…' : '— Apply template'}
                 options={projectTemplates.map(tmpl => ({ value: tmpl.id, label: tmpl.name || '' }))}
-                disabled={applyingTemplate}
+                disabled={applyingTemplate || !canWrite}
+                title={canWrite ? undefined : (writeReason || undefined)}
                 aria-label="Task template"
               />
             </PropField>
@@ -1930,6 +2138,8 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
                 type="date"
                 value={asset.start_date || ''}
                 onChange={e => handleUpdateAsset({ start_date: e.target.value || null })}
+                disabled={!canItems}
+                title={itemsTitle}
                 aria-label="Start date"
                 className="rb-asset-date"
                 data-empty={asset.start_date ? 'false' : 'true'}
@@ -1940,6 +2150,8 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
                 type="date"
                 value={asset.due_date || ''}
                 onChange={e => handleUpdateAsset({ due_date: e.target.value || null })}
+                disabled={!canItems}
+                title={itemsTitle}
                 aria-label="Due date"
                 className="rb-asset-date"
                 data-empty={asset.due_date ? 'false' : 'true'}
@@ -1947,8 +2159,9 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
             </PropField>
             <div className="col-span-2">
               <PropField label="Description">
+                {/* Company tags are moth_can_write_target's: can_write_project. */}
                 <ItemTags ref={tagsRef} getAdapter={getAdapter} kind="asset" id={asset.id} canChange={canWrite} />
-                {editingDesc ? (
+                {editingDesc && canItems ? (
                   <MentionTextArea
                     autoFocus
                     value={descDraft}
@@ -1972,7 +2185,7 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
                     aria-label="Description"
                     className="ui-input rb-asset-prop-textarea"
                   />
-                ) : (
+                ) : canItems ? (
                   <button
                     type="button"
                     onClick={() => { setDescDraft(asset.description || ''); setEditingDesc(true) }}
@@ -1983,6 +2196,15 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
                       ? <MentionText text={asset.description} links={linkKeys} interactive={false} />
                       : 'Click to add description…'}
                   </button>
+                ) : (
+                  // 0151: the words alone for a seat that may not change the
+                  // asset (Session 29's read-only words; Levels' R1); an
+                  // empty one a dash, not an "add" it could not do.
+                  <span className="rb-asset-prop-text" data-empty={asset.description ? 'false' : 'true'}>
+                    {asset.description
+                      ? <MentionText text={asset.description} links={linkKeys} interactive={false} />
+                      : '—'}
+                  </span>
                 )}
                 <MentionedIn links={itemLinks.out} title="Links" />
                 <MentionedIn links={itemLinks.in} />
@@ -1998,20 +2220,22 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
                 click: it opens that field's picker. */}
             {/* Post-overhaul S3c (S3b-09's relation pickers): each badge
                 greyed with the reason for a seat that may not change the
-                asset, as the sidebar's links are. */}
+                asset, as the sidebar's links are. 0151: that seat is
+                project.items.write's (a reviewer links; a seat-less one
+                does not). */}
             {project?.scenes_enabled && (
               <PropField label="Scenes">
-                <GatedAction allowed={canWrite} reason={writeReason}>
+                <GatedAction allowed={canItems} reason={itemsReason}>
                   <RelationBadge icon={Film} count={linked.scenes} label="Scenes"
-                    onClick={() => { if (canWrite) setShowScenePicker(true) }} />
+                    onClick={() => { if (canItems) setShowScenePicker(true) }} />
                 </GatedAction>
               </PropField>
             )}
             {project?.scenes_enabled && (
               <PropField label="Shots">
-                <GatedAction allowed={canWrite} reason={writeReason}>
+                <GatedAction allowed={canItems} reason={itemsReason}>
                   <RelationBadge icon={Clapperboard} count={linked.shots} label="Shots"
-                    onClick={() => { if (canWrite) setShowShotPicker(true) }} />
+                    onClick={() => { if (canItems) setShowShotPicker(true) }} />
                 </GatedAction>
               </PropField>
             )}
@@ -2019,17 +2243,17 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
                 asset levels or experiences: greyed, saying why. */}
             {project?.levels_enabled && (
               <PropField label="Levels">
-                <GatedAction allowed={canWrite && levelsKept} reason={canWrite ? ASSET_LINKS_ABSENT_REASON : writeReason}>
+                <GatedAction allowed={canItems && levelsKept} reason={canItems ? ASSET_LINKS_ABSENT_REASON : itemsReason}>
                   <RelationBadge icon={Gamepad2} count={linked.levels} label="Levels"
-                    onClick={() => { if (canWrite && levelsKept) setShowLevelPicker(true) }} />
+                    onClick={() => { if (canItems && levelsKept) setShowLevelPicker(true) }} />
                 </GatedAction>
               </PropField>
             )}
             {project?.experiences_enabled && (
               <PropField label="Experiences">
-                <GatedAction allowed={canWrite && experiencesKept} reason={canWrite ? ASSET_LINKS_ABSENT_REASON : writeReason}>
+                <GatedAction allowed={canItems && experiencesKept} reason={canItems ? ASSET_LINKS_ABSENT_REASON : itemsReason}>
                   <RelationBadge icon={Sparkles} count={linked.experiences} label="Experiences"
-                    onClick={() => { if (canWrite && experiencesKept) setShowExperiencePicker(true) }} />
+                    onClick={() => { if (canItems && experiencesKept) setShowExperiencePicker(true) }} />
                 </GatedAction>
               </PropField>
             )}
@@ -2045,7 +2269,7 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
               homeOf={Array.isArray(ctx?.shotLists) ? homeOf : null}
               selectedIds={asset.scene_ids || []}
               onToggle={id => {
-                if (!canWrite) return
+                if (!canItems) return
                 const current = asset.scene_ids || []
                 const next = current.includes(id) ? current.filter(x => x !== id) : [...current, id]
                 ctx?.updateAsset?.(asset.id, { scene_ids: next })
@@ -2062,7 +2286,7 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
               homeOf={Array.isArray(ctx?.shotLists) ? homeOf : null}
               selectedIds={asset.shot_ids || []}
               onToggle={id => {
-                if (!canWrite) return
+                if (!canItems) return
                 const current = asset.shot_ids || []
                 const next = current.includes(id) ? current.filter(x => x !== id) : [...current, id]
                 ctx?.updateAsset?.(asset.id, { shot_ids: next })
@@ -2077,7 +2301,7 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
               items={ctx?.levels || []}
               selectedIds={asset.level_ids || []}
               onToggle={id => {
-                if (!canWrite || !levelsKept) return
+                if (!canItems || !levelsKept) return
                 const current = asset.level_ids || []
                 const next = current.includes(id) ? current.filter(x => x !== id) : [...current, id]
                 ctx?.updateAsset?.(asset.id, { level_ids: next })
@@ -2092,7 +2316,7 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
               items={ctx?.experiences || []}
               selectedIds={asset.experience_ids || []}
               onToggle={id => {
-                if (!canWrite || !experiencesKept) return
+                if (!canItems || !experiencesKept) return
                 const current = asset.experience_ids || []
                 const next = current.includes(id) ? current.filter(x => x !== id) : [...current, id]
                 ctx?.updateAsset?.(asset.id, { experience_ids: next })
@@ -2126,12 +2350,20 @@ export function AssetDetailPopup({ asset, tasks, phase, ctx, thumbRevision, onTh
                 </Row>
               )}
             >
+              {/* 0151: each task by its own rule (canWorkOnTask on the gate's
+                  context and the signed-in person): a reviewer's own task is
+                  theirs to work on, anyone else's is greyed with the reason;
+                  handing a task to someone stays project.entity.write's. */}
               {tasks.map(t => (
                 <TaskRowInPopup
                   key={t.id}
                   task={t}
                   projectMembers={projectMembers}
                   memberById={memberById}
+                  canWork={canWorkOnTask(access.gateCtx, t, userId)}
+                  workReason={taskWorkDeniedReason(access.gateCtx, t, userId)}
+                  canHandOff={canWrite}
+                  handOffReason={writeReason}
                   onUpdateTask={(patch) => guard.update({ ids: t.id, patch, write: () => ctx?.updateTask?.(t.id, patch) })}
                 />
               ))}
@@ -2168,9 +2400,23 @@ const TASK_STATUS_OPTIONS = TASK_STATUSES.map(s => ({ value: s, label: statusMet
 // StatusDot beside the words in the one ink (R4-05), where the words were the
 // status colour; the bid is a numeric cell (R4-17); an empty value is an em
 // dash (R4-19). The reviewer's violet went with the cool hues.
-function TaskRowInPopup({ task, projectMembers, memberById, onUpdateTask }) {
+// 0151 (build 6): `canWork` is canWorkOnTask for THIS task (a reviewer works
+// on their own task only) with `workReason` its sentence; `canHandOff` is
+// project.entity.write, since a reviewer keeps their task and never hands it
+// on (the database's own-task arm). A disabled select carries its sentence as
+// its title, and the row's funnel refuses before the guard and the
+// provider's optimistic write. Both default closed: the window hands them.
+function TaskRowInPopup({ task, projectMembers, memberById, onUpdateTask, canWork = false, workReason = null, canHandOff = false, handOffReason = null }) {
   const title = task.title || task.assigned_position || 'Untitled'
   const people = projectMembers.map(m => ({ value: m.id, label: m.name || '' }))
+  const assigneeOpen = canWork && canHandOff
+  const workTitle = canWork ? undefined : (workReason || undefined)
+  const assigneeTitle = assigneeOpen ? undefined : ((canWork ? handOffReason : workReason) || undefined)
+  function update(patch) {
+    if (!canWork) return
+    if ('assignee_id' in patch && !canHandOff) return
+    onUpdateTask(patch)
+  }
   return (
     <Row>
       <Td title={title}>{title}</Td>
@@ -2180,8 +2426,10 @@ function TaskRowInPopup({ task, projectMembers, memberById, onUpdateTask }) {
           <CellSelect
             className="rb-asset-status-select"
             value={task.status || 'waiting_to_start'}
-            onChange={(status) => onUpdateTask({ status })}
+            onChange={(status) => update({ status })}
             options={TASK_STATUS_OPTIONS}
+            disabled={!canWork}
+            title={workTitle}
             aria-label={`Status for ${title}`}
           />
         </span>
@@ -2192,18 +2440,22 @@ function TaskRowInPopup({ task, projectMembers, memberById, onUpdateTask }) {
       <Td>
         <CellSelect
           value={task.assignee_id || null}
-          onChange={(v) => onUpdateTask({ assignee_id: v || null })}
+          onChange={(v) => update({ assignee_id: v || null })}
           placeholder="—"
           options={people}
+          disabled={!assigneeOpen}
+          title={assigneeTitle}
           aria-label={`Assignee for ${title}`}
         />
       </Td>
       <Td>
         <CellSelect
           value={task.reviewer_id || null}
-          onChange={(v) => onUpdateTask({ reviewer_id: v || null })}
+          onChange={(v) => update({ reviewer_id: v || null })}
           placeholder="—"
           options={people}
+          disabled={!canWork}
+          title={workTitle}
           aria-label={`Reviewer for ${title}`}
         />
       </Td>
