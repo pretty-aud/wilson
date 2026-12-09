@@ -439,12 +439,15 @@ describe('project write gate', () => {
     // The census that would have caught the Timeline in S23 instead of S29.
     // Post-overhaul S3b: the Scenes tab, whose scene and shot verbs were
     // ungated until a reviewer could write shot lists beside them.
+    // Build 6: the Levels and Experiences page (EntityListView), gated since R1
+    // by a context it built by hand, now on useProjectAccess.
     const surfaces = [
       'tools/rabbit_v0.1.0/views/TimelineView.jsx',
       'tools/rabbit_v0.1.0/views/ProjectTasksView.jsx',
       'tools/rabbit_v0.1.0/views/ProjectAssetsView.jsx',
       'tools/rabbit_v0.1.0/components/TaskDetailPopup.jsx',
       'tools/rabbit_v0.1.0/views/ScenesView.jsx',
+      'tools/rabbit_v0.1.0/views/EntityListView.jsx',
     ]
     const ungated = surfaces.filter(rel => !/useProjectAccess|canOnProject/.test(readSrc(rel)))
     expect(ungated, 'these surfaces write project entities and must gate them').toEqual([])
