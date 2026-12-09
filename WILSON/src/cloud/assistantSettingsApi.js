@@ -15,6 +15,10 @@
 // =============================================================================
 
 import { supabase } from './auth/supabaseClient'
+import { devFixtures } from '../dev/devFixtures'
+
+// Dev fixtures (dev builds only): the fixtures' in-memory settings and usage answer in place of the database.
+const fixtureSettings = () => (import.meta.env.DEV && devFixtures()?.assistantAdmin?.settings) || null
 
 /** The columns this screen reads. `workspace_id` is filtered on, never sent. */
 const SETTINGS_COLUMNS = [
@@ -81,6 +85,8 @@ export function settingsRefusalWords(error) {
  * no row), or { ok: false, words, missing }.
  */
 export async function loadAssistantSettings(workspaceId) {
+  const fx = fixtureSettings()
+  if (fx) return fx.loadAssistantSettings(workspaceId)
   try {
     const { data, error } = await supabase
       .from('workspace_assistant_settings')
@@ -103,6 +109,8 @@ export async function loadAssistantSettings(workspaceId) {
  * must. Answers { ok: true, settings } or { ok: false, words }.
  */
 export async function saveAssistantSettings(workspaceId, patch) {
+  const fx = fixtureSettings()
+  if (fx) return fx.saveAssistantSettings(workspaceId, patch)
   const body = {}
   for (const [k, v] of Object.entries(patch || {})) if (WRITABLE.has(k)) body[k] = v
   if (!Object.keys(body).length) return { ok: false, words: 'Nothing to save.' }
@@ -164,6 +172,8 @@ export function usageWindows(now = new Date()) {
  * a message, never the whole context.
  */
 export async function loadAssistantUsage(workspaceId, since) {
+  const fx = fixtureSettings()
+  if (fx) return fx.loadAssistantUsage(workspaceId, since)
   const rows = []
   try {
     for (let page = 0; page < USAGE_PAGES; page++) {
