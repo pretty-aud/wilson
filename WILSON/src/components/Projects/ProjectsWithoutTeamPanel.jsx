@@ -31,8 +31,10 @@ export default function ProjectsWithoutTeamPanel() {
   const admin = ready === true && role === 'admin'
   const getAdapter = ctx?.getAdapter
   // Read again when the company's list of projects changes (one made, one
-  // trashed); a team set elsewhere is seen when the page is opened again.
+  // trashed) and when the open project's team changes ("Set team" opens a
+  // project at its Team tab; the page stays mounted while hidden).
   const indexSize = Object.keys(ctx?.projectsIndex || {}).length
+  const openTeam = ctx?.projectMembers
   const [rows, setRows] = useState(null)
   const [error, setError] = useState(null)
 
@@ -43,10 +45,16 @@ export default function ProjectsWithoutTeamPanel() {
     let alive = true
     adapter.listProjectsWithoutTeam().then(
       (list) => { if (alive) { setRows(Array.isArray(list) ? list : []); setError(null) } },
-      (err) => { if (alive) setError(err?.message || String(err)) },
+      (err) => {
+        if (!alive) return
+        // A cloud without 0150 has no such function: say nothing, as the
+        // rest of the client says nothing of what that database lacks.
+        if (err?.code === 'PGRST202' || err?.code === '42883') { setRows([]); setError(null); return }
+        setError(err?.message || String(err))
+      },
     )
     return () => { alive = false }
-  }, [cloud, admin, getAdapter, indexSize])
+  }, [cloud, admin, getAdapter, indexSize, openTeam])
 
   if (!cloud || !admin) return null
   if (error) {

@@ -74,6 +74,23 @@ describe('ProjectsWithoutTeamPanel', () => {
     expect(screen.queryByTestId('projects-without-team')).toBeNull()
   })
 
+  it('a cloud without 0150 (no such function) shows nothing, not a warning', async () => {
+    cloudWith(async () => { throw Object.assign(new Error('Could not find the function'), { code: 'PGRST202' }) })
+    await mount()
+    expect(screen.queryByTestId('projects-without-team')).toBeNull()
+    expect(screen.queryByText(/could not be read/)).toBeNull()
+  })
+
+  it('reads again when the open project’s team changes (after "Set team")', async () => {
+    const adapter = cloudWith(async () => ROWS)
+    let rerender
+    await act(async () => { ({ rerender } = render(<ProjectsWithoutTeamPanel />)) })
+    expect(adapter.listProjectsWithoutTeam).toHaveBeenCalledTimes(1)
+    state.rabbit = { ...state.rabbit, projectMembers: [{ user_id: 'u-kim', project_role: 'member' }] }
+    await act(async () => { rerender(<ProjectsWithoutTeamPanel />) })
+    expect(adapter.listProjectsWithoutTeam).toHaveBeenCalledTimes(2)
+  })
+
   it('a refused read says so instead of showing an empty list', async () => {
     cloudWith(async () => { throw new Error('[supabase] Only an admin of this company can list its projects with no team.') })
     await mount()
