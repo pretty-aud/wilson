@@ -2,8 +2,8 @@
 -- 0147_budget_total_emptied.sql — the assistant, clients and Pipeline, step I: the old Budget amount leaves the project
 -- row once its deal holds it. THIS FILE ONLY ADDS; the change runs on the owner's call, after she answers.
 --
--- WHAT APPLYING THIS FILE DOES: two tables in rabbit_private, five functions and a guard function with no trigger. It
--- changes no value and puts no trigger on projects. It is safe in a by-hand run of every file in order, and CI applies
+-- WHAT APPLYING THIS FILE DOES: two tables and four functions in rabbit_private, and the guard function with no trigger
+-- (five functions in all). It changes no value and puts no trigger on projects. It is safe in a by-hand run of every file in order, and CI applies
 -- it to its own clean database at every push.
 --
 -- THE CHANGE ITSELF, ONLY ON THE OWNER'S WORD AFTER SHE ANSWERS whether the old Budget amount becomes the bid budget
@@ -12,6 +12,14 @@
 --     SELECT rabbit_private.step_i_undo();    -- every kept amount back where the row holds none; the trigger dropped
 -- A rolled-back dry run of the emptying on wilson-dev (11:34 UTC): 0 copied, 4 emptied and kept, 0 left alone, 0
 -- personal spaces; projects held 3.3 s.
+-- What the undo does not take back: a deal that the go made for a project that had none (§2 a) stays, holding the
+-- amount as its bid budget. List them by their history lines: edit_history rows of entity_type 'project_deals',
+-- action 'create', via 'system', written at the go's time (its row's ran_at in rabbit_private.budget_total_runs).
+-- A limit: "never had one" reads the edit history, which is kept 90 days (0012's purge) and whose new kinds lose
+-- their project to a run of edit_history_restamp() (0108; handbook 4.9). A deal a person removed longer ago than that,
+-- or before such a run, is not known to have existed, so the go makes it again with the old amount. Run step I within
+-- 90 days of 0143 on an environment, or first run it rolled back (BEGIN; SELECT rabbit_private.step_i_go();
+-- ROLLBACK;) and read `copied`.
 --
 -- ONLY WITH THE APP THAT STOPPED WRITING IT. The app released before this track sets the amount on a company project
 -- in four places: the Budget field of the Projects page and of the project's settings, New project with an amount
@@ -135,6 +143,8 @@ BEGIN
   IF NOT COALESCE((SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user), false) THEN
     RAISE EXCEPTION 'Only the database owner empties the Budget amounts.' USING ERRCODE = '42501';
   END IF;
+  -- The table first, so no trigger changes between the list read below and the COMMIT.
+  LOCK TABLE public.projects IN SHARE ROW EXCLUSIVE MODE;
   -- (a) A deal only for a project that has none and never had one; a deal that is there is never touched.
   INSERT INTO public.project_deals (project_id, workspace_id, bid_budget)
   SELECT p.id, p.workspace_id, p.budget_total FROM public.projects p
@@ -200,6 +210,7 @@ BEGIN
   IF NOT COALESCE((SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user), false) THEN
     RAISE EXCEPTION 'Only the database owner restores the Budget amounts.' USING ERRCODE = '42501';
   END IF;
+  LOCK TABLE public.projects IN SHARE ROW EXCLUSIVE MODE;
   SELECT array_agg(t.tgname::text || ':' || t.tgenabled::text ORDER BY t.tgname) INTO v_held
     FROM pg_trigger t WHERE t.tgrelid = 'public.projects'::regclass AND NOT t.tgisinternal AND t.tgenabled <> 'D';
   FOREACH v_name IN ARRAY COALESCE(v_held, ARRAY[]::text[]) LOOP

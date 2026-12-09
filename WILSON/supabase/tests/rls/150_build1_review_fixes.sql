@@ -89,22 +89,23 @@ GRANT EXECUTE ON FUNCTION public.t150_as(uuid, text, uuid), public.t150_err(text
 
 -- ── A. Structure ────────────────────────────────────────────────────────────
 SELECT ok((SELECT format_type(t, NULL) FROM pg_proc p, unnest(p.proallargtypes) WITH ORDINALITY a(t, i)
-            WHERE p.oid = 'public.personal_note_read_as_admin(uuid,uuid)'::regprocedure AND p.proargnames[i] = 'body') = 'jsonb'
+            WHERE p.oid = 'public.personal_note_read_as_admin(uuid,uuid)'::regprocedure AND p.proargnames[i] = 'body') = 'bytea'
           AND NOT (SELECT prosecdef FROM pg_proc WHERE oid = 'public.fn_slack_channel_links_guard()'::regprocedure)
           AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.project_notes'::regclass AND tgname = 'trg_project_notes_personal_write')
           AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.projects'::regclass AND tgname = 'trg_projects_slack_links_private'),
-  'A1 the door returns jsonb; the Slack link guard is an invoker; the two new triggers are there');
+  'A1 the door returns bytea; the Slack link guard is an invoker; the two new triggers are there');
 
--- ── B. The admin's door returns jsonb ───────────────────────────────────────
+-- ── B. The admin's door returns bytea ───────────────────────────────────────
 SET LOCAL ROLE authenticated;
 SELECT public.t150_as('15000000-0000-0000-0000-000000000001', 'user');
 SELECT public.t150_err($$SELECT * FROM public.personal_note_save('b1500000-0000-0000-0000-000000000001', 0, 'Dock lights at six.')$$);
 SELECT public.t150_as('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'admin');
-SELECT is((SELECT body #>> '{}' FROM public.personal_note_read_as_admin('b1500000-0000-0000-0000-000000000001', '15000000-0000-0000-0000-000000000001')),
-  'Dock lights at six.', 'B1 an admin reads the page through the door, as a JSON string');
+SELECT is((SELECT convert_from(body, 'UTF8') FROM public.personal_note_read_as_admin('b1500000-0000-0000-0000-000000000001', '15000000-0000-0000-0000-000000000001')),
+  'Dock lights at six.', 'B1 an admin reads the page through the door, as its UTF-8 bytes');
 SELECT ok(position('Dock lights' IN public.t150_msg($$SELECT body::int FROM public.personal_note_read_as_admin('b1500000-0000-0000-0000-000000000001', '15000000-0000-0000-0000-000000000001')$$)) = 0
+          AND position('Dock lights' IN public.t150_msg($$SELECT (body ->> 0)::int FROM public.personal_note_read_as_admin('b1500000-0000-0000-0000-000000000001', '15000000-0000-0000-0000-000000000001')$$)) = 0
           AND public.t150_err($$SELECT body::int FROM public.personal_note_read_as_admin('b1500000-0000-0000-0000-000000000001', '15000000-0000-0000-0000-000000000001')$$) <> 'no refusal',
-  'B2 a cast of the result that fails names no word of the page');
+  'B2 no cast or path of the result that fails names a word of the page');
 
 -- ── C. A personal space's Notes pages ───────────────────────────────────────
 SELECT is(public.t150_msg($$SELECT * FROM public.note_save('project', 'b1500000-0000-0000-0000-000000000009', 'shared', 0, 'An admin was here.')$$),
