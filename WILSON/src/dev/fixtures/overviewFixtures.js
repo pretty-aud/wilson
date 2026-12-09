@@ -7,10 +7,13 @@
 //
 //   lastActivity, nextStepsFor  only the projects whose money the person may
 //                               see (the pipeline dataset's own gate: an
-//                               admin, or that project's manager seat); the
-//                               last change is the later of the project's
-//                               last edit and its row's own update time, as
-//                               project_last_activity answers;
+//                               admin, or that project's manager seat). The
+//                               last change: project_last_activity counts a
+//                               person's or the assistant's edits, else the
+//                               row's own update time; the fixtures keep no
+//                               history of edits, so the later of the
+//                               project's last edit and its row's update
+//                               time stands in for it;
 //   latestBrief                 an admin only (the company's assistant row);
 //   myOpenReminders             the reminders row security lets the person
 //                               read (0146): their own, in this company, about
@@ -87,7 +90,7 @@ export function fixtureBrief(nowMs = Date.now()) {
  * @param {object} o
  * @param {string} o.me                         the fixture person's user id
  * @param {boolean} o.isAdmin                   the person's company role is admin
- * @param {string} [o.companyId]                the company the fixtures sign in to
+ * @param {string} [o.companyId]                the company the fixtures sign in to (default: the fixture person's)
  * @param {() => object[]} [o.projects]         the shared store's project rows
  * @param {(projectId: string) => boolean} [o.mayMoney]  the money gate (default: the dataset's)
  * @param {(projectId: string) => boolean} [o.mayOpen]   the project gate (default: the dataset's projects)
@@ -99,7 +102,7 @@ export function fixtureBrief(nowMs = Date.now()) {
  * @param {() => object | null} [o.settings]    the settings stand-in (default: the installed one)
  */
 export function createOverviewFixtures({
-  me, isAdmin, companyId = null, projects = () => [],
+  me, isAdmin, companyId, projects = () => [],
   mayMoney = (id) => !!pipeline()?.mayAccessProjectMoney?.(id),
   mayOpen = (id) => (pipeline()?.projects?.() ?? []).some((p) => (p?.id ?? p) === id),
   clientIds = async () => new Set(((await pipeline()?.api?.listClients?.()) ?? []).map((c) => c?.id).filter(Boolean)),
@@ -111,10 +114,12 @@ export function createOverviewFixtures({
   brief = fixtureBrief(), settings = adminSettings,
 }) {
   const moneyIds = (projectIds) => new Set([...new Set((projectIds || []).filter(Boolean))].filter((id) => mayMoney(id)))
+  // The company the person is signed in to; none known, none matches.
+  const company = () => (companyId !== undefined ? companyId : devFixtures()?.permissions?.workspaceId) ?? null
   // Row security on reminders (0146): the person's own, in this company, about
   // a project they can open, about a client they can see.
   const readable = (r, clients) => r.user_id === me
-    && (!companyId || !r.workspace_id || r.workspace_id === companyId)
+    && r.workspace_id != null && r.workspace_id === company()
     && (!r.project_id || mayOpen(r.project_id))
     && (!r.client_id || clients.has(r.client_id))
 

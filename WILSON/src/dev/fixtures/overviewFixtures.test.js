@@ -256,13 +256,32 @@ describe("the defaults read the other builds' stand-ins by the agreed names", ()
     expect(await reads.lastActivity(['film'])).toEqual([{ project_id: 'film', last_change_at: '2026-12-02T09:00:00Z' }])
   })
 
-  it('without the pipeline dataset it fails closed: no money, no reminder about a project or a client', async () => {
+  it('without the pipeline dataset or a company it fails closed: no money, no reminder at all', async () => {
     const data = dataset()
     const reads = createOverviewFixtures({ me: DANA, isAdmin: false, reminders: () => data.reminders, nextSteps: () => data.nextSteps, projects: () => [{ id: 'tour', last_change_at: '2026-12-08T09:30:00Z' }] })
     expect(await reads.lastActivity(PROJECTS)).toEqual([])
     expect(await reads.nextStepsFor(PROJECTS)).toEqual([])
-    expect((await reads.myOpenReminders()).map((r) => r.id)).toEqual(['r-6'])
+    expect(await reads.myOpenReminders()).toEqual([])
     expect(await reads.latestBrief('ws-1')).toBeNull()
+  })
+
+  it("the company is the fixture person's own when none is given, and only its reminders are read", async () => {
+    const data = dataset()
+    fx.api = { permissions: { workspaceId: 'ws-2' } }
+    const reads = createOverviewFixtures({ me: DANA, isAdmin: true, reminders: () => data.reminders, mayOpen: () => true, clientIds: async () => new Set(['zenith']) })
+    expect((await reads.myOpenReminders()).map((r) => r.id)).toEqual(['r-6'])
+    fx.api = { permissions: { workspaceId: 'ws-1' } }
+    expect((await reads.myOpenReminders()).map((r) => r.id)).toEqual(['r-2', 'r-1'])
+  })
+
+  it('sends no live signal for a reminder: the database broadcasts none', async () => {
+    const { pipeline } = pipelineLike()
+    pipeline.emit = vi.fn()
+    fx.api = { pipeline, permissions: { workspaceId: 'ws-1' } }
+    const reads = createOverviewFixtures({ me: LEE, isAdmin: false })
+    await reads.setReminderDone('r-4', '2026-12-09T15:00:00Z')
+    await reads.setReminderDone('r-4', null)
+    expect(pipeline.emit).not.toHaveBeenCalled()
   })
 
   it("an admin's own brief: dated three hours before the page loaded, with no day count and no time of day", async () => {
