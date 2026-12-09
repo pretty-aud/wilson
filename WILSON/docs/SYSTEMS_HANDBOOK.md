@@ -1475,6 +1475,12 @@ arm, as they always could. `rabbit_thumbnails_delete_own` has no such clause:
 Each is guarded so a missing `pg_cron` never fails the migration (CI's local
 stack has none).
 
+One more job is not a purge: `wilson-assistant-tick` (0170), at minute 0 of every
+hour, writes a single-use ticket and posts its id to the Edge Function
+`assistant-tick`. It is scheduled only where both `pg_cron` and `pg_net` are
+already installed (0170 installs neither), and it does nothing while the one-row
+table `assistant_tick_address` is empty.
+
 **Two streams deliberately have no purge job**, and this is a compliance
 position, not an oversight:
 
