@@ -314,8 +314,11 @@ describe('project write gate', () => {
     // Standing rule 2: before believing an absence, prove the instrument can
     // see a presence. A scan that silently matched nothing would pass every
     // assertion below forever.
+    // Build 6: ProjectTasksView no longer calls canOnProject (it takes the
+    // gate from useProjectAccess, below), so the presence proved here is the
+    // one place the open project's context is assembled.
     expect(sites.length).toBeGreaterThanOrEqual(4)
-    expect(sites.some(s => s.file.includes('ProjectTasksView'))).toBe(true)
+    expect(sites.some(s => s.file.endsWith('state/useProjectAccess.js'))).toBe(true)
   })
 
   it('every canOnProject() call passes `ready` — omitting it renders "loading" as "denied"', () => {
@@ -451,6 +454,77 @@ describe('project write gate', () => {
     ]
     const ungated = surfaces.filter(rel => !/useProjectAccess|canOnProject/.test(readSrc(rel)))
     expect(ungated, 'these surfaces write project entities and must gate them').toEqual([])
+  })
+
+  // Build 6 (0150/0151): the task surfaces moved onto useProjectAccess(). A
+  // context built by hand there had `ready` but neither `noRoles` (the Local
+  // Server has no roles: since 0151 closed a project with no team, every
+  // write there read as denied) nor the roster's readiness (an unloaded
+  // roster read as "no team"). Each must CALL the gate, build no context of
+  // its own (no `appRole:` key, no canOnProject call), and gate a task's own
+  // fields through canWorkOnTask on the gate's context. The Dashboard spans
+  // projects, so it builds each project's context itself — in ONE literal,
+  // which must carry both fields.
+  const TASK_SURFACES = [
+    'tools/rabbit_v0.1.0/views/ProjectTasksView.jsx',
+    'tools/rabbit_v0.1.0/components/TaskDetailPopup.jsx',
+    'tools/rabbit_v0.1.0/views/TimelineView.jsx',
+  ]
+  const taskGateProblems = (code) => {
+    const out = []
+    if (!/\buseProjectAccess\s*\(\s*\)/.test(code)) out.push('does not call useProjectAccess()')
+    if (/\bappRole\s*:/.test(code)) out.push('builds a gate context by hand (appRole:)')
+    if (/\bcanOnProject\s*\(/.test(code)) out.push('calls canOnProject with a context of its own')
+    if (!/\bcanWorkOnTask\s*\(\s*gateCtx\b/.test(code)) out.push('no canWorkOnTask(gateCtx, …) for a task\'s own fields')
+    return out
+  }
+  /** Every object literal in `code` that holds `key:`, whole (brace-matched both ways). */
+  const literalsWith = (code, key) => [...code.matchAll(new RegExp(`\\b${key}\\s*:`, 'g'))].map((m) => {
+    let depth = 0
+    let open = -1
+    for (let i = m.index; i >= 0 && open < 0; i--) {
+      if (code[i] === '}') depth++
+      else if (code[i] === '{') { if (depth === 0) open = i; else depth-- }
+    }
+    if (open < 0) return null
+    let d = 0
+    for (let j = open; j < code.length; j++) {
+      if (code[j] === '{') d++
+      else if (code[j] === '}' && --d === 0) return code.slice(open, j + 1)
+    }
+    return null
+  })
+  const dashboardGateProblems = (code) => {
+    const lits = literalsWith(code, 'projectRole')
+    if (lits.length !== 1) return [`${lits.length} gate contexts built, not one`]
+    const out = []
+    if (!/\bready\s*:/.test(lits[0] || '')) out.push('its context has no `ready`')
+    if (!/\bnoRoles\b/.test(lits[0] || '')) out.push('its context has no `noRoles`')
+    if (!/\bcanWorkOnTask\s*\(\s*gateCtxOf\s*\(/.test(code)) out.push('a row is not gated by canWorkOnTask on that context')
+    return out
+  }
+  it('the task surfaces take their gate from useProjectAccess(), build none by hand, and gate a task by canWorkOnTask (build 6)', () => {
+    for (const rel of TASK_SURFACES) {
+      expect(taskGateProblems(blankComments(readSrc(rel))), rel).toEqual([])
+    }
+  })
+  it('the Dashboard builds each project\'s context in one literal, with `ready` and `noRoles` (build 6)', () => {
+    expect(dashboardGateProblems(blankComments(readSrc('components/Dashboard/DashboardTasksView.jsx')))).toEqual([])
+  })
+  it('CONTROL: the task-surface and Dashboard checks fail on a hand-built context, a missing call, or a context without noRoles', () => {
+    const gate = 'const { gateCtx, canWrite } = useProjectAccess()\nconst ok = canWorkOnTask(gateCtx, task, userId)'
+    expect(taskGateProblems(gate)).toEqual([])
+    // The S29 shape, back again: a context of the view's own.
+    const handBuilt = 'const gateCtx = { appRole: role, projectRole: r, isStaffed: s, ready }\nconst canWrite = canOnProject(gateCtx, "project.entity.write")\nconst ok = canWorkOnTask(gateCtx, task, userId)'
+    expect(taskGateProblems(handBuilt)).toEqual(expect.arrayContaining([
+      'does not call useProjectAccess()', 'builds a gate context by hand (appRole:)', 'calls canOnProject with a context of its own',
+    ]))
+    expect(taskGateProblems('const { canWrite } = useProjectAccess()')).toEqual(['no canWorkOnTask(gateCtx, …) for a task\'s own fields'])
+    const dash = (fields) => `const gateCtxOf = (p) => { const gateCtx = { appRole, projectRole: mine[p], isStaffed: s[p], ${fields} }; return gateCtx }\nconst row = (t) => canWorkOnTask(gateCtxOf(t.project_id), t, me)`
+    expect(dashboardGateProblems(dash('ready: permsReady, noRoles'))).toEqual([])
+    expect(dashboardGateProblems(dash('ready: permsReady'))).toEqual(['its context has no `noRoles`'])
+    expect(dashboardGateProblems(dash('noRoles'))).toEqual(['its context has no `ready`'])
+    expect(dashboardGateProblems(`${dash('ready, noRoles')}\nconst x = { projectRole: 'reviewer' }`)).toEqual(['2 gate contexts built, not one'])
   })
 
   // MO1 (0110, MOTH_DESIGN §2.2 CL-1): Files decides a personal space through

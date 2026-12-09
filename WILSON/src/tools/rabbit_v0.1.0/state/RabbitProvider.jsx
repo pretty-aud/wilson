@@ -4936,7 +4936,16 @@ export function RabbitProvider({ children }) {
   }), [rewireDependency]);
 
   // ── Task links (free URLs) ──────────────────────────────
+  // Build 6: the task window's "Web links" list calls these two (no screen did
+  // before). `link` is { task_id, label, url }; the row carries project_id
+  // because the Local Server's route is per project. The cloud's task_links
+  // has no such column, and its adapter sends only the table's own four
+  // (supabaseAdapter.upsertTaskLink). Each step is pushed for the project
+  // visit it began on (`visit`, S5b R1-05; OUTSTANDING S5d-02): a project
+  // switched mid-request drops it, so its Ctrl+Z never reaches another
+  // project's link by id.
   const addTaskLink = useCallback(async (link) => {
+    const visit = projectVisitRef.current;
     // Pre-allocate the id so the local state and the adapter call
     // share it (the previous version generated two distinct uuids).
     const row = { id: uuidv4(), project_id: activeProjectId, ...link };
@@ -4952,12 +4961,13 @@ export function RabbitProvider({ children }) {
           () => adapterRef.current.upsertTaskLink(row),
         );
       }],
-    });
+    }, visit);
     return result;
   }, [optimistic, activeProjectId]);
 
   const removeTaskLink = useCallback(async (linkId) => {
-    const oldRow = bundleRef.current.taskLinks.find(l => l.id === linkId);
+    const visit = projectVisitRef.current;
+    const oldRow = (bundleRef.current.taskLinks || []).find(l => l.id === linkId);
     const result = await optimistic(
       prev => ({ ...prev, taskLinks: prev.taskLinks.filter(l => l.id !== linkId) }),
       () => adapterRef.current.deleteTaskLink(linkId, activeProjectId),
@@ -4971,7 +4981,7 @@ export function RabbitProvider({ children }) {
           );
         }],
         redoOps: [() => mutationsRef.current.removeTaskLink(linkId)],
-      });
+      }, visit);
     }
     return result;
   }, [optimistic, activeProjectId]);
