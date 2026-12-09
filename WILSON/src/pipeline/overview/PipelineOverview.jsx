@@ -20,7 +20,7 @@
 // the one every Pipeline screen uses.
 // =============================================================================
 
-import { useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { ChevronDown, ChevronRight, CloudOff } from 'lucide-react'
@@ -29,6 +29,7 @@ import AnswerLink from '../../components/AnswerLink'
 import { QuietDaysControl } from '../../components/AdminTerminal/QuietDaysControl'
 import { offlineSentence } from '../../cloud/ConnectionLostBanner'
 import { formatMoney } from '../../tools/rabbit_v0.1.0/components/CurrencyDisplay'
+import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
 import { parseIsoDate } from '../../tools/rabbit_v0.1.0/dates'
 import {
   pipelineOverview, pieBreakdown, PIE_SPLITS, PIE_PERIODS, STAGE_LABELS,
@@ -126,6 +127,7 @@ export default function PipelineOverview({ shown = true, reads }) {
   const loading = !overview
   return (
     <div className="plo-overview">
+      <ProjectRowChanges shown={shown} onChange={d.noteProjectRowChange} />
       {d.error && (
         <Banner tone={d.absent ? 'info' : 'danger'} action={<Button size="sm" variant="secondary" onClick={d.reload}>Try again</Button>}>
           {d.error}{overview ? ' The figures below are from the last read.' : ''}
@@ -168,6 +170,24 @@ export default function PipelineOverview({ shown = true, reads }) {
       )}
     </div>
   )
+}
+
+/**
+ * Follows the company's channel for a change to a project's own row (its
+ * stage, dates, title) while the Overview is on screen, and says so. It draws
+ * nothing, and it alone reads R.A.B.B.I.T.'s provider: that value is new at
+ * every change to the open project, and the Overview must not be drawn again
+ * each time, on screen or hidden.
+ */
+function ProjectRowChanges({ shown, onChange }) {
+  const subscribe = useRabbit()?.subscribeWorkspaceEvents
+  useEffect(() => {
+    if (!shown || typeof subscribe !== 'function') return undefined
+    return subscribe((event) => {
+      if (event?.table === 'projects' || event?.op === 'RESYNC') onChange()
+    })
+  }, [shown, subscribe, onChange])
+  return null
 }
 
 /** A history entry's name from the Overview's own rows, for Recent activity. */
