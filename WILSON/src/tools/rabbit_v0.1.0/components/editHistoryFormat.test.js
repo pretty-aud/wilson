@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   ACTION_META, ENTITY_LABELS, RESTORE_META,
-  diffLines, snapshotSummary, formatHistoryTimestamp, actorName,
+  diffLines, snapshotSummary, formatHistoryTimestamp, actorName, whoLabel,
   softDeleteTransition, entryActionMeta, historyEntryShown,
 } from './editHistoryFormat'
 
@@ -151,6 +151,24 @@ describe('actorName', () => {
   it('falls back to Former member for departed users, System for no actor', () => {
     expect(actorName({ actor_label: null, actor_user_id: 'some-uuid' })).toBe('Former member')
     expect(actorName({ actor_label: null, actor_user_id: null })).toBe('System')
+  })
+})
+
+// The assistant's track, build 5: the history row's `via` mark says from
+// where; the actor says who asked.
+describe('whoLabel', () => {
+  it('a change by hand, or one written before the mark existed, reads as actorName always did', () => {
+    expect(whoLabel({ actor_label: 'Sam', via: 'app' })).toBe('Sam')
+    expect(whoLabel({ actor_label: 'Sam' })).toBe('Sam')
+    expect(whoLabel({ actor_label: null, actor_user_id: 'u' })).toBe('Former member')
+    expect(whoLabel({ actor_label: null, actor_user_id: null })).toBe('System')
+  })
+  it('through the assistant, in Slack, scheduled, and by the system', () => {
+    expect(whoLabel({ actor_label: 'Sam', via: 'assistant' })).toBe('WILSON for Sam')
+    expect(whoLabel({ actor_label: 'Sam', via: 'assistant_slack' })).toBe('WILSON for Sam (Slack)')
+    expect(whoLabel({ actor_label: null, actor_user_id: null, via: 'scheduled' })).toBe('WILSON (scheduled)')
+    expect(whoLabel({ actor_label: null, actor_user_id: null, via: 'system' })).toBe('System')
+    expect(whoLabel({ actor_label: null, actor_user_id: 'u', via: 'assistant' })).toBe('WILSON for Former member')
   })
 })
 
