@@ -83,6 +83,13 @@ describe('retired in the same change', () => {
   })
 })
 
+describe('the workspace teardown names the chat-files bucket', () => {
+  it('its certificate says where chat files rest and when they go', () => {
+    const t = code(read('supabase/functions/operator-workspaces/index.ts'))
+    expect(t).toContain("assistant_files_note: 'not swept here: chat files rest in assistant-files under each person\\'s own folder")
+  })
+})
+
 describe('D.O.G. takes the hand-off', () => {
   const DOG = code(read('src/tools/deck-outline-generator_v0.514/DeckOutlineGenerator.jsx'))
   it('on mount and on the event, into its context box and its files, generating nothing', () => {
