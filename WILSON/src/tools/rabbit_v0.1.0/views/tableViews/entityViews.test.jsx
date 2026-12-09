@@ -357,6 +357,41 @@ describe('R1: the write gate on Levels and Experiences', () => {
     await waitFor(() => expect(storedLevel('Lamp Room').start_date).toBe('2026-12-01'))
   })
 
+  // 0151: a reviewer creates a level, but a file is the project's (the files
+  // rows, the bucket and the folder ask can_write_project): the window's Add
+  // files is the entity gate's. It offered a picker whose files were then
+  // refused, one by one, after the level was made ("Level created. 2 files
+  // were not added").
+  it('build 6: a reviewer\'s New level: Add files greyed with the entity sentence, a pick refused, and the level made with no file; CONTROL: a member\'s Add files lists a pick', async () => {
+    const pick = (dialog) => fireEvent.change(dialog.querySelector('input[type="file"]'), { target: { files: [new File(['x'], 'harbour-plan.pdf')] } })
+    seat.real = { role: 'user', userId: MEMBER_ID.dev }
+    const adapter = fx.rabbitAdapter()
+    const uploads = vi.spyOn(adapter, 'uploadFile')
+    await mount(adapter)
+    await waitFor(() => expect(ctx.myProjectRole).toBe('reviewer'))
+    fireEvent.click(screen.getByRole('button', { name: 'New level' }))
+    let create = screen.getByRole('dialog', { name: 'New level' })
+    expect(greyed(within(create).getByRole('button', { name: 'Add files', hidden: true }))).toBe(REVIEWER_DELETE)
+    pick(create) // jsdom lets a change through the greyed wrapper: the handler refuses it
+    expect(create.querySelector('.rb-ent-file')).toBeNull()
+    fireEvent.change(within(create).getByRole('textbox', { name: 'Name *' }), { target: { value: 'Breakwater' } })
+    fireEvent.click(within(create).getByRole('button', { name: 'Confirm & create' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New level' })).toBeNull())
+    expect(ctx.levels.map(l => l.name)).toContain('Breakwater')
+    expect(uploads).not.toHaveBeenCalled()
+
+    cleanup(); _resetOverlaysForTests()
+    fx = buildDevFixtures({ variant: 'game' }) // the project as it was, without Breakwater
+    seat.real = { role: 'user', userId: MEMBER_ID.priya }
+    await mount(fx.rabbitAdapter())
+    await waitFor(() => expect(ctx.myProjectRole).toBe('member'))
+    fireEvent.click(screen.getByRole('button', { name: 'New level' }))
+    create = screen.getByRole('dialog', { name: 'New level' })
+    expect(greyed(within(create).getByRole('button', { name: 'Add files' }))).toBeNull()
+    pick(create)
+    expect([...create.querySelectorAll('.rb-ent-file-name')].map(n => n.textContent)).toEqual(['harbour-plan.pdf'])
+  })
+
   it('Experiences, the same page: a reviewer\'s New experience is live and a Delete greyed with the delete\'s reason', async () => {
     seat.real = { role: 'user', userId: MEMBER_ID.dev }
     await mount(fx.rabbitAdapter(), ExperiencesView, 3)
