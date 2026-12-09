@@ -45,11 +45,8 @@ const BUDGET_MS = Math.max(30, Number(Deno.env.get('ASSISTANT_TURN_BUDGET_SECOND
  * ends with its done line. Default: the budget plus 50 s.
  */
 const WALL_MS = Math.max(60, Number(Deno.env.get('ASSISTANT_WALL_SECONDS') ?? '') || (BUDGET_MS / 1000 + 50)) * 1000
-/**
- * The attached text files of one turn, together: build 8's limits file names it
- * (`textCharsTogether`), and the server follows that one figure once it is on this branch.
- */
-const TEXT_TOTAL_CHARS = (CHAT_FILE_LIMITS as { textCharsTogether?: number }).textCharsTogether ?? 300_000
+/** The attached text files of one turn, together: the one figure in build 8's limits file. */
+const TEXT_TOTAL_CHARS = CHAT_FILE_LIMITS.textCharsTogether
 
 function refusal(code: BeforeTurnCode, detail?: string): Response {
   const r = BEFORE_TURN[code]
