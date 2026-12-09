@@ -47,7 +47,7 @@ const status = (over = {}) => ({
     ok: true, state: 'connected', enabled: false, live: false, cryptoConfigured: true, teamName: 'Acme Studio',
     tokenHint: 'a1b2', signingSecretHint: '9f2c', lastDeliveryAt: '2026-12-09T09:04:00Z', lastRefusedAt: null,
     refusedCount: 0, lastError: null, syncedAt: null,
-    leads: { channelId: 'C1', name: 'acme-leads', moneyAllowed: null, notAdmins: null, checkedAt: null },
+    leads: { channelId: 'C1', name: 'acme-leads', open: null, notAdmins: null, checkedAt: null },
     eventsUrl: 'https://example.invalid/functions/v1/slack-events', manifest: { name: 'WILSON' }, manifestUrl: 'https://example.invalid/new-app',
     ...over,
   },
@@ -207,7 +207,7 @@ describe('the Leads channel card', () => {
 
   it('lists the synced channels and saves a choice', async () => {
     fake.answers.status = status()
-    fake.answers.set_leads = { ok: true, status: 200, data: { ok: true, leads: { channelId: 'C2', name: 'zenith-bids', moneyAllowed: null, notAdmins: null } } }
+    fake.answers.set_leads = { ok: true, status: 200, data: { ok: true, leads: { channelId: 'C2', name: 'zenith-bids', open: null, notAdmins: null } } }
     render(<AssistantSlackCards isActive />)
     const pick = await screen.findByLabelText('Leads channel')
     expect(pick.value).toBe('C1')

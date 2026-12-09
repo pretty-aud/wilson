@@ -152,7 +152,7 @@ export default function AssistantSlackCards({ isActive }) {
     setBusy('leads')
     statusSeq.current += 1
     const name = channels?.find((c) => c.slack_channel_id === id)?.name ?? null
-    setStatus((s) => ({ ...(s || {}), leads: id ? { channelId: id, name, moneyAllowed: null, notAdmins: null } : null }))
+    setStatus((s) => ({ ...(s || {}), leads: id ? { channelId: id, name, open: null, notAdmins: null } : null }))
     const r = await slackSetLeadsChannel(id ?? null)
     if (!mounted.current) return
     setBusy(null)
