@@ -15,7 +15,7 @@
 import { useEffect, useState } from 'react'
 import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
 import { usePermissions } from '../../permissions/usePermissions'
-import { OPEN_RABBIT_ITEM } from '../../tools/moth_v0.1.0/state/mothJumps'
+import { OPEN_RABBIT_ITEM } from '../../tools/rabbit_v0.1.0/state/linkedThings'
 import { Banner, Button } from '../../ui'
 
 /** Opens a project at its Team tab. */
