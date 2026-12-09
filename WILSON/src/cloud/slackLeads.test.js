@@ -21,7 +21,7 @@ const row = (k, app_role = 'admin', over = {}) => ({ user_id: PEOPLE[k].user, ap
 
 function setUp({ inChannel, identities, members, errors = {} }) {
   const { state } = acmeWorld({ identities, members, channelRows: [{ slack_channel_id: LEADS, name: 'leads', is_private: true }] })
-  const slack = fakeSlack({ members: { [LEADS]: [BOT, ...inChannel] }, errors })
+  const slack = fakeSlack({ members: { [LEADS]: [BOT, ...inChannel] }, errors, channels: { [LEADS]: { id: LEADS, name: 'leads', is_private: true } } })
   return { state, slack, api: makeSlackApi(TOKEN, slack.http), admin: serviceAdmin() }
 }
 

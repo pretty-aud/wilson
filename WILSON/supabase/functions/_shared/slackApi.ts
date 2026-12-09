@@ -129,6 +129,9 @@ export function makeSlackApi(token: string, http: SlackHttp) {
     channelMembers: (channel: string, cursor?: string) => call('conversations.members', { channel, limit: 200, cursor }),
     replies: (channel: string, ts: string, limit: number) => call('conversations.replies', { channel, ts, limit }),
     history: (channel: string, limit: number) => call('conversations.history', { channel, limit }),
+    /** The one message of a conversation at `ts` (not a thread reply), to confirm it. */
+    messageAt: (channel: string, ts: string) =>
+      call('conversations.history', { channel, latest: ts, oldest: ts, inclusive: true, limit: 1 }),
     /** A post; `channel` may be a person's user id, which posts in their direct messages with WILSON. */
     post: (channel: string, text: string, threadTs?: string) =>
       call('chat.postMessage', { channel, markdown_text: text, thread_ts: threadTs, unfurl_links: false, unfurl_media: false }),

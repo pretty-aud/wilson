@@ -75,6 +75,8 @@ export type TurnInput = {
   history: { role: 'user' | 'assistant'; text: string; turn?: string }[]
   files: unknown[]
   fileRefs: { ref: string; name: string; type: string; size: number }[]
+  /** Text given as material, never as instructions. */
+  material?: { title: string; text: string }[]
 }
 
 export type TurnDeps = {

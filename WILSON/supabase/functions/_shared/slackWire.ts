@@ -251,19 +251,34 @@ export function splitForSlack(text: string, max: number = SLACK_REPLY_MAX_CHARS)
 
 const CURRENCY_SIGNS = '$€£¥₹₩₽₺₪₫₱฿₴₦₡₲₵₸₼₾'
 const CURRENCY_CODES = 'USD|EUR|GBP|JPY|CAD|AUD|NZD|CHF|CNY|RMB|HKD|SGD|INR|KRW|SEK|NOK|DKK|PLN|CZK|HUF|MXN|BRL|ARS|CLP|COP|ZAR|AED|SAR|QAR|ILS|TRY|RUB|THB|IDR|MYR|PHP|TWD|VND|EGP|NGN|KES|ISK|RON|BGN'
-const CURRENCY_WORDS = 'dollars?|euros?|pounds?|yen|yuan|rupees?|francs?|kronor|kroner|krona|zloty|pesos?|reais|real|rand|dirhams?|shekels?|lira'
-const MONEY_RE = new RegExp(
-  `[${CURRENCY_SIGNS}]\\s?-?\\d` +
-  `|\\b(?:${CURRENCY_CODES})\\s?-?\\d` +
-  `|\\d[\\d.,\\s]*(?:k|m|bn)?\\s?(?:[${CURRENCY_SIGNS}]|\\b(?:${CURRENCY_CODES})\\b|\\b(?:${CURRENCY_WORDS})\\b)`,
-  'iu',
-)
+const CURRENCY_WORDS = 'dollars?|bucks|euros?|pounds?|quid|yen|yuan|rupees?|francs?|kronor|kroner|krona|kr|zloty|pesos?|reais|rand|dirhams?|shekels?|lira'
+const MONEY_WORDS = 'budget|cost|costs|price|priced|fee|fees|paid|pay|payment|payments|invoice|invoiced|bid|revenue|outstanding|owed|owe|rate|rates|spend|spent|margin|total|amount|worth|value'
+const SIGN = `[${CURRENCY_SIGNS}]`
+const CODE = String.raw`\b(?:${CURRENCY_CODES})\b`
+const WORD = String.raw`\b(?:${CURRENCY_WORDS})\b`
+/** A number that reads as an amount: four digits or more, a thousands group, decimals, or k / m / bn after it. */
+const AMOUNT = String.raw`\d[\d.,' ]*\d(?:\s?(?:k|m|bn|mn|million|thousand))?\b|\d+\s?(?:k|m|bn|mn|million|thousand)\b`
+const SIGN_NEAR = new RegExp(String.raw`${SIGN}\s?-?\d|\d[\d.,' ]*\s?(?:${SIGN}|${CODE}|${WORD})|${CODE}\s?[:=]?\s?-?\d`, 'iu')
+const CURRENCY_ANYWHERE = new RegExp(String.raw`${SIGN}|${CODE}|${WORD}`, 'iu')
+const MONEY_WORD = new RegExp(String.raw`\b(?:${MONEY_WORDS})\b`, 'iu')
+const AMOUNT_RE = new RegExp(AMOUNT, 'iu')
+
+/** The text as a reader sees it: compatibility forms folded (full-width signs), invisible and markdown marks gone. */
+function plainText(text: string): string {
+  return text.normalize('NFKC').replace(/[\u200B-\u200D\u2060\uFEFF\u00AD]/g, '').replace(/[*_~`]/g, '')
+}
 
 /**
  * The last check before a post where money may not be shown: true when the
- * text carries an amount of money, a currency sign or code (or word) beside a
- * number. A bare number ("80,000 frames") is not money to this check.
+ * text carries an amount of money. A currency sign, code or word beside a
+ * number; or, anywhere in the text, a currency or a money word ("budget",
+ * "paid", "invoice") together with a number that reads as an amount (four
+ * digits or more, a thousands group, decimals, "80k"). A bare count with no
+ * money word ("40 shots") is not money to this check. It is the backstop:
+ * the assistant itself keeps money out of a channel.
  */
 export function carriesMoney(text: string): boolean {
-  return MONEY_RE.test(text)
+  const t = plainText(text)
+  if (SIGN_NEAR.test(t)) return true
+  return (CURRENCY_ANYWHERE.test(t) || MONEY_WORD.test(t)) && AMOUNT_RE.test(t)
 }

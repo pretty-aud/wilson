@@ -2,8 +2,9 @@
 // _shared/slackLeads.ts: the leads channel's one rule, and the brief's way
 // there (the owner's answers on who sees the deals and who reads the brief).
 //
-// The leads channel is OPEN only while every person in it, WILSON itself
-// aside, is a linked, live admin of the company: a confirmed link in the
+// The leads channel is OPEN only while it is a private channel shared with
+// no other organisation, and every person in it, WILSON itself aside, is a
+// linked, live admin of the company: a confirmed link in the
 // company's connected Slack workspace, to a member whose live row says admin.
 // A person who is not linked counts as not an admin, and so does any other
 // bot (it is nobody's account, and it can carry what it reads elsewhere). A
@@ -61,6 +62,12 @@ async function linkedAdmins(admin: ServiceClient, conn: LeadsConnection, among?:
 
 /** Is the channel open: every person in it a linked, live admin? Throws when it cannot be read. */
 export async function checkLeads(api: SlackApi, admin: ServiceClient, conn: LeadsConnection, channel: string): Promise<LeadsVerdict> {
+  // A public channel can be joined, and read back, by anyone later; a shared one is read by another
+  // organisation: neither is ever open, whoever is in it now.
+  const info = ((await api.channelInfo(channel)).channel ?? {}) as Record<string, unknown>
+  if (info.is_private !== true || info.is_ext_shared === true || info.is_shared === true || info.is_org_shared === true) {
+    return { open: false, people: 0, notAdmins: 0 }
+  }
   const people: string[] = []
   let cursor: string | undefined
   do {
@@ -120,8 +127,15 @@ export async function deliverLeadsBrief(
   const name = await channelName(api, admin, conn.workspaceId, conn.leadsChannelId)
   const admins = await linkedAdmins(admin, conn)
   const text = `Sent to you directly because not everyone in #${name} is an admin.\n\n${brief}`
+  let sent = 0
   for (const slackUser of admins.keys()) {
-    for (const piece of splitForSlack(text)) await api.post(slackUser, piece)
+    // Each admin on their own: one who cannot be reached (deactivated in Slack) never stops the others.
+    try {
+      for (const piece of splitForSlack(text)) await api.post(slackUser, piece)
+      sent++
+    } catch {
+      // the next admin still gets it
+    }
   }
-  return admins.size ? { to: 'admins', count: admins.size } : { to: 'nobody' }
+  return sent ? { to: 'admins', count: sent } : { to: 'nobody' }
 }

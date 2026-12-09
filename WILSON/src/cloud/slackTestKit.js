@@ -107,7 +107,10 @@ export function tableOf(rows, { key = null } = {}) {
 }
 
 /** A Slack that answers from a script and records every call; any other host fails the test. */
-export function fakeSlack({ users = {}, members = {}, channels = {}, messages = {}, errors = {} } = {}) {
+/** Who wrote each message the tests send (by ts): Slack confirms these, and no other. */
+export const AUTHORS = { '1765270000.000100': 'U0SAM', '1765270000.000200': 'U0SAM' }
+
+export function fakeSlack({ users = {}, members = {}, channels = {}, messages = {}, errors = {}, authors = AUTHORS } = {}) {
   const calls = []
   const http = async (req) => {
     if (!req.url.startsWith('https://slack.com/api/')) throw new Error(`a test reached ${req.url}`)
@@ -119,7 +122,15 @@ export function fakeSlack({ users = {}, members = {}, channels = {}, messages = 
     else if (method === 'users.info') out = users[args.user] ? { ok: true, user: users[args.user] } : { ok: false, error: 'user_not_found' }
     else if (method === 'conversations.members') out = { ok: true, members: members[args.channel] ?? [] }
     else if (method === 'conversations.info') out = { ok: true, channel: channels[args.channel] ?? { id: args.channel, name: 'zenith', is_channel: true } }
-    else if (method === 'conversations.replies' || method === 'conversations.history') out = { ok: true, messages: messages[args.channel] ?? [] }
+    else if (method === 'conversations.history' && args.latest) {
+      // One message, to confirm it: Slack shows it only if someone really wrote it.
+      out = { ok: true, messages: authors[args.latest] ? [{ ts: args.latest, user: authors[args.latest], text: 'x' }] : [] }
+    } else if (method === 'conversations.replies') {
+      const list = messages[args.channel] ?? []
+      // The thread holds the message being answered too.
+      const own = Object.entries(authors).map(([ts, user]) => ({ ts, user, text: 'the question' }))
+      out = { ok: true, messages: [...list, ...own.filter((o) => !list.some((m) => m.ts === o.ts))] }
+    } else if (method === 'conversations.history') out = { ok: true, messages: messages[args.channel] ?? [] }
     else if (method === 'auth.test') out = { ok: true, team_id: TEAM, team: 'Acme Studio', user_id: BOT }
     return { status: 200, json: async () => out }
   }

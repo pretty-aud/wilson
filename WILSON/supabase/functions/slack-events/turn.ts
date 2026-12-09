@@ -6,24 +6,37 @@
 // In order:
 //   1. Slack's own record of the person (users.info). A guest, a bot, a
 //      deactivated person or someone of another Slack workspace gets no answer
-//      at all and causes nothing else.
+//      at all, not even a reaction, and causes nothing else.
 //   2. The link. A confirmed link wins. With none, the email match only
 //      PROPOSES (the person confirms once in WILSON, signed in). An unlinked or
 //      unconfirmed person gets one polite line, at most once an hour, and
 //      nothing else: no model call, no WILSON data read.
 //   3. The claims, made live by assistant_claims_for (0162): no claims (Slack
-//      switched off, a person deactivated or removed), no turn.
-//   4. The burst guard: 30 turns a person an hour.
-//   5. The place: a direct message, the leads channel (open or not, asked
-//      live), a channel linked to projects or clients, or an unlinked one.
-//   6. The turn, with two Slack tools of this entry's: link_channel and
-//      answer_in_dm. Only the asker's own earlier messages and WILSON's
-//      replies are given as history; nobody else's words are taken in.
-//   7. The post, with the last check: in a channel where money may not be
-//      shown, a reply that carries an amount goes to the asker's direct
-//      messages instead, with one line in the channel; in the leads channel
-//      the open check is asked AGAIN before the post, and a channel that has
-//      closed since the turn began gets the line, the asker the reply.
+//      switched off, a company suspended, a person deactivated, removed,
+//      banned), no turn.
+//   4. The message itself, confirmed with Slack (that message, by that person):
+//      the signature proves Slack sent the event, this proves the person wrote
+//      it, so even someone holding the signing secret cannot speak for another.
+//      Only then the eyes reaction.
+//   5. The burst guard: 30 turns a person an hour, refusing when it cannot count.
+//   6. The place: a direct message, the leads channel (open or not, asked
+//      live), a channel linked to projects or clients, or an unlinked one. A
+//      channel shared with another organisation gets one line and nothing else;
+//      a links read that fails stops the turn.
+//   7. The turn, with two Slack tools of this entry's: link_channel and
+//      answer_in_dm. History: the asker's own earlier messages, and WILSON's
+//      replies to the asker; nobody else's words, not even through WILSON.
+//   8. Before anything composed under the claims is sent, the claims are made
+//      again: a person demoted or removed meanwhile gets one line, not the
+//      reply.
+//   9. The post. A leads channel that is not open never gets the model's text:
+//      one line (naming what was saved, if anything), the rest by direct
+//      message. Elsewhere in a channel, a reply that carries an amount, or
+//      read a kind of data a channel may not show, goes by direct message with
+//      one line in the channel; and an open leads channel is asked again
+//      before the post. answer_in_dm runs the question again in the asker's
+//      direct messages: counted by the burst guard, under claims made again,
+//      and with writes refused when the first turn already changed something.
 //
 // Nothing here calls fetch: Slack is reached through slackApi.ts alone.
 // =============================================================================
@@ -48,12 +61,22 @@ export const LINES = {
   help: 'Hello, I am WILSON. Ask me about your projects, here or in a direct message.',
   tooLong: 'That message is too long for me. Keep it under 20,000 characters.',
   files: '(I do not read files sent in Slack yet. Attach them in the WILSON app.)',
+  shared: 'I do not answer in a channel shared with another organisation. Ask me in a direct message.',
+  notChecked: 'I could not check this channel just now, so I did nothing. Ask again in a moment.',
+  changed: 'Your access in WILSON changed while I was answering, so I did not send the answer. Ask again.',
 } as const
 
-/** The burst guard (amendments F): a safety bound, not a usage limit. */
+/** In a leads channel that is not open: what was saved, by name, and the rest by direct message. */
+export function leadsSavedLine(labels: string[]): string {
+  return `Saved in WILSON: ${labels.join(', ')}. I sent you the rest in a direct message, because not everyone in this channel is an admin.`
+}
+
+/** The burst guard (a safety bound, not a usage limit). */
 const TURNS_PER_PERSON_PER_HOUR = 30
 /** No new step after this much of the instance's life (it lives about 400 s after answering). */
 const TURN_BUDGET_MS = 300_000
+/** Kinds of data a channel may never show (the turn's own account of what it read). */
+const CHANNEL_UNSAFE_CLASS = /money|note|memory|client|personal|budget|payment|deal/i
 
 type TurnEvent = Extract<SlackEvent, { kind: 'turn' }>
 
@@ -67,8 +90,10 @@ export type WorkDeps = {
 export type SlackConn = { workspaceId: string; teamId: string; botUserId: string | null; leadsChannelId: string | null }
 
 type TurnState = { dm: boolean; linked: { channel: string; name: string; isPrivate: boolean } | null }
+type Claims = Record<string, unknown>
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const MISSING_TABLE = new Set(['42P01', 'PGRST205'])
 
 function stripMention(text: string, botUserId: string | null): string {
   return (botUserId ? text.split(`<@${botUserId}>`).join(' ') : text).replace(/\s+/g, ' ').trim()
@@ -112,14 +137,35 @@ async function displayName(admin: ServiceClient, workspaceId: string, userId: st
   return typeof name === 'string' && name ? name : 'a WILSON member'
 }
 
-async function placeOf(admin: ServiceClient, api: SlackApi, conn: SlackConn, ev: TurnEvent): Promise<Place> {
+/** The claims, made now. Null: no turn, and nothing composed under older claims is sent. */
+async function claimsNow(admin: ServiceClient, conn: SlackConn, userId: string): Promise<Claims | null> {
+  const { data, error } = await admin.rpc('assistant_claims_for', { p_user: userId, p_workspace: conn.workspaceId })
+  return !error && data && typeof data === 'object' ? data as Claims : null
+}
+
+const roleOf = (c: Claims | null) => ((c?.app_metadata ?? {}) as Record<string, unknown>).app_role ?? null
+
+/** That message, by that person, really is in Slack (a thread reply is found in its thread). */
+async function confirmMessage(api: SlackApi, ev: TurnEvent): Promise<boolean> {
+  const list = ev.inThread
+    ? (await api.replies(ev.channel, ev.threadTs, 200)).messages
+    : (await api.messageAt(ev.channel, ev.ts)).messages
+  return Array.isArray(list) && list.some((raw) => {
+    const m = raw as Record<string, unknown>
+    return m.ts === ev.ts && m.user === ev.user && !m.bot_id
+  })
+}
+
+/** The place, or null when the links could not be read (the turn stops: no guessing). */
+async function placeOf(admin: ServiceClient, api: SlackApi, conn: SlackConn, ev: TurnEvent): Promise<Place | null> {
   if (ev.where === 'dm') return { kind: 'dm' }
   if (conn.leadsChannelId && ev.channel === conn.leadsChannelId) {
     return { kind: 'leads', open: await leadsOpen(api, admin, conn, ev.channel) }
   }
   const { data, error } = await admin.from('slack_channel_links').select('project_id, client_id')
     .eq('workspace_id', conn.workspaceId).eq('slack_channel_id', ev.channel)
-  if (error || !Array.isArray(data) || data.length === 0) return { kind: 'unlinked' }
+  if (error) return MISSING_TABLE.has((error as { code?: string }).code ?? '') ? { kind: 'unlinked' } : null
+  if (!Array.isArray(data) || data.length === 0) return { kind: 'unlinked' }
   const rows = data as Array<{ project_id: unknown; client_id: unknown }>
   return {
     kind: 'channel',
@@ -128,7 +174,10 @@ async function placeOf(admin: ServiceClient, api: SlackApi, conn: SlackConn, ev:
   }
 }
 
-/** The asker's own earlier messages and WILSON's replies; nobody else's words are ever taken in. */
+/**
+ * The asker's own earlier messages, and WILSON's replies TO THE ASKER: a reply of WILSON's is kept only when the
+ * person's message before it was the asker's own. Nobody else's words, not even quoted back by WILSON.
+ */
 async function historyOf(api: SlackApi, conn: SlackConn, ev: TurnEvent): Promise<{ role: 'user' | 'assistant'; text: string }[]> {
   try {
     let messages: unknown[] = []
@@ -140,18 +189,30 @@ async function historyOf(api: SlackApi, conn: SlackConn, ev: TurnEvent): Promise
       messages = Array.isArray(r.messages) ? [...r.messages].reverse() : []
     }
     const out: { role: 'user' | 'assistant'; text: string }[] = []
+    let lastPerson: unknown = null
     for (const raw of messages) {
       const m = raw as Record<string, unknown>
       if (typeof m.ts !== 'string' || !(Number(m.ts) < Number(ev.ts))) continue
+      const fromWilson = !!conn.botUserId && m.user === conn.botUserId
+      if (!fromWilson && !m.bot_id) lastPerson = m.user
       const text = typeof m.text === 'string' ? stripMention(m.text, conn.botUserId).slice(0, SLACK_MESSAGE_MAX_CHARS) : ''
       if (!text) continue
-      if (conn.botUserId && m.user === conn.botUserId) out.push({ role: 'assistant', text })
-      else if (m.user === ev.user && !m.bot_id && (m.subtype === undefined || m.subtype === 'file_share')) out.push({ role: 'user', text })
+      if (fromWilson) {
+        if (lastPerson === ev.user) out.push({ role: 'assistant', text })
+      } else if (m.user === ev.user && !m.bot_id && (m.subtype === undefined || m.subtype === 'file_share')) {
+        out.push({ role: 'user', text })
+      }
     }
     return out.slice(-30)
   } catch {
     return []
   }
+}
+
+/** The same door with every write refused: for a second run of a question that already changed something. */
+function readOnly(db: PersonDb): PersonDb {
+  const refuse = async (): Promise<never> => { throw { code: 'rls', detail: 'this answer only reads: the change was already made' } }
+  return { select: (t, q) => db.select(t, q), rpc: (f, a) => db.rpc(f, a), insert: refuse, update: refuse, remove: refuse }
 }
 
 const first = (v: unknown): Record<string, unknown> | null =>
@@ -174,6 +235,7 @@ function linkChannelTool(api: SlackApi, channel: string, state: TurnState): Extr
     },
     surfaces: ['slack'],
     run: async (who: Who, input: Record<string, unknown>, db: PersonDb) => {
+      if (state.linked) return { text: 'This channel was just linked.', refusal: 'duplicate' }
       if (who.place.kind !== 'unlinked') {
         return {
           text: who.place.kind === 'channel' ? 'This channel is already linked. It can be unlinked in WILSON.' : 'This conversation cannot be linked.',
@@ -193,6 +255,9 @@ function linkChannelTool(api: SlackApi, channel: string, state: TurnState): Extr
       }
       if (info.is_im === true || info.is_mpim === true || info.is_archived === true || !/^[CG]/.test(channel)) {
         return { text: 'This conversation cannot be linked.', refusal: 'not_here' }
+      }
+      if (info.is_ext_shared === true || info.is_shared === true || info.is_org_shared === true) {
+        return { text: 'A channel shared with another organisation is never linked.', refusal: 'not_allowed' }
       }
       let label: string
       if (projectId) {
@@ -235,9 +300,10 @@ function answerInDmTool(state: TurnState): ExtraTool {
   return {
     name: 'answer_in_dm',
     description:
-      'Answer in the asker\'s direct messages instead of in this channel. Use it, instead of answering, whenever the answer ' +
-      'would show money, shared notes or AI memory, a client\'s record, deals, the Pipeline or next steps where they may not ' +
-      'be shown. WILSON then posts one line here saying so and answers the question again in private, within the asker\'s rights.',
+      'Answer in the asker\'s direct messages instead of in this channel. Call it FIRST, before any other tool, whenever the ' +
+      'answer would show money, shared notes or AI memory, a client\'s record, deals, the Pipeline or next steps where they ' +
+      'may not be shown, and then stop: make no change in this turn. WILSON posts one line here and answers the question ' +
+      'again in private, within the asker\'s rights.',
     input_schema: { type: 'object', properties: {}, additionalProperties: false },
     surfaces: ['slack'],
     run: async (who: Who) => {
@@ -257,6 +323,19 @@ function replyOf(done: Done, hasFiles: boolean): string {
   return hasFiles ? `${text}\n\n${LINES.files}` : text
 }
 
+/** The names of what a turn created or changed (labels never carry an amount). */
+function savedLabels(done: Done): string[] {
+  return (done.changes ?? [])
+    .map((c) => c as { action?: unknown; label?: unknown })
+    .filter((c) => (c.action === 'created' || c.action === 'updated') && typeof c.label === 'string' && c.label)
+    .map((c) => (c.label as string).slice(0, 200))
+}
+
+function readUnsafe(stats: unknown): boolean {
+  const classes = (stats as { classes?: unknown } | null)?.classes
+  return Array.isArray(classes) && classes.some((c) => typeof c === 'string' && CHANNEL_UNSAFE_CLASS.test(c))
+}
+
 /** A channel WILSON has just been linked to gets its name in the pickers' table at once. */
 async function rememberChannel(admin: ServiceClient, workspaceId: string, linked: NonNullable<TurnState['linked']>): Promise<void> {
   if (!/^[CG][A-Z0-9]{2,30}$/.test(linked.channel) || !linked.name) return
@@ -266,7 +345,7 @@ async function rememberChannel(admin: ServiceClient, workspaceId: string, linked
   }, { onConflict: 'workspace_id,slack_channel_id' })
 }
 
-/** One person's message, from the eyes to the reply. */
+/** One person's message, from the checks to the reply. */
 export async function runSlackTurn(deps: WorkDeps, conn: SlackConn, token: string, ev: TurnEvent, startedMs: number): Promise<void> {
   const { admin } = deps
   const api = makeSlackApi(token, deps.http)
@@ -280,9 +359,9 @@ export async function runSlackTurn(deps: WorkDeps, conn: SlackConn, token: strin
     if (await isRateLimited(admin, 'slack-polite', `${conn.workspaceId}:${ev.user}`, 1, 3600)) return
     await note(text)
   }
+  const burstSpent = (userId: string) =>
+    isRateLimited(admin, 'slack-turn', userId, TURNS_PER_PERSON_PER_HOUR, 3600, { failOpen: false })
   try {
-    try { await api.react(ev.channel, ev.ts, 'eyes') } catch { /* a courtesy */ }
-
     const person = ((await api.usersInfo(ev.user)).user ?? null) as Record<string, unknown> | null
     if (!isFullMember(person, conn.teamId)) return
 
@@ -292,23 +371,28 @@ export async function runSlackTurn(deps: WorkDeps, conn: SlackConn, token: strin
       await politeOnce(ident?.state === 'waiting' ? LINES.confirm : LINES.noAccount)
       return
     }
-    const { data: claims, error: claimsErr } = await admin.rpc('assistant_claims_for', {
-      p_user: ident.userId, p_workspace: conn.workspaceId,
-    })
-    if (claimsErr || !claims || typeof claims !== 'object') {
+    const claims = await claimsNow(admin, conn, ident.userId)
+    if (!claims) {
       await politeOnce(LINES.noAccount)
       return
     }
-    if (await isRateLimited(admin, 'slack-turn', ident.userId, TURNS_PER_PERSON_PER_HOUR, 3600)) {
-      await note(LINES.burst)
+    if (!await confirmMessage(api, ev)) {
+      console.error('slack-events: a message Slack does not show was not answered')
       return
     }
+    try { await api.react(ev.channel, ev.ts, 'eyes') } catch { /* a courtesy */ }
+    if (await burstSpent(ident.userId)) { await note(LINES.burst); return }
     const assistant = deps.assistant
     if (!assistant) { await note(LINES.notReady); return }
     if (!ev.text) { await postIn(api, ev.channel, LINES.help, thread); return }
     if (ev.text.length > SLACK_MESSAGE_MAX_CHARS) { await note(LINES.tooLong); return }
 
+    if (ev.where !== 'dm') {
+      const info = ((await api.channelInfo(ev.channel)).channel ?? {}) as Record<string, unknown>
+      if (info.is_ext_shared === true || info.is_shared === true || info.is_org_shared === true) { await note(LINES.shared); return }
+    }
     const place = await placeOf(admin, api, conn, ev)
+    if (!place) { await note(LINES.notChecked); return }
     const history = await historyOf(api, conn, ev)
     const who: Who = {
       userId: ident.userId,
@@ -318,21 +402,28 @@ export async function runSlackTurn(deps: WorkDeps, conn: SlackConn, token: strin
       place,
       conversation: `slack:${conn.teamId}:${ev.channel}:${ev.threadTs}`,
       turn: '',
-      claims: claims as Record<string, unknown>,
+      claims,
       timeZone: typeof person?.tz === 'string' ? person.tz : undefined,
       hasFiles: false,
     }
     const switches = await assistant.switches(conn.workspaceId)
-    const turn = (w: Who, h: { role: 'user' | 'assistant'; text: string }[], tools: ExtraTool[]) =>
-      assistant.runTurn(w, { message: ev.text, history: h, files: [], fileRefs: [] }, {
-        db: assistant.db(w), model: assistant.model, switches,
+    const turn = (w: Who, h: { role: 'user' | 'assistant'; text: string }[], tools: ExtraTool[], db: PersonDb,
+                  material?: { title: string; text: string }[]) =>
+      assistant.runTurn(w, { message: ev.text, history: h, files: [], fileRefs: [], ...(material ? { material } : {}) }, {
+        db, model: assistant.model, switches,
         now: () => new Date(deps.nowMs()), elapsedMs: () => deps.nowMs() - startedMs,
         budgetMs: TURN_BUDGET_MS, extraTools: tools,
       })
+    // Nothing composed under the turn's claims is sent once those claims no longer hold.
+    const stillTheSame = async () => {
+      const again = await claimsNow(admin, conn, ident!.userId)
+      return !!again && roleOf(again) === roleOf(claims)
+    }
 
     const state: TurnState = { dm: false, linked: null }
-    const { done } = await turn(who, history, [linkChannelTool(api, ev.channel, state), answerInDmTool(state)])
+    const { done, stats } = await turn(who, history, [linkChannelTool(api, ev.channel, state), answerInDmTool(state)], assistant.db(who))
     if (state.linked) await rememberChannel(admin, conn.workspaceId, state.linked)
+    if (!await stillTheSame()) { await note(LINES.changed); return }
     const reply = replyOf(done, ev.hasFiles)
 
     if (place.kind === 'dm') {
@@ -341,17 +432,35 @@ export async function runSlackTurn(deps: WorkDeps, conn: SlackConn, token: strin
     }
     const line = place.kind === 'leads' ? LINES.leadsDm : LINES.channelDm
     if (state.dm) {
-      // Answered again, privately: a fresh turn in the asker's direct messages; nothing crosses but the question.
-      await postIn(api, ev.channel, line, thread)
-      const dmWho: Who = { ...who, place: { kind: 'dm' }, conversation: `slack:${conn.teamId}:${ev.user}:${ev.ts}` }
-      const { done: private_ } = await turn(dmWho, [], [])
+      // Answered again, privately: counted, under claims made again, and reading only if the first turn changed
+      // anything (so a change is never made twice). Nothing crosses but the question, and what was already done.
+      if (await burstSpent(ident.userId)) { await note(LINES.burst); return }
+      const fresh = await claimsNow(admin, conn, ident.userId)
+      if (!fresh || roleOf(fresh) !== roleOf(claims)) { await note(LINES.changed); return }
+      const labels = savedLabels(done)
+      const changed = (done.changes ?? []).length > 0
+      const dmWho: Who = { ...who, claims: fresh, place: { kind: 'dm' }, conversation: `slack:${conn.teamId}:${ev.user}:${ev.ts}` }
+      const db = assistant.db(dmWho)
+      await postIn(api, ev.channel, place.kind === 'leads' && labels.length ? leadsSavedLine(labels) : line, thread)
+      const { done: private_ } = await turn(dmWho, [], [], changed ? readOnly(db) : db,
+        changed ? [{ title: 'Already done in the channel for this question', text: labels.length ? labels.join('\n') : 'One change was made.' }] : undefined)
+      if (!await stillTheSame()) { await note(LINES.changed); return }
       await postIn(api, ev.user, replyOf(private_, ev.hasFiles))
       return
     }
-    // The last check before the post.
-    const stillOpen = place.kind === 'leads' && place.open && await leadsOpen(api, admin, conn, ev.channel)
-    const closedSince = place.kind === 'leads' && place.open && !stillOpen
-    if (closedSince || (!stillOpen && carriesMoney(reply))) {
+    if (place.kind === 'leads') {
+      // Not open at the start, or closed since: the model's own text never reaches this channel.
+      if (!place.open || !await leadsOpen(api, admin, conn, ev.channel)) {
+        const labels = savedLabels(done)
+        await postIn(api, ev.channel, labels.length ? leadsSavedLine(labels) : LINES.leadsDm, thread)
+        await postIn(api, ev.user, reply)
+        return
+      }
+      await postIn(api, ev.channel, reply, thread)
+      return
+    }
+    // A project's or a client's channel, or an unlinked one: the last check before the post.
+    if (carriesMoney(reply) || readUnsafe(stats)) {
       await postIn(api, ev.channel, line, thread)
       await postIn(api, ev.user, reply)
       return
