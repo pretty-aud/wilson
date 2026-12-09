@@ -87,7 +87,7 @@ describe('the Projects page lists a Legal file (Core locked); the entity file ma
 })
 
 describe('the pet never reads a file row (I5)', () => {
-  // sendChat's context is the page, a fixed RABBIT block, the pet's own state
+  // sendChat's context is the page, the pet's own state
   // and O.T.T.E.R. course excerpts (petKnowledge). None of them is a project
   // file. If that ever changes, this is where a Legal file would start to
   // reach a chat — so the absence is pinned.
@@ -98,7 +98,7 @@ describe('the pet never reads a file row (I5)', () => {
 
   it('sendChat builds its context without a files read', () => {
     expect(sendChat.length).toBeGreaterThan(1000)
-    expect(sendChat).toContain('RABBIT KNOWLEDGE')
+    expect(sendChat).toContain('PET STATUS')
     expect(sendChat).not.toMatch(/listFiles|\.files\b|from\('files'\)|storage_path|getAdapter/)
   })
 
@@ -108,7 +108,7 @@ describe('the pet never reads a file row (I5)', () => {
   })
 
   it('CONTROL: the same pin sees a files read slipped into sendChat', () => {
-    const slipped = sendChat.replace('RABBIT KNOWLEDGE', 'RABBIT KNOWLEDGE ${await adapter.listFiles(id)}')
+    const slipped = sendChat.replace('PET STATUS', 'PET STATUS ${await adapter.listFiles(id)}')
     expect(slipped).toMatch(/listFiles/)
   })
 })
