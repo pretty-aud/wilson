@@ -23,6 +23,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useMinuteClock } from '../lib/minuteClock'
 import { usePermissions } from '../permissions/usePermissions'
 import { supabase } from '../cloud/auth/supabaseClient'
+import { devFixtures } from '../dev/devFixtures'
 
 export function browserTimeZone() {
   try {
@@ -57,19 +58,28 @@ const MISSING = new Set(['42P01', 'PGRST205', '42703', 'PGRST204'])
 // next screen to mount asks again, and the computer's zone serves meanwhile.
 function readSetting(userId, getClient) {
   if (!reading.has(userId)) {
-    reading.set(userId, (async () => {
+    const read = (async () => {
       try {
-        const { data, error } = await getClient().from('user_settings').select('timezone').eq('user_id', userId).maybeSingle()
+        // Dev fixtures (dev builds only): no request. The fixtures' copy of the
+        // person's settings row carries no time zone unless one is set there,
+        // so the computer's zone serves.
+        const fixtures = (import.meta.env.DEV && devFixtures()) || null
+        const { data, error } = fixtures
+          ? { data: fixtures.userState?.getSettings?.() ?? null, error: null }
+          : await getClient().from('user_settings').select('timezone').eq('user_id', userId).maybeSingle()
         if (error && !MISSING.has(error.code)) return null
         const zone = error ? null : knownTimeZone(data?.timezone)
         settings.set(userId, zone)
         return zone
       } catch {
         return null
-      } finally {
-        reading.delete(userId)
       }
-    })())
+    })()
+    reading.set(userId, read)
+    // Let go of it once answered, never before it is kept: an answer that comes
+    // at once (the fixtures') would otherwise stay behind as "still reading".
+    const letGo = () => { if (reading.get(userId) === read) reading.delete(userId) }
+    read.then(letGo, letGo)
   }
   return reading.get(userId)
 }
