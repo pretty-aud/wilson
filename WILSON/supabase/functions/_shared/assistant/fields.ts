@@ -206,8 +206,9 @@ const KIND_LIST: Kind[] = [
     create: 'yes', remove: 'delete', history: true, live: true,
     fields: {
       task_id: f('task_id', 'ref', 'facts', 'nobody', 'task', { ref: 'tasks', short: true, required: true }),
-      label: f('label', 'text', 'facts', 'own', 'label', { short: true, max: 200 }),
-      url: f('url', 'url', 'facts', 'own', 'address', { short: true, max: 2000, required: true }),
+      // A task's links are its free text: a basic user hears them on their own tasks only.
+      label: f('label', 'text', 'detail', 'own', 'label', { short: true, max: 200 }),
+      url: f('url', 'url', 'detail', 'own', 'address', { short: true, max: 2000, required: true }),
     },
   },
   {

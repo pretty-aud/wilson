@@ -16,6 +16,8 @@ export const ASSISTANT_FUNCTION = 'assistant-chat'
 
 /** The browser waits this long for a turn's last line (the server stops itself well before). */
 export const TURN_WAIT_MS = 10 * 60 * 1000
+/** The server pings every 15 seconds while a turn works: a stream silent this long has stopped. */
+export const TURN_SILENCE_MS = 60 * 1000
 const UNDO_WAIT_MS = 60 * 1000
 
 /** The server's sentences, for an answer that carries none of its own. */
@@ -49,37 +51,50 @@ async function refusalOf(res) {
 }
 
 /** Read one JSON object per line from a streamed answer, calling onLine for each. */
-async function readLines(res, onLine) {
+async function readLines(res, onLine, signal) {
   const reader = res.body.getReader()
-  const decoder = new TextDecoder()
-  let buf = ''
-  const flush = (final) => {
-    let nl
-    while ((nl = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, nl).trim()
-      buf = buf.slice(nl + 1)
-      if (line) onLine(line)
+  // A stop ends the read even where the body does not follow the request's signal.
+  const onStop = () => { reader.cancel().catch(() => {}) }
+  if (signal?.aborted) onStop()
+  else signal?.addEventListener?.('abort', onStop, { once: true })
+  try {
+    const decoder = new TextDecoder()
+    let buf = ''
+    const flush = (final) => {
+      let nl
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        if (line) onLine(line)
+      }
+      if (final && buf.trim()) { onLine(buf.trim()); buf = '' }
     }
-    if (final && buf.trim()) { onLine(buf.trim()); buf = '' }
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      flush(false)
+    }
+    buf += decoder.decode()
+    flush(true)
+  } finally {
+    signal?.removeEventListener?.('abort', onStop)
   }
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buf += decoder.decode(value, { stream: true })
-    flush(false)
-  }
-  buf += decoder.decode()
-  flush(true)
 }
 
 /**
  * Send one turn. Answers { ok: true, done } with the `done` line (without its
- * type), or { ok: false, status, code, message }: a refusal before the turn
- * started, or a reply that broke off. `onStep` sees each tool step.
+ * type), or { ok: false, status, code, message, turn }: a refusal before the
+ * turn started, or a reply that broke off (with the turn's id when a line
+ * carried one). A done line that arrived is the answer even if the connection
+ * breaks after it. `onStep` sees each tool step.
  */
 export async function sendTurn(body, { signal, onStep, call = callEdgeFunction } = {}) {
+  let done = null
+  let turnId = null
   const stop = new AbortController()
   const timer = setTimeout(() => stop.abort(), TURN_WAIT_MS)
+  let silence = null
   const onOuter = () => stop.abort()
   if (signal) {
     if (signal.aborted) stop.abort()
@@ -92,23 +107,28 @@ export async function sendTurn(body, { signal, onStep, call = callEdgeFunction }
     const type = res.headers?.get?.('content-type') || ''
     if (!res.ok) return await refusalOf(res)
     if (!type.includes('ndjson') || !res.body) return { ok: false, status: res.status, code: 'bad_answer', message: say('bad_answer') }
-    let done = null
+    const heard = () => { clearTimeout(silence); silence = setTimeout(() => stop.abort(), TURN_SILENCE_MS) }
+    heard()
     await readLines(res, (line) => {
+      heard()
       let event
       try { event = JSON.parse(line) } catch { return }
+      if (typeof event?.turn === 'string' && event.turn) turnId = turnId || event.turn
       if (event?.type === 'step') onStep?.(event)
       else if (event?.type === 'done' && !done) {
         const { type: _type, ...rest } = event
         done = rest
       }
-    })
-    if (!done) return { ok: false, status: res.status, code: stop.signal.aborted ? 'timeout' : 'broken', message: say(stop.signal.aborted ? 'timeout' : 'broken') }
+    }, stop.signal)
+    if (!done) return { ok: false, status: res.status, code: stop.signal.aborted ? 'timeout' : 'broken', message: say(stop.signal.aborted ? 'timeout' : 'broken'), turn: turnId }
     return { ok: true, done }
   } catch {
+    if (done) return { ok: true, done }
     const code = stop.signal.aborted && !signal?.aborted ? 'timeout' : 'broken'
-    return { ok: false, status: 0, code, message: say(code) }
+    return { ok: false, status: 0, code, message: say(code), turn: turnId }
   } finally {
     clearTimeout(timer)
+    clearTimeout(silence)
     signal?.removeEventListener?.('abort', onOuter)
   }
 }

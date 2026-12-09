@@ -163,6 +163,22 @@ describe('each card says what it is doing', () => {
     expect(await screen.findByRole('switch', { name: 'The assistant' })).toBeTruthy()
   })
 
+  it('a brief switched on with no time zone says to choose one (and only then)', async () => {
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, brief_daily: true, brief_timezone: null } }))
+    const { unmount } = render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    expect(await screen.findByText('Choose a time zone: no brief is made without one.')).toBeTruthy()
+    unmount()
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS, brief_daily: true, brief_timezone: 'Europe/London' } }))
+    const second = render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    expect(await screen.findByLabelText('Hour')).toBeTruthy()
+    expect(screen.queryByText(/Choose a time zone/)).toBeNull()
+    second.unmount()
+    api.load = vi.fn(async () => ({ ok: true, settings: { ...DEFAULT_SETTINGS } }))
+    render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
+    expect(await screen.findByLabelText('Hour')).toBeTruthy()
+    expect(screen.queryByText(/Choose a time zone/)).toBeNull()
+  })
+
   it('briefs and memory keep their defaults and say the timer comes later', async () => {
     render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
     expect((await screen.findByLabelText('Hour')).value).toBe('8')

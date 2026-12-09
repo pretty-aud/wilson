@@ -250,3 +250,43 @@ describe('a switched-off company', () => {
     expect(sent).not.toContain(String(POISON.bid))
   })
 })
+
+describe('review round 1, the loop', () => {
+  const failing = (err) => async () => { throw err }
+  it('a model call stopped by the clock ends the turn as "more", not an error (B2)', async () => {
+    const who = whoOf(P.kim, { kind: 'app' })
+    const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' })
+    const { done } = await runTurn(who, input('hello'), deps(failing(timeout), { db: personDb(world, who) }))
+    expect(done.error).toBeNull()
+    expect(done.more).toBe(true)
+  })
+  it('a picture too large for the AI service is named (B12)', async () => {
+    const who = whoOf(P.kim, { kind: 'app' })
+    const { done } = await runTurn(who, input('look'), deps(failing(new ModelError(400, 'image_too_big', 'x')), { db: personDb(world, who) }))
+    expect(done.error.code).toBe('image_too_big')
+  })
+  it('the size ceiling counts what the turn adds, not what the person sent (B8)', async () => {
+    const big = 'x'.repeat(CONVERSATION_CHARS + 10)
+    const { done, model } = await run(P.kim, big, [reply([use('u1', 'list_items', { kind: 'projects' })], 'tool_use'), reply([text('Done.')])])
+    expect(model.requests).toHaveLength(2)
+    expect(done.more).toBe(false)
+  })
+  it('a model that refuses the effort setting is asked once more without it (B6)', async () => {
+    const bodies = []
+    const fetchImpl = async (_url, init) => {
+      bodies.push(JSON.parse(init.body))
+      return bodies.length === 1
+        ? new Response(JSON.stringify({ error: { message: 'output_config.effort: not supported on this model' } }), { status: 400 })
+        : new Response(JSON.stringify({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' }), { status: 200 })
+    }
+    const r = await anthropicCall({ key: 'k', model: 'm', effort: 'medium', fetchImpl })({ system: [], messages: [], tools: [], maxTokens: 10 })
+    expect(replyText(r)).toBe('ok')
+    expect(bodies[0].output_config).toEqual({ effort: 'medium' })
+    expect(bodies[1].output_config).toBeUndefined()
+  })
+  it('an extra tool\'s refusal keeps its own code (B15)', async () => {
+    const extra = [{ name: 'post_reply', description: 'x', input_schema: { type: 'object', properties: {} }, surfaces: ['app'], run: async () => ({ text: 'Not in this channel.', refusal: 'not_here' }) }]
+    const { done } = await run(P.kim, 'post it', [reply([use('u1', 'post_reply', {})], 'tool_use'), reply([text('I could not.')])], { extraTools: extra })
+    expect(done.refusals).toEqual([expect.objectContaining({ code: 'not_here' })])
+  })
+})
