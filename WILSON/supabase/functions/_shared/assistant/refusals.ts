@@ -28,6 +28,7 @@ export const TURN_ERRORS = Object.freeze({
   model_refused: 'The assistant cannot help with that.',
   no_key: "The company's AI key stopped working during the reply.",
   server_error: 'Something went wrong on the server.',
+  image_too_big: 'One of the pictures is larger than the AI service takes (8000 pixels on a side). Send a smaller copy.',
 } as const)
 
 export type TurnErrorCode = keyof typeof TURN_ERRORS

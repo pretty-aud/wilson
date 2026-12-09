@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 
 vi.mock('../cloud/auth/supabaseClient', () => ({ supabase: {} }))
 
-import { followAssistantLink, openItemFromEvent, OPEN_PIPELINE, OPEN_ITEM } from './chatLinks'
+import { followAssistantLink, openItemFromEvent, OPEN_ITEM } from './chatLinks'
 import { handOffToDog, takeDogHandOff, contextAfterHandOff, filesForDog, DOG_HANDOFF_EVENT } from './dogHandOff'
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
@@ -50,6 +50,14 @@ describe('the pet sends through the assistant\'s road when the switch is on', ()
     expect(blank).toContain('assistantRef.current.reset();')
   })
 
+  it('Open D.O.G. hands nothing over once its asker has gone', () => {
+    const at = APP.indexOf('const handOverToDog = async (action) => {')
+    const fn = APP.slice(at, APP.indexOf('handOffToDog({ context: action?.context, files });', at))
+    expect(at).toBeGreaterThan(0)
+    expect(fn).toContain('const asked = personChangesRef.current;')
+    expect(fn.indexOf('if (personChangesRef.current !== asked) return;')).toBeGreaterThan(fn.indexOf('await filesForDog('))
+  })
+
   it('the pet shows the person\'s due reminders on the assistant\'s road only', () => {
     expect(APP).toContain('const reminders = useDueReminders({ enabled: ASSISTANT_CHAT && !!authed, userId: perms?.userId || null });')
     expect(APP).toContain('dueReminders={reminders.due}')
@@ -57,11 +65,27 @@ describe('the pet sends through the assistant\'s road when the switch is on', ()
   })
 
   it('the assistant\'s links are followed before the pet\'s own', () => {
-    expect(APP).toMatch(/if \(followAssistantLink\(parts, \{ navigateTo \}\)\) \{ setCompanionOpen\(false\); return; \}/)
+    expect(APP).toContain('if (followAssistantLink(parts)) { setCompanionOpen(false); return; }')
+  })
+
+  it('a button\'s answer (yes, no, continue, what changed) never takes the files waiting in the box', () => {
+    expect(APP).toContain("onReply: (text) => assistantRef.current.send(text, { withFiles: false }),")
+    expect(APP).toContain("onContinue: () => assistantRef.current.send('continue', { withFiles: false }),")
+  })
+
+  it('Open D.O.G. runs once at a time, through the latest helper', () => {
+    expect(APP).toContain('if (openDogBusyRef.current) return;')
+    expect(APP).toContain('try { await handOverRef.current(action); } finally { openDogBusyRef.current = false; }')
+    expect(APP).toContain('handOverRef.current = handOverToDog;')
+  })
+
+  it('the paperclip knows the store\'s mode as state', () => {
+    expect(APP).toContain("cloud: rabbitMode == null || rabbitMode === 'supabase',")
+    expect(APP).toContain('<AssistantScreenProbe into={assistantCtxRef} onMode={setRabbitMode} />')
   })
 
   it('what is on screen reaches the conversation only on the assistant\'s road', () => {
-    expect(APP).toContain('{ASSISTANT_CHAT && <AssistantScreenProbe into={assistantCtxRef} />}')
+    expect(APP).toContain('{ASSISTANT_CHAT && <AssistantScreenProbe into={assistantCtxRef} onMode={setRabbitMode} />}')
     expect(APP).toMatch(/window\.addEventListener\(OPEN_ITEM, onOpen\)/)
   })
 })
@@ -146,18 +170,24 @@ describe('links in a reply', () => {
   const target = () => ({ events: [], dispatchEvent(e) { this.events.push({ type: e.type, detail: e.detail }) } })
   const P = 'B0C5E2C4-6F0E-4F7A-9A51-1F2D3C4B5A69'
 
-  it('the Pipeline, a client and a project each open where they live', () => {
+  it('the Pipeline and a client open through the Pipeline\'s own opener; a project in R.A.B.B.I.T.', () => {
     const t = target()
-    const navigateTo = vi.fn()
-    expect(followAssistantLink(['pipeline'], { navigateTo, target: t })).toBe(true)
-    expect(followAssistantLink(['client', P], { navigateTo, target: t })).toBe(true)
-    expect(followAssistantLink(['project', P], { navigateTo, target: t })).toBe(true)
-    expect(navigateTo.mock.calls).toEqual([['dashboard'], ['dashboard']])
+    const open = vi.fn()
+    expect(followAssistantLink(['pipeline'], { target: t, open })).toBe(true)
+    expect(followAssistantLink(['client', P], { target: t, open })).toBe(true)
+    expect(followAssistantLink(['project', P], { target: t, open })).toBe(true)
+    expect(open.mock.calls).toEqual([[{}, t], [{ clientId: P.toLowerCase() }, t]])
     expect(t.events).toEqual([
-      { type: OPEN_PIPELINE, detail: {} },
-      { type: OPEN_PIPELINE, detail: { client: P.toLowerCase() } },
       { type: 'wilson:open-rabbit-item', detail: { projectId: P.toLowerCase(), kind: 'project', id: P.toLowerCase() } },
     ])
+  })
+
+  it('the real opener leaves the client for the pane to take, under its own key', async () => {
+    const { takePendingPipeline } = await import('../pipeline/openPipeline')
+    const t = target()
+    followAssistantLink(['client', P], { target: t })
+    expect(takePendingPipeline()).toEqual({ view: null, clientId: P.toLowerCase(), projectId: null })
+    expect(t.events[0].type).toBe('wilson:open-pipeline')
   })
 
   it('anything else is left to the pet\'s own links, and a made-up id opens nothing', () => {

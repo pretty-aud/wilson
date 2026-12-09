@@ -1031,10 +1031,11 @@ Deno.serve(async (req: Request) => {
         thumbnails_note: 'row-derived: rabbit-files and rabbit-thumbnails were swept from files and storage_gc_queue rows plus the product-written reserved objects, and the bin clips\' posters under projects/{id}/bin_files/ were LISTED by prefix (P8); a stranded body or preview with no row and outside that prefix is neither removed nor counted',
         // 0168: the pet's chat files rest in assistant-files under each PERSON's
         // folder, not the company's (a person may belong to several), so this
-        // teardown cannot tell which are this tenant's and removes none; the
-        // daily sweep (assistant-files-sweep) removes every one within a day of
-        // its upload, and the bucket's read rule refuses it from then on.
-        assistant_files_note: 'not swept here: chat files rest in assistant-files under each person\'s own folder, not the company\'s, and are removed by the sweep within a day of their upload; no client can read one after that day',
+        // teardown cannot tell which are this tenant's and removes none. The
+        // bucket's read rule refuses a file once it is a day old; the sweep
+        // (assistant-files-sweep) removes day-old files when a member's chat
+        // box calls it, at most once an hour a window, and has no timer yet.
+        assistant_files_note: 'not swept here: chat files rest in assistant-files under each person\'s own folder, not the company\'s. The bucket\'s rules refuse to read one once it is a day old; the sweep removes day-old files when some member\'s chat box next calls it (no timer yet), so their bytes may rest longer. A link signed by the file\'s owner before that day lasts as long as it was signed for',
       },
     })
 

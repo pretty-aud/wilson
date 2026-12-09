@@ -13,7 +13,7 @@
 import { useRef } from 'react'
 import { Paperclip, X, RotateCw, FileText } from 'lucide-react'
 import { Button, IconButton } from '../ui'
-import { CHAT_FILE_ACCEPT, chatFileSize, chatFileWords } from '../../supabase/functions/_shared/chatFileLimits.ts'
+import { CHAT_FILE_ACCEPT, CHAT_FILE_LIMITS, chatFileSize, chatFileWords } from '../../supabase/functions/_shared/chatFileLimits.ts'
 
 /** What the "What changed?" button asks, after a reply the server cut off. */
 export const ASK_WHAT_CHANGED = 'What did you change in the reply that stopped?'
@@ -66,7 +66,11 @@ function chipState(c) {
 export function FileChips({ chips, onRemove, onRetry, theme }) {
   if (!chips?.length) return null
   const problems = chips.filter((c) => c.status === 'refused' || c.status === 'failed')
-  const notes = chips.filter((c) => c.status === 'ready' && c.cut)
+  // The turn reads the text files of one message only up to a length together.
+  const textChars = chips
+    .filter((c) => (c.status === 'uploading' || c.status === 'ready') && Number.isFinite(c.chars))
+    .reduce((n, c) => n + c.chars, 0)
+  const textCut = textChars > CHAT_FILE_LIMITS.textCharsTogether
   const surface = surfaceOf(theme)
   return (
     <div className="px-2 pt-2 shrink-0" data-chat-chips="">
@@ -101,9 +105,9 @@ export function FileChips({ chips, onRemove, onRetry, theme }) {
             )}
           </div>
         ))}
-        {notes.map((c) => (
-          <div key={c.id} style={{ color: theme.accent }}>{c.name}: {chatFileWords().textCut}</div>
-        ))}
+        {textCut && (
+          <div style={{ color: theme.accent }}>{chatFileWords().textCutTogether}</div>
+        )}
       </div>
     </div>
   )
@@ -122,7 +126,7 @@ export function SentFiles({ files }) {
 }
 
 /** What sits under one reply of the assistant. */
-export function ReplyExtras({ msg, last, busy, onUndo, onReply, onContinue, onOpenDog, theme }) {
+export function ReplyExtras({ msg, live, busy, onUndo, onReply, onContinue, onOpenDog, theme }) {
   const surface = surfaceOf(theme)
   const n = msg.changes?.length || 0
   const u = msg.undoState
@@ -149,11 +153,11 @@ export function ReplyExtras({ msg, last, busy, onUndo, onReply, onContinue, onOp
       {u && (
         <div aria-live="polite" style={u.failed ? { color: DANGER(theme.isDarkPage) } : undefined}>{u.text}</div>
       )}
-      {msg.pending && last && (
+      {msg.pending && live && (
         <div className="border rounded-control px-2 py-1.5" style={{ borderColor: `${theme.accent}60` }}>
           <div className="mb-1">
             {msg.pending.kind === 'plan'
-              ? `The plan: ${msg.pending.count ?? ''} ${msg.pending.count === 1 ? 'change' : 'changes'}${msg.pending.label ? `, ${msg.pending.label}` : ''}. Go ahead?`
+              ? `The plan${msg.pending.label ? `: ${msg.pending.label}` : ''}. Go ahead?`
               : `Delete ${msg.pending.label || 'this'}${msg.pending.count > 1 ? ` (${msg.pending.count})` : ''}?`}
           </div>
           <div className="flex gap-1.5">
@@ -164,10 +168,11 @@ export function ReplyExtras({ msg, last, busy, onUndo, onReply, onContinue, onOp
           </div>
         </div>
       )}
-      {msg.checkChanges && last && (
+      {/* Only with the cut turn's id: without it the server cannot find the turn, and would say nothing changed. */}
+      {msg.checkChanges && live && msg.turn && (
         <Button variant="ghost" size="sm" surface={surface} disabled={busy} onClick={() => onReply(ASK_WHAT_CHANGED)}>What changed?</Button>
       )}
-      {msg.more && last && (
+      {msg.more && live && (
         <Button variant="ghost" size="sm" surface={surface} disabled={busy} onClick={() => onContinue()}>Continue</Button>
       )}
       {(msg.actions || []).map((a, i) => (

@@ -87,6 +87,7 @@ const TIMEZONES = (() => {
     return all.length ? all : [Intl.DateTimeFormat().resolvedOptions().timeZone].filter(Boolean)
   } catch { return [] }
 })()
+const CHOOSE_TIME_ZONE = 'Choose a time zone: no brief is made without one.'
 const NOT_TIMED_YET = 'These settings are kept for now: nothing is sent on them until the timer that acts on them arrives in a later update.'
 
 const fmtNum = (n) => Number(n || 0).toLocaleString()
@@ -212,6 +213,9 @@ export default function AssistantSection({ isActive, workspaceId, wm }) {
           <Field label="Time zone">
             <Select value={s?.brief_timezone ?? null} options={s?.brief_timezone && !TIMEZONES.includes(s.brief_timezone) ? [s.brief_timezone, ...TIMEZONES] : TIMEZONES} placeholder="Not set" onChange={(v) => change('briefs', { brief_timezone: v })} disabled={!!busy.briefs} aria-label="Time zone" />
           </Field>
+          {(s?.brief_daily || s?.brief_weekly) && !s?.brief_timezone && (
+            <p className="at-note" role="status">{CHOOSE_TIME_ZONE}</p>
+          )}
           <p className="at-note">{NOT_TIMED_YET}</p>
           {refusal('briefs')}
         </CardState>

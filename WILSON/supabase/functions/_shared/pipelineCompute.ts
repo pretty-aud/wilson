@@ -21,8 +21,9 @@
 //   * A project with no stage is not in the pipeline. The Overview leaves it
 //     out of every figure, and no figure worked out from the stage counts it.
 //   * Quiet means no change for N days, N from 1 to 90 (14 by default). When a
-//     project last changed is the database's answer (one gated function, which
-//     leaves out what the scheduler changed); this file never reads history.
+//     project last changed is the database's answer (one gated function: the
+//     newest change by a person or the assistant, or, once history has none
+//     left, the project row's own last update); this file never reads history.
 //   * "Today", "this week" (today through Sunday) and "this year" are taken in
 //     the time zone the caller hands in, never the machine's: a call without a
 //     time zone is refused.
@@ -130,17 +131,20 @@ function weekEndOf(d: string): string {
   return addDays(d, (7 - weekday) % 7)
 }
 
+// The range a Date can hold, either side of 1970.
+const MAX_INSTANT_MS = 8.64e15
+// A time of day with no Z and no offset would be read in the machine's own
+// zone: such a string is not taken as a time at all.
+const DATE_TIME_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/
+const ZONE_RE = /(?:[zZ]|[+-]\d{2}(?::?\d{2})?)$/
+
 function instantMs(v: unknown): number | null {
-  if (v instanceof Date) {
-    const t = v.getTime()
-    return Number.isFinite(t) ? t : null
-  }
-  if (typeof v === 'number') return Number.isFinite(v) ? v : null
-  if (typeof v === 'string' && v.trim() !== '') {
-    const t = Date.parse(v)
-    return Number.isFinite(t) ? t : null
-  }
-  return null
+  let t: number
+  if (v instanceof Date) t = v.getTime()
+  else if (typeof v === 'number') t = v
+  else if (typeof v === 'string' && DATE_TIME_RE.test(v.trim()) && ZONE_RE.test(v.trim())) t = Date.parse(v.trim())
+  else return null
+  return Number.isFinite(t) && Math.abs(t) <= MAX_INSTANT_MS ? t : null
 }
 
 const DAY_FORMATS = new Map<string, Intl.DateTimeFormat>()
@@ -290,13 +294,16 @@ function text(v: unknown): string | null {
  * The rows of the data contract's Pipeline read, made plain. Takes
  * `project_deals` rows with their project embedded (`projects`, an object or a
  * one-row list), or rows that already carry the project's columns themselves
- * (a PipelineRow is returned as it was). A project in the Trash, or a row with
- * no readable project, is left out. Safe to call twice.
+ * (a PipelineRow is returned as it was). A row with no readable project is
+ * left out, and so is a project in the Trash when the row carries its
+ * `deleted_at` (a person's read never returns one: the database's read rule
+ * hides them; a read made by the server must select `deleted_at` for this to
+ * hold). Safe to call twice.
  */
-export function toPipelineRows(input: readonly unknown[] | null | undefined): PipelineRow[] {
+export function toPipelineRows(input: unknown): PipelineRow[] {
   const out: PipelineRow[] = []
   const seen = new Set<string>()
-  for (const r of input ?? []) {
+  for (const r of listOf(input)) {
     if (!isRec(r)) continue
     let p: Rec | null
     if (!('projects' in r)) p = r
@@ -357,34 +364,42 @@ type Pay = {
   label: string
   cents: number
   due: string | null
+  /** Invoiced and paid count from their day on: a date still to come is not done yet. */
   invoiced: boolean
   paid: boolean
 }
 
-function toPay(r: unknown): Pay | null {
+function listOf(input: unknown): readonly unknown[] {
+  return Array.isArray(input) ? input : []
+}
+
+function toPay(r: unknown, today: string): Pay | null {
   if (!isRec(r)) return null
+  const invoicedOn = asDay(r.invoiced_on)
+  const paidOn = asDay(r.paid_on)
   return {
     id: text(r.id),
     project_id: text(r.project_id),
     label: typeof r.label === 'string' ? r.label.trim() : '',
     cents: cents(r.amount) ?? 0,
     due: asDay(r.due),
-    invoiced: asDay(r.invoiced_on) !== null,
-    paid: asDay(r.paid_on) !== null,
+    invoiced: invoicedOn !== null && invoicedOn <= today,
+    paid: paidOn !== null && paidOn <= today,
   }
 }
 
-function toPays(input: readonly unknown[] | null | undefined): Pay[] {
-  const rows = (input ?? []).map((r, i) => ({ r, i }))
-  rows.sort((a, b) => {
-    const sa = isRec(a.r) && typeof a.r.sort_order === 'number' ? a.r.sort_order : 0
-    const sb = isRec(b.r) && typeof b.r.sort_order === 'number' ? b.r.sort_order : 0
-    return sa - sb || a.i - b.i
-  })
+/** The payments, each once (a row repeated under its id counts once). */
+function toPays(input: unknown, today: string): Pay[] {
   const out: Pay[] = []
-  for (const { r } of rows) {
-    const p = toPay(r)
-    if (p) out.push(p)
+  const seen = new Set<string>()
+  for (const r of listOf(input)) {
+    const p = toPay(r, today)
+    if (!p) continue
+    if (p.id !== null) {
+      if (seen.has(p.id)) continue
+      seen.add(p.id)
+    }
+    out.push(p)
   }
   return out
 }
@@ -398,19 +413,22 @@ export type PaymentState = 'paid' | 'overdue' | 'invoiced' | 'scheduled'
 
 /** One payment's state. Paid wins over everything; then overdue; then invoiced; otherwise scheduled. */
 export function paymentState(payment: PaymentRow, clock: Clock): PaymentState {
-  const p = toPay(payment)
+  const today = readClock(clock).today
+  const p = toPay(payment, today)
   if (!p) return 'scheduled'
   if (p.paid) return 'paid'
-  if (isOverdue(p, readClock(clock).today)) return 'overdue'
+  if (isOverdue(p, today)) return 'overdue'
   return p.invoiced ? 'invoiced' : 'scheduled'
 }
 
 /**
- * The totals of ONE project's payments, in that project's currency.
- * scheduled = every payment; invoiced = those with an invoice date; paid =
- * those with a paid date; outstanding = invoiced and not paid (never
- * negative); notInvoiced = neither invoiced nor paid. So scheduled = paid +
- * outstanding + notInvoiced. overdue = unpaid with a due date before today.
+ * The totals of ONE project's payments, in that project's currency (rows of
+ * two projects are refused: their currencies may differ).
+ * scheduled = every payment; invoiced = those invoiced on or before today;
+ * paid = those paid on or before today; outstanding = invoiced and not paid
+ * (never negative); notInvoiced = neither invoiced nor paid. So scheduled =
+ * paid + outstanding + notInvoiced. overdue = unpaid with a due date before
+ * today.
  */
 export type PaymentTotals = {
   scheduled: number
@@ -424,8 +442,12 @@ export type PaymentTotals = {
 
 export function paymentTotals(payments: readonly PaymentRow[] | null | undefined, clock: Clock): PaymentTotals {
   const today = readClock(clock).today
+  const pays = toPays(payments, today)
+  if (new Set(pays.map((p) => p.project_id).filter((id) => id !== null)).size > 1) {
+    throw new RangeError("pipelineCompute: paymentTotals adds up one project's payments, and these belong to several")
+  }
   const c = { scheduled: 0, invoiced: 0, paid: 0, outstanding: 0, notInvoiced: 0, overdue: 0, overdueCount: 0 }
-  for (const p of toPays(payments)) {
+  for (const p of pays) {
     c.scheduled += p.cents
     if (p.invoiced) c.invoiced += p.cents
     if (p.paid) c.paid += p.cents
@@ -576,8 +598,9 @@ const AGENDA_KIND_ORDER: readonly AgendaItem['kind'][] = ['start', 'end', 'payme
 /**
  * Today through Sunday: the starts and ends of projects that are not
  * cancelled; their unpaid payments due by Sunday, earlier ones included and
- * marked overdue; and the asker's open reminders due by Sunday, earlier ones
- * marked overdue.
+ * marked overdue; a cancelled project's overdue payments (still owed, and
+ * counted on the Outstanding tile); and the asker's open reminders due by
+ * Sunday, earlier ones marked overdue.
  */
 function weekOf(rows: readonly PipelineRow[], pays: Map<string, Pay[]>, reminders: readonly unknown[], now: Now): AgendaItem[] {
   const today = now.today
@@ -587,16 +610,16 @@ function weekOf(rows: readonly PipelineRow[], pays: Map<string, Pay[]>, reminder
   for (const r of rows) byId.set(r.project_id, r)
   const base = { overdue: false, client_id: null, amount: null, currency: null, payment_id: null, reminder_id: null }
   for (const r of rows) {
-    if (r.sales_stage === 'cancelled') continue
+    const cancelled = r.sales_stage === 'cancelled'
     const title = titleOf(r)
-    if (r.start_date !== null && r.start_date >= today && r.start_date <= end) {
+    if (!cancelled && r.start_date !== null && r.start_date >= today && r.start_date <= end) {
       items.push({ ...base, kind: 'start', date: r.start_date, text: `${title} starts`, project_id: r.project_id, client_id: r.client_id, title })
     }
-    if (r.end_date !== null && r.end_date >= today && r.end_date <= end) {
+    if (!cancelled && r.end_date !== null && r.end_date >= today && r.end_date <= end) {
       items.push({ ...base, kind: 'end', date: r.end_date, text: `${title} ends`, project_id: r.project_id, client_id: r.client_id, title })
     }
     for (const p of pays.get(r.project_id) ?? []) {
-      if (p.paid || p.due === null || p.due > end) continue
+      if (p.paid || p.due === null || p.due > end || (cancelled && !isOverdue(p, today))) continue
       items.push({
         ...base,
         kind: 'payment',
@@ -612,10 +635,16 @@ function weekOf(rows: readonly PipelineRow[], pays: Map<string, Pay[]>, reminder
       })
     }
   }
+  const seen = new Set<string>()
   for (const rem of reminders) {
     if (!isRec(rem) || rem.done_at != null) continue
     const day = localDay(rem.due_at, now)
     if (day === null || day > end) continue
+    const id = text(rem.id)
+    if (id !== null) {
+      if (seen.has(id)) continue
+      seen.add(id)
+    }
     const projectId = text(rem.project_id)
     const project = projectId !== null ? byId.get(projectId) : undefined
     items.push({
@@ -627,7 +656,7 @@ function weekOf(rows: readonly PipelineRow[], pays: Map<string, Pay[]>, reminder
       project_id: projectId,
       client_id: text(rem.client_id),
       title: project ? titleOf(project) : null,
-      reminder_id: text(rem.id),
+      reminder_id: id,
     })
   }
   return items.sort((a, b) =>
@@ -673,9 +702,9 @@ export type QuietItem = {
  * more, longest quiet first. The last-change times come from the database; a
  * project it gave no time for is not judged, never taken for quiet.
  */
-function quietOf(rows: readonly PipelineRow[], lastChanges: readonly unknown[] | null | undefined, days: number, now: Now): QuietItem[] {
+function quietOf(rows: readonly PipelineRow[], lastChanges: unknown, days: number, now: Now): QuietItem[] {
   const last = new Map<string, { ms: number; at: string }>()
-  for (const h of lastChanges ?? []) {
+  for (const h of listOf(lastChanges)) {
     if (!isRec(h)) continue
     const projectId = text(h.project_id)
     const at = text(h.last_change_at)
@@ -723,7 +752,8 @@ function joinWords(words: readonly string[]): string {
 
 /**
  * The next steps the data itself asks for, before the assistant writes its
- * own. Cancelled projects ask for nothing. Per project:
+ * own. A cancelled project asks only for its late payments (still owed, and
+ * counted on the Outstanding tile). Per project:
  *   late / invoice  an unpaid payment that is late, or due within 14 days and
  *                   not yet invoiced: "Chase <label>" once invoiced,
  *                   "Invoice <label>" before;
@@ -738,7 +768,8 @@ function nextStepsOf(rows: readonly PipelineRow[], pays: Map<string, Pay[]>, now
   const horizon = addDays(today, INVOICE_AHEAD_DAYS)
   const steps: NextStep[] = []
   for (const r of rows) {
-    if (r.sales_stage === null || r.sales_stage === 'cancelled') continue
+    if (r.sales_stage === null) continue
+    const cancelled = r.sales_stage === 'cancelled'
     const title = titleOf(r)
     const base = { project_id: r.project_id, title, currency: r.currency, amount: null, date: null, overdue: false, payment_id: null }
     const list = pays.get(r.project_id) ?? []
@@ -747,7 +778,7 @@ function nextStepsOf(rows: readonly PipelineRow[], pays: Map<string, Pay[]>, now
     for (const p of list) {
       if (p.paid || p.due === null || p.due > horizon) continue
       const late = p.due < today
-      if (p.invoiced && !late) continue
+      if ((p.invoiced || cancelled) && !late) continue
       steps.push({
         ...base,
         kind: late ? 'late' : 'invoice',
@@ -793,11 +824,11 @@ export type PipelineInput = {
   /** project_deals rows with their project embedded (the contract's Pipeline read), or PipelineRows. */
   deals: readonly unknown[] | null | undefined
   /** project_payments rows of those projects. */
-  payments?: readonly unknown[] | null
+  payments?: readonly PaymentRow[] | null
   /** The asker's own reminders. */
-  reminders?: readonly unknown[] | null
-  /** Each project's last-change time, { project_id, last_change_at }, from the database's gated function. */
-  lastChanges?: readonly unknown[] | null
+  reminders?: readonly ReminderRow[] | null
+  /** Each project's last-change time, from the database's gated function (project_last_activity). */
+  lastChanges?: readonly LastChangeRow[] | null
   /** workspace_assistant_settings.quiet_days. */
   quietDays?: unknown
 }
@@ -822,7 +853,7 @@ export function pipelineOverview(input: PipelineInput, clock: Clock): PipelineOv
   const now = readClock(clock)
   const rows = staged(toPipelineRows(input?.deals))
   const order = currencyOrder(rows)
-  const pays = paysByProject(toPays(input?.payments))
+  const pays = paysByProject(toPays(input?.payments, now.today))
   const days = clampQuietDays(input?.quietDays)
   return {
     today: now.today,
@@ -830,7 +861,7 @@ export function pipelineOverview(input: PipelineInput, clock: Clock): PipelineOv
     currencies: order,
     rows,
     headline: headlineOf(rows, pays, now, order),
-    week: weekOf(rows, pays, input?.reminders ?? [], now),
+    week: weekOf(rows, pays, listOf(input?.reminders), now),
     bids: bidsOf(rows, order),
     quiet: { days, items: quietOf(rows, input?.lastChanges, days, now) },
     nextSteps: nextStepsOf(rows, pays, now),
@@ -850,12 +881,29 @@ export type PieSlice = {
   key: string
   label: string
   count: number
+  /** Its share of the period's projects in whole percents; the slices' shares add up to 100. */
+  percent: number
   /** The bid budgets of the slice's projects, per currency. */
   money: MoneyTotal[]
   /** The stage the slice stands for, when the split is by stage. */
   stage: Stage | null
   /** The slice that gathers what did not fit. */
   other: boolean
+}
+
+/** Whole percents of a total that add up to 100: each rounded down, then the largest remainders take the rest. */
+function wholePercents(counts: readonly number[], total: number): number[] {
+  if (total <= 0) return counts.map(() => 0)
+  const exact = counts.map((c) => (100 * c) / total)
+  const out = exact.map((x) => Math.floor(x))
+  let left = 100 - out.reduce((a, b) => a + b, 0)
+  const byRemainder = exact.map((x, i) => ({ i, rest: x - Math.floor(x) })).sort((a, b) => b.rest - a.rest || a.i - b.i)
+  for (const { i } of byRemainder) {
+    if (left <= 0) break
+    out[i] = (out[i] ?? 0) + 1
+    left -= 1
+  }
+  return out
 }
 
 export type PieBreakdown = {
@@ -903,7 +951,7 @@ function typeLabel(key: string): string {
  * `max` slices, the largest `max - 1` stay and the rest gather in "Other".
  */
 export function pieBreakdown(
-  input: readonly unknown[] | null | undefined,
+  input: unknown,
   options: { split: PieSplit; period: PiePeriod; max?: number },
   clock: Clock,
 ): PieBreakdown {
@@ -944,6 +992,7 @@ export function pieBreakdown(
       key,
       label: other ? 'Other' : stage !== null ? STAGE_LABELS[stage] : typeLabel(key),
       count: list.length,
+      percent: 0,
       money: listTotals(totals, order),
       stage,
       other,
@@ -965,6 +1014,8 @@ export function pieBreakdown(
   } else {
     slices = keys.map((k) => sliceOf(k, groups.get(k) ?? [], false))
   }
+  const shares = wholePercents(slices.map((s) => s.count), inPeriod.length)
+  slices = slices.map((s, i) => ({ ...s, percent: shares[i] ?? 0 }))
   const totals = new Map<string, number>()
   for (const r of inPeriod) {
     const c = cents(r.bid_budget)
@@ -994,7 +1045,7 @@ export type ClientFigures = {
 }
 
 /** A client's project count and revenue, for every client among the rows, keyed by client id. */
-export function clientFigures(input: readonly unknown[] | null | undefined, clock: Clock): Record<string, ClientFigures> {
+export function clientFigures(input: unknown, clock: Clock): Record<string, ClientFigures> {
   const now = readClock(clock)
   const year = now.today.slice(0, 4)
   const byClient = new Map<string, PipelineRow[]>()

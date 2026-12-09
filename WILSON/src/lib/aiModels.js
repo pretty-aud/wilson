@@ -188,6 +188,10 @@ export const REGISTRY = [
   // reasoning floor equal on both sides.
   { key: 'assistant.turn',      tool: 'Assistant', tier: 'REASONING', fn: 'runTurn',
     label: 'Assistant (chat box and Slack)', hint: 'The assistant that reads and changes your projects, in the chat box and in Slack.' },
+  // The hourly timer's two calls with no tools (supabase/functions/_shared/assistantTick/later.ts):
+  // AI memory notes and next steps, chosen on the server by this key.
+  { key: 'assistant.scheduled', tool: 'Assistant', tier: 'REASONING', fn: 'refreshMemory',
+    label: 'Assistant on a timer (memory and next steps)', hint: 'The hourly refresh of AI memory notes and next steps. It reads and writes nothing else.' },
 ]
 
 /** REGISTRY indexed by key, for O(1) lookup. */
