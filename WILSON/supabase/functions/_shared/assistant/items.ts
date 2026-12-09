@@ -552,31 +552,17 @@ export async function deleteItem(ctx: ExecCtx, input: Record<string, unknown>): 
   const decision = mayRemove(kind, rulesCtx(ctx, verdict), own)
   if (!decision.ok) return refuse(ctx, decision.code, { kind: kind.name, id: String(row.id), who: decision.who })
   const label = labelOf(kind, row)
-  // Ask first: only a request made in an EARLIER turn of this conversation, by this person, unexpired, lets it go ahead.
-  let pending: Row[]
-  try {
-    pending = await ctx.db.select('assistant_pending', {
-      columns: ['id', 'turn_id', 'target', 'expires_at'],
-      where: [['conversation_key', 'eq', ctx.who.conversation], ['kind', 'eq', 'delete']], limit: 50,
-    })
-  } catch (err) {
-    return refuseDb(ctx, err, { kind: kind.name, id: String(row.id) })
-  }
-  const mine = pending.filter((p) => {
-    const t = p.target as Row | null
-    return t && t.kind === kind.name && t.id === row.id
-  })
+  // Ask first. Only a request made in the turn just before this one (loaded when this turn
+  // started and removed when it ends) lets it go ahead, and never in a turn that carries files.
   const now = ctx.now().getTime()
-  // A turn that carries files never removes anything: a file cannot be the yes.
-  const earlier = ctx.who.hasFiles ? undefined : mine.find((p) => p.turn_id !== ctx.who.turn && Date.parse(String(p.expires_at)) > now)
-  if (!earlier && ctx.who.hasFiles && mine.some((p) => p.turn_id !== ctx.who.turn)) {
+  const key = `${kind.name}:${row.id}`
+  const earlier = ctx.state.earlierPending.find((p) => p.kind === 'delete' && p.target?.kind === kind.name && p.target?.id === row.id)
+  if (earlier && Date.parse(String(earlier.expires_at)) <= now) return refuse(ctx, 'expired', { kind: kind.name, id: String(row.id) })
+  if (earlier && ctx.who.hasFiles) {
     return refuse(ctx, 'needs_yes', { kind: kind.name, id: String(row.id), detail: 'A removal goes ahead only on a yes typed in a message with no files attached.' })
   }
   if (!earlier) {
-    const stale = mine.find((p) => p.turn_id !== ctx.who.turn && Date.parse(String(p.expires_at)) <= now)
-    for (const p of mine.filter((x) => x.turn_id !== ctx.who.turn)) await ctx.db.remove('assistant_pending', String(p.id)).catch(() => false)
-    if (stale) return refuse(ctx, 'expired', { kind: kind.name, id: String(row.id) })
-    if (!mine.some((p) => p.turn_id === ctx.who.turn)) {
+    if (!ctx.state.askedThisTurn.has(key)) {
       const expires = new Date(now + PENDING_MINUTES * 60_000).toISOString()
       try {
         await ctx.db.insert('assistant_pending', {
@@ -586,10 +572,11 @@ export async function deleteItem(ctx: ExecCtx, input: Record<string, unknown>): 
       } catch (err) {
         return refuseDb(ctx, err, { kind: kind.name, id: String(row.id) })
       }
+      ctx.state.askedThisTurn.add(key)
       // A plan that waits for a yes is the bigger wait: it stays the reply's pending.
       if (ctx.state.pending?.kind !== 'plan') ctx.state.pending = { kind: 'delete', label, expires }
     }
-    return refuse(ctx, 'needs_yes', { kind: kind.name, id: String(row.id), detail: `Ask the person to confirm removing "${label}". It goes ${kind.remove === 'delete' ? 'away, and Undo can bring it back' : 'to the Trash, where it can be restored'}.` })
+    return refuse(ctx, 'needs_yes', { kind: kind.name, id: String(row.id), detail: `Ask the person to confirm removing "${label}" in their next message. It goes ${kind.remove === 'delete' ? 'away, and Undo can bring it back' : 'to the Trash, where it can be restored'}.` })
   }
   const stop = await mayWrite(ctx, kind)
   if (stop) return stop
@@ -600,7 +587,6 @@ export async function deleteItem(ctx: ExecCtx, input: Record<string, unknown>): 
   } catch (err) {
     return refuseDb(ctx, err, { kind: kind.name, id: String(row.id) })
   }
-  await ctx.db.remove('assistant_pending', String(earlier.id)).catch(() => false)
   ctx.state.changeCount++
   recordChange(ctx, { kind: kind.name, id: String(row.id), project, action: kind.remove === 'delete' ? 'removed' : 'trashed', label, undoable: kind.history })
   return { removed: { kind: kind.name, id: row.id, to: kind.remove === 'delete' ? 'gone (Undo brings it back)' : 'the Trash' } }

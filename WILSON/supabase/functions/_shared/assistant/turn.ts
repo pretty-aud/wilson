@@ -11,7 +11,7 @@
 import type { PersonDb, Row } from './door.ts'
 import { replyText, ModelError, type ContentBlock, type ModelCall, type ModelMessage, type ModelUsage, type SystemBlock, type ToolSpec } from './model.ts'
 import { ALL_OFF, type Switches } from './rules.ts'
-import { newState, type Change, type ExecCtx, type PipelineCompute, type TurnState } from './state.ts'
+import { newState, loadPending, dropEarlierPending, type Change, type ExecCtx, type PipelineCompute, type TurnState } from './state.ts'
 import { offeredTools, runTool, type ExtraTool } from './tools.ts'
 import { TURN_ERRORS, type TurnErrorCode } from './refusals.ts'
 import { answersByDm, isUuid, personalPlace, privateEnough, type Who } from './who.ts'
@@ -151,23 +151,6 @@ export function conversation(input: TurnInput): ModelMessage[] {
   return out
 }
 
-/** A plan agreed in an earlier message lets a file turn make more than ten changes (contract 2.4). */
-async function agreedPlan(ctx: ExecCtx): Promise<void> {
-  if (!ctx.who.hasFiles) return
-  try {
-    const rows = await ctx.db.select('assistant_pending', {
-      columns: ['id', 'turn_id', 'count', 'expires_at'],
-      where: [['conversation_key', 'eq', ctx.who.conversation], ['kind', 'eq', 'plan']], limit: 10,
-    })
-    const now = ctx.now().getTime()
-    const plan = rows.find((r) => r.turn_id !== ctx.who.turn && Date.parse(String(r.expires_at)) > now)
-    if (plan) {
-      ctx.state.planAllowance = Math.max(0, Number(plan.count) || 0)
-      await ctx.db.remove('assistant_pending', String(plan.id)).catch(() => false)
-    }
-  } catch { /* no table yet: no plan can have been agreed */ }
-}
-
 async function pipelineAudience(ctx: ExecCtx): Promise<boolean> {
   if (!privateEnough(ctx.who.place) || !ctx.switches.allow_money || !ctx.pipeline) return false
   try {
@@ -191,7 +174,7 @@ export async function runTurn(who: Who, input: TurnInput, deps: TurnDeps): Promi
   const turnIds = (input.history ?? []).map((m) => m?.turn).filter(isUuid) as string[]
   const ctx: ExecCtx = { who, db: deps.db, switches, state: newState(turnIds), now: deps.now, pipeline: deps.pipeline }
   const extra = deps.extraTools ?? []
-  await agreedPlan(ctx)
+  await loadPending(ctx)
   const tools: ToolSpec[] = offeredTools(who, {
     allowNotes: switches.allow_notes, allowMoney: switches.allow_money,
     pipeline: await pipelineAudience(ctx), extra,
@@ -248,6 +231,7 @@ export async function runTurn(who: Who, input: TurnInput, deps: TurnDeps): Promi
     if (reply.stop_reason === 'refusal') error = { code: 'model_refused', message: TURN_ERRORS.model_refused }
     break
   }
+  await dropEarlierPending(ctx)
   let text = replyText(last)
   if (!text && ctx.state.changes.length) {
     text = `Done so far: ${ctx.state.changes.length} change${ctx.state.changes.length === 1 ? '' : 's'}.`

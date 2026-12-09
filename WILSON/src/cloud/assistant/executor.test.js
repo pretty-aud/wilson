@@ -9,7 +9,7 @@
 
 import { describe, it, expect, beforeEach } from 'vitest'
 import { runTool } from '../../../supabase/functions/_shared/assistant/tools.ts'
-import { newState } from '../../../supabase/functions/_shared/assistant/state.ts'
+import { newState, loadPending, dropEarlierPending } from '../../../supabase/functions/_shared/assistant/state.ts'
 import { undoTurn } from '../../../supabase/functions/_shared/assistant/history.ts'
 import { forgetProbes } from '../../../supabase/functions/_shared/assistant/items.ts'
 import { ALL_OFF } from '../../../supabase/functions/_shared/assistant/rules.ts'
@@ -29,8 +29,14 @@ function turn(world, user, place = PLACES.app, more = {}) {
   const who = whoOf(user, place, more.who)
   const db = personDb(world, who, more.db)
   const ctx = { who, db, switches: more.switches ?? ALL_ON, state: newState(more.historyTurns ?? []), now: () => more.now ?? new Date('2026-12-09T10:00:00Z'), pipeline: more.pipeline }
-  const call = (name, input = {}) => runTool(ctx, name, input, { extra: [], turnFiles: more.turnFiles ?? [] })
-  return { who, db, ctx, call }
+  // As runTurn does: the conversation's earlier requests are loaded when the turn starts, used up when it ends.
+  let started = false
+  const call = async (name, input = {}) => {
+    if (!started) { started = true; await loadPending(ctx) }
+    return runTool(ctx, name, input, { extra: [], turnFiles: more.turnFiles ?? [] })
+  }
+  const end = async () => { if (!started) { started = true; await loadPending(ctx) } await dropEarlierPending(ctx) }
+  return { who, db, ctx, call, end }
 }
 
 let world
@@ -263,7 +269,20 @@ describe('a delete waits for a yes in a later message', () => {
     const second = turn(world, P.kim, PLACES.app, { who: { conversation: conv } })
     expect(await second.call('delete_item', { kind: 'tasks', id: IDS.tMax })).toMatchObject({ removed: { to: 'the Trash' } })
     expect(world.tables.tasks.find((t) => t.id === IDS.tMax).deleted_at).not.toBeNull()
+    await second.end()
     expect(world.tables.assistant_pending).toHaveLength(0)
+  })
+
+  it('a request is good for the very next message only: an answer that is not a yes uses it up', async () => {
+    const conv = 'c0000000-0000-4000-8000-0000000000b0'
+    const ask = turn(world, P.kim, PLACES.app, { who: { conversation: conv } })
+    expect(await ask.call('delete_item', { kind: 'tasks', id: IDS.tMax })).toMatchObject({ refused: 'needs_yes' })
+    await ask.end()
+    const no = turn(world, P.kim, PLACES.app, { who: { conversation: conv } })
+    await no.end() // "No! Do not delete anything." No tool is called.
+    const later = turn(world, P.kim, PLACES.app, { who: { conversation: conv } })
+    expect(await later.call('delete_item', { kind: 'tasks', id: IDS.tMax })).toMatchObject({ refused: 'needs_yes' })
+    expect(world.tables.tasks.find((t) => t.id === IDS.tMax).deleted_at).toBeNull()
   })
 
   it('a yes after fifteen minutes is too late', async () => {

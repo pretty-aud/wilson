@@ -50,6 +50,14 @@ export type TurnState = {
   planAllowance: number | null
   /** Turn ids of the conversation's earlier replies, oldest first (from the app's history). */
   historyTurns: string[]
+  /**
+   * Requests waiting for a yes, made in an EARLIER turn of this conversation by this person,
+   * loaded when the turn starts. Good for this turn only: the turn removes them when it ends,
+   * so the yes must be the very next message, and any other answer uses them up.
+   */
+  earlierPending: { id: string; kind: 'delete' | 'plan'; target: Row; count: number; expires_at: string }[]
+  /** Delete requests this turn asked about (one ask per thing). */
+  askedThisTurn: Set<string>
   /** For the assistant's record: classes of data read, item ids, tools run. */
   classes: Set<string>
   items: Set<string>
@@ -60,7 +68,7 @@ export function newState(historyTurns: string[] = []): TurnState {
   return {
     changes: [], refusals: [], warnings: [], actions: [], pending: null,
     reload: new Set(), verdicts: new Map(), marks: 'unchecked',
-    changeCount: 0, planAllowance: null, historyTurns,
+    changeCount: 0, planAllowance: null, historyTurns, earlierPending: [], askedThisTurn: new Set(),
     classes: new Set(), items: new Set(), tools: [],
   }
 }
@@ -288,4 +296,30 @@ export function noteRead(ctx: ExecCtx, classes: Iterable<string>, ids: Iterable<
 export function kindByTable(table: string): Kind | null {
   for (const k of Object.values(KINDS)) if (k.table === table) return k
   return null
+}
+
+/**
+ * The conversation's requests waiting for a yes, from EARLIER turns, are good for this turn
+ * only (the person's very next message): loaded now, removed when the turn ends. A plan agreed
+ * here lets this turn, if it carries files, make more than ten changes (contract 2.4).
+ */
+export async function loadPending(ctx: ExecCtx): Promise<void> {
+  try {
+    const rows = await ctx.db.select('assistant_pending', {
+      columns: ['id', 'turn_id', 'kind', 'target', 'count', 'expires_at'],
+      where: [['conversation_key', 'eq', ctx.who.conversation]], limit: 50,
+    })
+    ctx.state.earlierPending = rows.filter((r) => r.turn_id !== ctx.who.turn).map((r) => ({
+      id: String(r.id), kind: r.kind === 'plan' ? 'plan' : 'delete', target: (r.target ?? {}) as Record<string, unknown>,
+      count: Number(r.count) || 0, expires_at: String(r.expires_at),
+    }))
+    const now = ctx.now().getTime()
+    const plan = ctx.state.earlierPending.find((p) => p.kind === 'plan' && Date.parse(p.expires_at) > now)
+    if (plan && ctx.who.hasFiles) ctx.state.planAllowance = Math.max(0, plan.count)
+  } catch { /* no table yet: nothing can be waiting */ }
+}
+
+/** Whatever this turn did, the earlier requests are used up. */
+export async function dropEarlierPending(ctx: ExecCtx): Promise<void> {
+  for (const p of ctx.state.earlierPending) await ctx.db.remove('assistant_pending', p.id).catch(() => false)
 }
