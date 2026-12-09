@@ -1070,7 +1070,7 @@ export function RabbitProvider({ children }) {
   // snapshot rollback, like the other mutators.
   const [projectMembers, setProjectMembers] = useState([]);
   // 0151 (build 6): which project's roster has ARRIVED (from a load, a refetch
-  // or the roster's own read, success or failure). Until it is the active
+  // or the roster's own read, when the read succeeded). Until it is the active
   // project's, an empty roster means "not read yet", not "no team": the gates
   // treat it as still loading (fail open, Session 23), never as "denied".
   const [rosterReadFor, setRosterReadFor] = useState(null);
@@ -1143,11 +1143,13 @@ export function RabbitProvider({ children }) {
       }
       const rows = rowsRes.status === 'fulfilled' ? rowsRes.value : null;
       setProjectMembers(Array.isArray(rows) ? rows : []);
-      setRosterReadFor(activeProjectId);
+      // Build 6 (0151): only a roster that was READ counts as arrived. A failed
+      // read leaves the gates loading (they fail open, Session 23); it must
+      // never read as "no team", which since 0151 greys every write.
+      if (Array.isArray(rows)) setRosterReadFor(activeProjectId);
     } catch {
       if (rosterMountedRef.current && seq === rosterReqSeqRef.current) {
         setProjectMembers([]);
-        setRosterReadFor(activeProjectId);
       }
     }
   }, [adapterMode, activeProjectId]);

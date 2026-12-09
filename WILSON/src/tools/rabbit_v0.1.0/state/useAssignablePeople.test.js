@@ -52,7 +52,7 @@ describe('AssigneeSelect', () => {
     const out = html({ value: 'u-sam', people: [LEE], allPeople: roster, onChange: () => {} })
     expect(out).toMatch(/<option value="u-sam" selected="">Sam<\/option>/)
     const unnamed = html({ value: 'u-x', people: [LEE], onChange: () => {} })
-    expect(unnamed).toMatch(/<option value="u-x" selected="">Someone not on this project<\/option>/)
+    expect(unnamed).toMatch(/<option value="u-x" selected="">Someone not in this list<\/option>/)
   })
 
   it('greyed with the reason when the person may not change the row', () => {

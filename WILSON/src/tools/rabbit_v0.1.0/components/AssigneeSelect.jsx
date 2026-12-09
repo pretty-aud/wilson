@@ -21,7 +21,7 @@ export default function AssigneeSelect({
   const current = value || ''
   const listed = people.some(p => p.id === current)
   const outsider = current && !listed
-    ? (allPeople.find(p => p.id === current) || { id: current, name: 'Someone not on this project' })
+    ? (allPeople.find(p => p.id === current) || { id: current, name: 'Someone not in this list' })
     : null
   return (
     <select
