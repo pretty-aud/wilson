@@ -1843,7 +1843,7 @@ function TaskRow({ task, columns, itemLookup, itemSort = 'type', picking = null,
           const mine = picking && picking.taskId === task.id && picking.kind === col.kind
           return (
             <TaskItemCell task={task} kind={col.kind} lookup={itemLookup} sort={itemSort}
-              canWrite={canWrite} available={ctx?.taskItemsAvailable === true}
+              canWrite={canWrite} reason={canWrite ? null : writeReason} available={ctx?.taskItemsAvailable === true}
               draftStore={draftStore} open={!!mine}
               onOpen={onOpenItems} onOpenWindow={onDetailClick} />
           )

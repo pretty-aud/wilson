@@ -148,6 +148,42 @@ describe('a reviewer on their own task (its assignee is them)', () => {
   })
 })
 
+// 0151: a task's asset_id, scene_id and shot_id become its items in the
+// database (fn_tasks_sync_items), which only can_write_project writes. Where
+// the window shows the Placement pickers (a backend that keeps no items), a
+// reviewer's own task is refused them as its assignee is.
+describe('a reviewer\'s own task, where the window shows the Placement pickers (no items kept)', () => {
+  const PLACED = {
+    taskItemsAvailable: false, taskItems: undefined,
+    project: { id: 'p1', scenes_enabled: true, levels_enabled: true },
+    assets: [{ id: 'a1', name: 'Storm Lantern' }],
+    scenes: [{ id: 's1', name: 'The storm' }], shots: [{ id: 'h1', scene_id: 's1', name: 'Rain on the glass' }],
+    levels: [{ id: 'l1', name: 'Harbour' }],
+  }
+  it('the Asset, Scene, Shot and Level pickers are greyed with the entity sentence, and a change is not written', () => {
+    const ctx = open(PLACED)
+    for (const label of ['Asset', 'Scene', 'Shot', 'Level']) expect(reasonOf(field(label)), label).toBe(REVIEWER_ENTITY)
+    // jsdom lets a change through the greyed wrapper; the window's funnel refuses it.
+    fireEvent.change(field('Asset'), { target: { value: 'a1' } })
+    fireEvent.change(field('Scene'), { target: { value: 's1' } })
+    fireEvent.change(field('Level'), { target: { value: 'l1' } })
+    expect(ctx.updateTask).not.toHaveBeenCalled()
+    // Its own fields stay theirs.
+    expect(greyed(field('Status'))).toBeNull()
+    fireEvent.change(field('Status'), { target: { value: 'pending_review' } })
+    expect(ctx.updateTask).toHaveBeenCalledWith('t1', { status: 'pending_review' })
+  })
+
+  it('CONTROL: a member seat places the task', () => {
+    const ctx = open({ ...PLACED, myProjectRole: 'member' })
+    for (const label of ['Asset', 'Scene', 'Shot', 'Level']) expect(greyed(field(label)), label).toBeNull()
+    fireEvent.change(field('Asset'), { target: { value: 'a1' } })
+    expect(ctx.updateTask).toHaveBeenCalledWith('t1', { asset_id: 'a1' })
+    fireEvent.change(field('Scene'), { target: { value: 's1' } })
+    expect(ctx.updateTask).toHaveBeenCalledWith('t1', { scene_id: 's1', shot_id: null })
+  })
+})
+
 describe('a reviewer on another person\'s task', () => {
   it('every field is greyed with the reviewer sentence, and nothing is written', () => {
     const ctx = open({ task: { assignee_id: 'u-lee' } })

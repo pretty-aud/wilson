@@ -4910,6 +4910,14 @@ export function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = tr
     setDraft(d => ({ ...d, [field]: value }))
   }
 
+  // Build 6 (0151): an existing task's Placement pickers (asset, scene, shot,
+  // level, experience) are the entity gate's, as its Assigned To is: the
+  // database turns a task's asset_id, scene_id and shot_id into its items
+  // (fn_tasks_sync_items, 0096), which only can_write_project writes, so a
+  // reviewer's own task is refused them. Greyed with the reason there.
+  const placementLocked = isEditingExisting && !entityWrite
+  const placementTitle = placementLocked ? (entityReason || undefined) : undefined
+
   // VW1m (2026-10-16): a task made from a combination row carries all of
   // that row's items. A kind it carries several of is shown by name, read
   // only, in place of that kind's picker (her Q-N5, interim: the one-of-each
@@ -5433,6 +5441,8 @@ export function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = tr
                 <select
                   value={draft.asset_id || ''}
                   onChange={(e) => patch('asset_id', e.target.value)}
+                  disabled={placementLocked}
+                  title={placementTitle}
                   className="w-full px-3 py-2 text-dense rounded-control focus:ring-2 focus:ring-orange-500"
                   style={{ backgroundColor: '#1c1917', color: '#f4a261', border: '1px solid #44403c' }}
                 >
@@ -5456,6 +5466,8 @@ export function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = tr
                     <select
                       value={draft.scene_id || ''}
                       onChange={(e) => { patch('scene_id', e.target.value); patch('shot_id', '') }}
+                      disabled={placementLocked}
+                      title={placementTitle}
                       className="w-full px-3 py-2 text-dense rounded-control focus:ring-2 focus:ring-orange-500"
                       style={{ backgroundColor: '#1c1917', color: '#f4a261', border: '1px solid #44403c' }}
                     >
@@ -5469,6 +5481,8 @@ export function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = tr
                     <select
                       value={draft.shot_id || ''}
                       onChange={(e) => patch('shot_id', e.target.value)}
+                      disabled={placementLocked}
+                      title={placementTitle}
                       className="w-full px-3 py-2 text-dense rounded-control focus:ring-2 focus:ring-orange-500"
                       style={{ backgroundColor: '#1c1917', color: '#f4a261', border: '1px solid #44403c' }}
                     >
@@ -5486,6 +5500,8 @@ export function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = tr
                   <select
                     value={draft.level_id || ''}
                     onChange={(e) => patch('level_id', e.target.value)}
+                    disabled={placementLocked}
+                    title={placementTitle}
                     className="w-full px-3 py-2 text-dense rounded-control focus:ring-2 focus:ring-orange-500"
                     style={{ backgroundColor: '#1c1917', color: '#f4a261', border: '1px solid #44403c' }}
                   >
@@ -5500,6 +5516,8 @@ export function TaskEditor({ editor, assets, phases, ctx, onClose, canWrite = tr
                   <select
                     value={draft.experience_id || ''}
                     onChange={(e) => patch('experience_id', e.target.value)}
+                    disabled={placementLocked}
+                    title={placementTitle}
                     className="w-full px-3 py-2 text-dense rounded-control focus:ring-2 focus:ring-orange-500"
                     style={{ backgroundColor: '#1c1917', color: '#f4a261', border: '1px solid #44403c' }}
                   >

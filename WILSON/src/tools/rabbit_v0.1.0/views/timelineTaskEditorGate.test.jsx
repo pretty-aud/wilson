@@ -49,9 +49,9 @@ const DRAFT = {
   assignee_id: 'u-sam', priority: 'medium', status: 'in_progress',
 }
 
-function editorOn({ taskId = 't1', ...gates } = {}) {
+function editorOn({ taskId = 't1', project = { id: 'p1' }, ...gates } = {}) {
   const ctx = {
-    project: { id: 'p1' }, scenes: [], shots: [], levels: [], experiences: [], tasks: [], taskItems: [],
+    project, scenes: [], shots: [], levels: [], experiences: [], tasks: [], taskItems: [],
     teamAssignments: [], projectIsStaffed: true,
     projectMembers: [{ user_id: 'u-sam', project_role: 'reviewer' }, { user_id: 'u-lee', project_role: 'member' }],
     updateTask: vi.fn(async () => ({})), addTask: vi.fn(async () => ({})), deleteTask: vi.fn(async () => {}),
@@ -117,6 +117,33 @@ describe('the editor on one existing task', () => {
     fireEvent.change(control('Assigned To'), { target: { value: 'u-lee' } })
     fireEvent.click(save())
     await waitFor(() => expect(ctx.updateTask).toHaveBeenCalledWith('t1', expect.objectContaining({ assignee_id: 'u-lee' })))
+  })
+})
+
+// 0151: a task's asset_id, scene_id and shot_id become its items in the
+// database (fn_tasks_sync_items), which only can_write_project writes.
+describe('an existing task\'s Placement pickers are the entity gate\'s, as its Assigned To is', () => {
+  const EVERY_KIND = { id: 'p1', scenes_enabled: true, levels_enabled: true, experiences_enabled: true }
+  const PICKERS = ['Asset (optional — narrows the task to one deliverable)', 'Scene', 'Shot', 'Level', 'Experience']
+
+  it('a reviewer\'s own task: the five pickers are greyed with the entity sentence; the title stays theirs', () => {
+    editorOn({ project: EVERY_KIND, canWrite: true, writeReason: null, entityWrite: false, entityReason: REVIEWER_ENTITY })
+    for (const label of PICKERS) {
+      expect(control(label).disabled, label).toBe(true)
+      expect(control(label).getAttribute('title'), label).toBe(REVIEWER_ENTITY)
+    }
+    expect(control('Title').disabled).toBe(false)
+  })
+
+  it('CONTROL: with the entity gate the five pickers are live, and on a new task too', () => {
+    editorOn({ project: EVERY_KIND, canWrite: true, writeReason: null, entityWrite: true, entityReason: null })
+    for (const label of PICKERS) {
+      expect(control(label).disabled, label).toBe(false)
+      expect(control(label).getAttribute('title'), label).toBeNull()
+    }
+    cleanup()
+    editorOn({ taskId: null, project: EVERY_KIND, canWrite: true, writeReason: null })
+    for (const label of PICKERS) expect(control(label).disabled, label).toBe(false)
   })
 })
 
