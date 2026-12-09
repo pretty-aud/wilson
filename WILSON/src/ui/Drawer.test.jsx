@@ -122,6 +122,13 @@ describe('Drawer', () => {
     expect(css).toMatch(/--panel-xl: 420px;/)
   })
 
+  it("xxl (the Pipeline's panels) is a width the sheet sizes, from its own token", () => {
+    const { container } = render(<Drawer open width="xxl" title="H">x</Drawer>)
+    expect(container.querySelector('.ui-drawer').dataset.width).toBe('xxl')
+    expect(css).toMatch(/\.ui-drawer\[data-width="xxl"\] \{ width: var\(--panel-xxl\); \}/)
+    expect(css).toMatch(/--panel-xxl: 560px;/)
+  })
+
   it('writes no inline style: side, width and surface are all data', () => {
     const { container } = render(<Drawer open side="left" width="lg" surface="light" title="H">x</Drawer>)
     const el = container.querySelector('.ui-drawer')

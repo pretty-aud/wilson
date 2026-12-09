@@ -18,9 +18,9 @@
 
 const MAX_D = 1000
 
-/** A page's lines. An empty page is one empty line, as `''.split` gives. */
+/** A page's lines (\r\n read as \n). An empty page is one empty line, as `''.split` gives. */
 export function splitLines(text) {
-  return String(text ?? '').split('\n')
+  return String(text ?? '').replace(/\r\n?/g, '\n').split('\n')
 }
 
 // Myers' greedy forward pass, keeping each step's frontier so the path can be
@@ -129,8 +129,12 @@ const sameLines = (x, y) => x.length === y.length && x.every((l, i) => l === y[i
  * Merge two pages that both started from `base`: `mine` (this window's text)
  * and `theirs` (what was saved meanwhile). Never drops a line either side
  * typed; where both changed the same lines, theirs come first, then mine.
+ *
+ * `strict`: where both changed the same lines differently, give up and
+ * return null instead. Taking an old change out of a page uses this: keeping
+ * both versions there would put the old words back beside the new ones.
  */
-export function merge3(base, mine, theirs) {
+export function merge3(base, mine, theirs, { strict = false } = {}) {
   const o0 = String(base ?? '')
   const a0 = String(mine ?? '')
   const b0 = String(theirs ?? '')
@@ -165,6 +169,7 @@ export function merge3(base, mine, theirs) {
     } else {
       const t = regionOf(o, gS, gE, theirsPart)
       const m = regionOf(o, gS, gE, minePart)
+      if (!sameLines(t, m) && strict) return null
       out.push(...t)
       if (!sameLines(t, m)) out.push(...m)
     }
