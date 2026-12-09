@@ -77,6 +77,7 @@ describe('the settings and the usage', () => {
     expect(read).toMatchObject({ ok: true, settings: { assistant_on: true, quiet_days: 14 } })
     const saved = await settingsApi.saveAssistantSettings(WS, { quiet_days: 21, allow_files: true, workspace_id: 'ignored' })
     expect(saved).toMatchObject({ ok: true, settings: { quiet_days: 21, allow_files: true, updated_by: ME } })
+    expect('workspace_id' in saved.settings).toBe(false)
     expect((await settingsApi.loadAssistantSettings(WS)).settings.quiet_days).toBe(21)
     expect(await settingsApi.saveAssistantSettings(WS, { quiet_days: 0 })).toEqual({ ok: false, words: 'Quiet days must be a whole number from 1 to 90.' })
     const { month, last30, since } = settingsApi.usageWindows()
@@ -87,6 +88,17 @@ describe('the settings and the usage', () => {
     expect(sum.bySurface.app.requests + sum.bySurface.slack.requests + sum.bySurface.scheduled.requests).toBe(sum.total.requests)
     expect(sum.bySurface.slack.requests).toBeGreaterThan(0)
     expect(month).toBeInstanceOf(Date)
+    // Only the rows since the asked moment.
+    const recent = await settingsApi.loadAssistantUsage(WS, new Date(Date.now() - 3 * 86400000))
+    expect(recent.rows.length).toBeGreaterThan(0)
+    expect(recent.rows.length).toBeLessThan(usage.rows.length)
+  })
+  it('switching the assistant off stamps who did it and when, as the database does', async () => {
+    seat('admin')
+    const before = (await settingsApi.loadAssistantSettings(WS)).settings.assistant_on_at
+    const off = await settingsApi.saveAssistantSettings(WS, { assistant_on: false })
+    expect(off.settings).toMatchObject({ assistant_on: false, assistant_on_by: ME })
+    expect(Date.parse(off.settings.assistant_on_at)).toBeGreaterThan(Date.parse(before))
   })
   it.each([['manager'], ['user']])('a company %s reads the settings, cannot save them, and is given no usage rows', async (role) => {
     seat(role)
@@ -112,17 +124,23 @@ describe('Slack, connected and not live', () => {
   })
   it('Test, Sync and a new token answer as a server that may not talk to Slack; a signing secret alone is kept as its hint', async () => {
     seat('admin')
-    for (const res of [await slackApi.slackTest(), await slackApi.slackSync(), await slackApi.slackSaveSecrets({ botToken: 'made-up', signingSecret: undefined })]) {
+    expect(await slackApi.slackSaveSecrets({ botToken: 'made-up', signingSecret: undefined })).toMatchObject({ ok: false, status: 400, code: 'bad_request' })
+    expect(await slackApi.slackSaveSecrets({ botToken: undefined, signingSecret: 'short' })).toMatchObject({ ok: false, status: 400, code: 'bad_request' })
+    for (const res of [await slackApi.slackTest(), await slackApi.slackSync(), await slackApi.slackSaveSecrets({ botToken: 'xoxb-made-up-test-token-not-real', signingSecret: undefined })]) {
       expect(res).toMatchObject({ ok: false, status: 503, code: 'not_live' })
     }
+    // Like the server, the refusal leaves the card's mark: "Could not reach Slack."
+    expect((await slackApi.slackStatus()).data).toMatchObject({ state: 'unreachable', lastError: { code: 'not_live' } })
     const s = await slackApi.slackSaveSecrets({ botToken: undefined, signingSecret: 'madeupsigningsecret0000abcd' })
-    expect(s).toMatchObject({ ok: true, data: { signingSecretHint: 'abcd', state: 'connected' } })
+    // The new secret is kept; the card's mark stays until Slack answers (as on the server).
+    expect(s).toMatchObject({ ok: true, data: { signingSecretHint: 'abcd', state: 'unreachable' } })
   })
   it('people, link, unlink: in memory, with the server\'s refusals', async () => {
     seat('admin')
     const before = (await slackApi.slackPeople()).data.people
     expect(before.map((p) => [p.slackName, p.state])).toEqual([['Sam', 'waiting'], ['Lee', 'linked'], ['Dana', 'linked'], ['Kim', 'not_linked']])
     expect(await slackApi.slackLink('U0ACMEKIM', LEE)).toMatchObject({ ok: false, code: 'already_linked' })
+    expect(await slackApi.slackLink('U0ACMELEE', KIM)).toMatchObject({ ok: false, code: 'already_linked' })
     expect(await slackApi.slackLink('U0ACMEKIM', 'f1c70000-0002-4000-8000-0000000000ff')).toMatchObject({ ok: false, code: 'not_member' })
     expect(await slackApi.slackLink('U0ACMEGUEST', KIM)).toMatchObject({ ok: false, code: 'not_full_member' })
     expect(await slackApi.slackLink('U0ACMEKIM', KIM)).toEqual({ ok: true, data: { ok: true } })
@@ -145,7 +163,11 @@ describe('Slack, connected and not live', () => {
   })
   it.each([['manager'], ['user']])('a company %s: every Slack action refused as the server does; public channels only', async (role) => {
     seat(role)
-    for (const res of [await slackApi.slackStatus(), await slackApi.slackPeople(), await slackApi.slackLink('U0ACMEKIM', KIM), await slackApi.slackDisconnect(), await slackApi.slackEnable(false)]) {
+    for (const res of [
+      await slackApi.slackStatus(), await slackApi.slackSaveSecrets({ signingSecret: 'madeupsigningsecret0000abcd' }), await slackApi.slackTest(),
+      await slackApi.slackEnable(false), await slackApi.slackSync(), await slackApi.slackSetLeadsChannel('G0ACMEBIDS'),
+      await slackApi.slackPeople(), await slackApi.slackLink('U0ACMEKIM', KIM), await slackApi.slackUnlink('U0ACMELEE'), await slackApi.slackDisconnect(),
+    ]) {
       expect(res).toEqual({ ok: false, status: 403, code: 'forbidden', words: 'Only an active admin of this company can change Slack.' })
     }
     expect((await slackApi.slackChannels()).channels.map((c) => c.name)).toEqual(['billboard', 'zenith'])

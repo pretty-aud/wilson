@@ -12,9 +12,13 @@
 // person answers only their own Slack proposal.
 //
 // Slack here is "connected, not live": the server may not talk to Slack, so
-// Save with a bot token, Test and Sync answer as such a server does; the
-// people are the ones Slack reported at the last sync, and Link, Unlink,
-// Disconnect, the switch and the leads channel change memory only. Nothing
+// Save with a bot token, Test and Sync answer as such a server does
+// (not_live), and leave the card's "Could not reach Slack" mark, as the
+// server does, until Disconnect. ONE difference, asked for by the preview's
+// brief: People and Link answer as if Slack had answered (made-up people, so
+// Link and Unlink can be tried); a real not-live server refuses both with
+// not_live. Unlink, Disconnect, the switch and the leads channel change memory
+// only, as the server does. Nothing
 // leaves the page: no Slack, no token (the hints are four made-up
 // characters), no model, no link to Slack's site. Made-up names only: Acme
 // Studio's Slack; Sam, Lee, Kim, Dana; channels zenith, billboard, leads,
@@ -89,10 +93,11 @@ function createSettingsStandIn({ userId, appRole, peopleIds }) {
       // The database: only a live admin of the company writes the row.
       if (!isAdmin) return { ok: false, words: SETTINGS_REFUSED }
       const now = new Date().toISOString()
-      const turnedOn = body.assistant_on === true && !row.assistant_on
+      // The database stamps who switched the assistant on or off, and when, on any change of the switch.
+      const switched = 'assistant_on' in body && body.assistant_on !== row.assistant_on
       row = {
         ...row, ...body, updated_at: now, updated_by: userId,
-        ...(turnedOn ? { assistant_on_by: userId, assistant_on_at: now } : {}),
+        ...(switched ? { assistant_on_by: userId, assistant_on_at: now } : {}),
       }
       return { ok: true, settings: clone(row) }
     },
@@ -117,6 +122,7 @@ const WORDS = {
   unknownChannel: 'WILSON is not in that channel. Invite WILSON to it in Slack, then press Sync.',
   leadsNotPrivate: 'The leads channel must be a private channel: anyone could join a public one later and read back what was said. Make it private in Slack, then press Sync.',
   badSecret: 'That is not a signing secret: it is 20 to 128 letters and digits.',
+  badToken: 'That is not a bot token: it starts with xoxb- and has no spaces.',
   noProposal: 'That proposal is no longer there. An admin can link your Slack account by hand.',
 }
 const refused = (status, code, words) => ({ ok: false, status, code, words })
@@ -159,13 +165,19 @@ function createSlackStandIn({ userId, appRole, members }) {
   let channels = clone(allChannels)
 
   const state = () => (!conn.connected || !conn.tokenHint || !conn.signingSecretHint ? 'not_connected'
-    : conn.lastRefusedAt && (!conn.lastDeliveryAt || conn.lastRefusedAt > conn.lastDeliveryAt) ? 'refusing' : 'connected')
+    : conn.lastRefusedAt && (!conn.lastDeliveryAt || conn.lastRefusedAt > conn.lastDeliveryAt) ? 'refusing'
+    : conn.lastError ? 'unreachable' : 'connected')
+  /** A call that needed Slack: refused, and stamped on the card as the server stamps it (nothing clears it here). */
+  const notLive = () => {
+    if (conn.connected) conn = { ...conn, lastError: { code: 'not_live', at: new Date().toISOString() } }
+    return refused(503, 'not_live', WORDS.notLive)
+  }
   const status = () => ({
     ok: true, state: state(), enabled: conn.connected && conn.enabled, live: false, cryptoConfigured: true,
     teamName: conn.connected ? conn.teamName : null, tokenHint: conn.connected ? conn.tokenHint : null,
     signingSecretHint: conn.connected ? conn.signingSecretHint : null,
     lastDeliveryAt: conn.connected ? conn.lastDeliveryAt : null, lastRefusedAt: conn.connected ? conn.lastRefusedAt : null,
-    lastError: null, syncedAt: conn.connected ? conn.syncedAt : null, leads: conn.connected ? clone(conn.leads) : null,
+    lastError: conn.connected && conn.lastError ? clone(conn.lastError) : null, syncedAt: conn.connected ? conn.syncedAt : null, leads: conn.connected ? clone(conn.leads) : null,
     eventsUrl: 'https://fixtures.invalid/functions/v1/slack-events', manifest: clone(manifest), manifestUrl: null,
   })
   /** Every action of the slack-settings function: a live admin only. */
@@ -175,21 +187,22 @@ function createSlackStandIn({ userId, appRole, members }) {
   return {
     slackStatus: adminOnly(async () => ({ ok: true, data: status() })),
     slackSaveSecrets: adminOnly(async ({ botToken, signingSecret } = {}) => {
-      // A token is tested with Slack before it is kept, and this server may not talk to Slack.
-      if (botToken !== undefined) return refused(503, 'not_live', WORDS.notLive)
-      if (signingSecret === undefined) return refused(400, 'bad_request', 'Send the bot token, the signing secret, or both.')
-      if (!/^[A-Za-z0-9]{20,128}$/.test(String(signingSecret).trim())) return refused(400, 'bad_request', WORDS.badSecret)
+      // As the server: the shapes first, then a token is tested with Slack, which this server may not reach.
+      if (botToken === undefined && signingSecret === undefined) return refused(400, 'bad_request', 'Send the bot token, the signing secret, or both.')
+      if (botToken !== undefined && !/^xoxb-[A-Za-z0-9-]{15,507}$/.test(String(botToken).trim())) return refused(400, 'bad_request', WORDS.badToken)
+      if (signingSecret !== undefined && !/^[A-Za-z0-9]{20,128}$/.test(String(signingSecret).trim())) return refused(400, 'bad_request', WORDS.badSecret)
+      if (botToken !== undefined) return notLive()
       if (!conn.connected) return refused(409, 'not_connected', WORDS.notConnected)
       conn = { ...conn, signingSecretHint: last4(String(signingSecret).trim()), lastRefusedAt: null }
       return { ok: true, data: { ok: true, state: state(), teamName: conn.teamName, tokenHint: conn.tokenHint, signingSecretHint: conn.signingSecretHint } }
     }),
-    slackTest: adminOnly(async () => (conn.connected ? refused(503, 'not_live', WORDS.notLive) : refused(409, 'not_connected', WORDS.notConnected))),
+    slackTest: adminOnly(async () => (conn.connected ? notLive() : refused(409, 'not_connected', WORDS.notConnected))),
     slackEnable: adminOnly(async (on) => {
       if (on && state() === 'not_connected') return refused(409, 'not_connected', WORDS.notConnected)
       if (conn.connected) conn = { ...conn, enabled: !!on }
       return { ok: true, data: { ok: true, enabled: conn.connected && conn.enabled } }
     }),
-    slackSync: adminOnly(async () => (conn.connected ? refused(503, 'not_live', WORDS.notLive) : refused(409, 'not_connected', WORDS.notConnected))),
+    slackSync: adminOnly(async () => (conn.connected ? notLive() : refused(409, 'not_connected', WORDS.notConnected))),
     slackSetLeadsChannel: adminOnly(async (channelId) => {
       if (!conn.connected) return refused(409, 'not_connected', WORDS.notConnected)
       if (channelId == null) { conn = { ...conn, leads: null }; return { ok: true, data: { ok: true, leads: null } } }
@@ -235,7 +248,7 @@ function createSlackStandIn({ userId, appRole, members }) {
       return { ok: true, data: { ok: true, removed: true } }
     }),
     slackDisconnect: adminOnly(async () => {
-      conn = { ...conn, connected: false, enabled: false, teamName: null, tokenHint: null, signingSecretHint: null, leads: null, lastDeliveryAt: null, lastRefusedAt: null, syncedAt: null }
+      conn = { ...conn, connected: false, enabled: false, teamName: null, tokenHint: null, signingSecretHint: null, leads: null, lastDeliveryAt: null, lastRefusedAt: null, lastError: null, syncedAt: null }
       channels = []
       return { ok: true, data: { ok: true } }
     }),

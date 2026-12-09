@@ -383,6 +383,9 @@ export default function AssistantSlackCards({ isActive, members }) {
         {connected && channels && channels.length === 0 && (
           <p className="at-none">No channels yet. Invite WILSON to a channel in Slack, then sync people and channels.</p>
         )}
+        {connected && channels && channels.length > 0 && !channels.some((c) => c.is_private) && !leads?.channelId && (
+          <p className="at-none">No private channel yet. The leads channel must be private: make it private in Slack, invite WILSON, then sync.</p>
+        )}
         {connected && channels && channels.length > 0 && (
           <Field label="Channel">
             <Select

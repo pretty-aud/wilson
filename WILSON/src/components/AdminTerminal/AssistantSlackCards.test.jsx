@@ -245,4 +245,15 @@ describe('wave 3: the leads picker offers private channels only', () => {
     expect(screen.queryByRole('option', { name: '#acme-leads (private)' })).toBeNull()
     expect(screen.getAllByRole('option', { name: '#acme-leads' })).toHaveLength(1)
   })
+  it('an unsaved public channel is not offered; with no private channel at all, the card says what to do', async () => {
+    db.channels = { data: [...CHANNELS, { slack_channel_id: 'C3', name: 'general', is_private: false }], error: null }
+    fake.answers.status = status({ leads: null })
+    render(<AssistantSlackCards isActive />)
+    await screen.findByLabelText('Leads channel')
+    expect(screen.queryByRole('option', { name: /general/ })).toBeNull()
+    cleanup()
+    db.channels = { data: [{ slack_channel_id: 'C3', name: 'general', is_private: false }], error: null }
+    render(<AssistantSlackCards isActive />)
+    expect(await screen.findByText('No private channel yet. The leads channel must be private: make it private in Slack, invite WILSON, then sync.')).toBeTruthy()
+  })
 })
