@@ -26,6 +26,7 @@ const GUARD_WORDS = 'Only an admin of the company or this project\'s manager may
  * @param {boolean} [seed.mayCreateClients]  an admin or a company manager
  * @param {boolean} [seed.mayTrashClients]   a live admin
  * @param {boolean} [seed.mayChangeViews]    an admin or a company manager
+ * @param {string[]} [seed.unseenClientNames] clients that exist but this person cannot see (a name taken out of sight)
  */
 export function createFakePipelineData(seed = {}) {
   const w = {
@@ -42,6 +43,7 @@ export function createFakePipelineData(seed = {}) {
     links: { client: copy(seed.clientLinks || []), project: copy(seed.projectLinks || []) },
     views: copy(seed.views || []),
     fromNames: copy(seed.fromNames || { created: 0, linked: 0, to_link_by_hand: [] }),
+    unseen: (seed.unseenClientNames || []).map(fold),
   }
   let revision = 100
   const calls = []
@@ -51,7 +53,7 @@ export function createFakePipelineData(seed = {}) {
 
   const money = (projectId) => w.dealAccess.has(projectId)
   const denied = () => pipelineError({ code: '42501', message: 'new row violates row-level security policy' })
-  const clientTaken = (name, exceptId) => w.clients.some(c => c.id !== exceptId && fold(c.name) === fold(name))
+  const clientTaken = (name, exceptId) => w.unseen.includes(fold(name)) || w.clients.some(c => c.id !== exceptId && fold(c.name) === fold(name))
 
   function linkList(kind) {
     if (kind !== 'client' && kind !== 'project') throw new Error(`${kind} has no links.`)
@@ -258,14 +260,14 @@ export function createFakePipelineData(seed = {}) {
       const refusal = refusals.get(name)
       if (refusal) {
         refusals.delete(name)
-        return Promise.reject(pipelineError(refusal))
+        return Promise.reject(refusal === 'refused' ? refusedError() : pipelineError(refusal))
       }
       const hold = holds.get(name)
       if (hold) return hold.then(() => impl[name](...args))
       return impl[name](...args)
     }
   }
-  /** The next call of `method` fails with this database error ({ code, message }). */
+  /** The next call of `method` fails with this database error ({ code, message }), or 'refused' (no row changed). */
   api.refuseNext = (method, error) => { refusals.set(method, error) }
   /** Calls of `method` wait until the answer's `release()` (a request still on its way). */
   api.hold = (method) => {

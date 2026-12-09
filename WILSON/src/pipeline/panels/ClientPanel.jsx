@@ -84,7 +84,6 @@ export function ClientPanel({ clientId, focusName = false, onClose }) {
       title={client ? <ClientName client={client} focusName={focusName} onSave={(v) => save('name', v)} /> : (state.status === 'loading' ? 'Loading…' : 'Client')}
       label={client ? `Client ${client.name}` : 'Client'}
       width="xl"
-      className="pipe-panel"
     >
       {state.status === 'failed' ? (
         <p className="pipe-field-error" role="alert">This client could not be read: {state.error}</p>
