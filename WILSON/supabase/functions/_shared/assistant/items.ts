@@ -261,10 +261,9 @@ export async function listItems(ctx: ExecCtx, input: Record<string, unknown>): P
       if (isRefusal(located)) return located
       where.push([kind.parent.column, 'eq', input[param]])
       if (parentKind === 'tasks') {
-        verdict = verdict ?? located.verdict
-        const assignee = 'assignee_id' in located.row ? located.row.assignee_id
-          : (await ctx.db.select('tasks', { columns: ['assignee_id'], where: [['id', 'eq', located.row.id]], limit: 1 }))[0]?.assignee_id
-        ownParent = assignee === ctx.who.userId
+        const parent = located as Located
+        verdict = verdict ?? parent.verdict
+        ownParent = await isOwn(ctx, KINDS.tasks, parent.row)
       }
     }
   }
