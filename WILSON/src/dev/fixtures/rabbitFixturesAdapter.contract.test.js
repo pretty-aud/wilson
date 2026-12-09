@@ -1653,3 +1653,14 @@ describe('the fake cloud\'s places, as 0124 writes them', () => {
     expect(await focusOf()).toEqual([x])
   })
 })
+
+// Build 6: an item task_items' rules refuse is said in the cloud adapter's words
+// (taskItemsWriteError's gate), restated in the fixtures adapter; held equal here.
+describe('the fixtures refuse a task\'s item in the cloud adapter\'s words (build 6)', () => {
+  it('the gate sentence is the cloud adapter\'s TASK_ITEMS_REFUSALS.gate', async () => {
+    const { TASK_ITEMS_REFUSALS } = await import('../../tools/rabbit_v0.1.0/adapters/supabaseAdapter')
+    const { FIXTURES_TASK_ITEMS_GATE } = await import('./rabbitFixturesAdapter')
+    expect(FIXTURES_TASK_ITEMS_GATE).toBe(TASK_ITEMS_REFUSALS.gate)
+    expect(FIXTURES_TASK_ITEMS_GATE.length).toBeGreaterThan(10)
+  })
+})

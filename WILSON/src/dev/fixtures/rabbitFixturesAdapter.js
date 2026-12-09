@@ -178,6 +178,10 @@ const viewsCapWords = (tableKey) => `A project's ${initcap(tableKey)} table hold
 const groupingsCapWords = (tableKey) => `A project's ${initcap(tableKey)} table holds at most ${GROUPINGS_PER_TABLE_MAX} groupings.`
 const groupingIdsCheckWords = (kind, notFound, named) => `A grouping can name only this project's own ${kind}s: ${notFound} of the ${named} named are not in it (or are in the trash).`
 export { TABLE_VIEWS_SENTENCES as FIXTURES_TABLE_VIEWS_SENTENCES, viewsCapWords, groupingsCapWords, groupingIdsCheckWords }
+// Build 6: what the cloud ADAPTER answers when task_items' rules refuse an item (42501): supabaseAdapter's
+// TASK_ITEMS_REFUSALS.gate, restated for the same reason (rabbitFixturesAdapter.contract.test.js pins the two).
+const TASK_ITEMS_GATE = 'You cannot change this task\'s items.'
+export { TASK_ITEMS_GATE as FIXTURES_TASK_ITEMS_GATE }
 // 0084 §7a's frozen-row sentences: an archived list or edit ROW is frozen.
 // Its MEMBERSHIP is not — round 1 (addendum B) gave LIST_FROZEN to every item
 // write on an archived list too, and round 2 reverted that (R2-1, below).
@@ -296,6 +300,109 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
   const stampBy = (row) => ({ ...row, updated_by: by, last_updated_by: by, last_updated_at: now() })
   const projectOf = (id) => findById(store.projects, id)
 
+  // ── Build 6 (0150, 0151): who may write a project's rows ───────────────────
+  // The database's three questions, asked of the store's seats and the
+  // caller's company role as its functions ask them (an unknown project is no
+  // personal space there either):
+  //   centralRule — can_write_project: on a personal space its owner only;
+  //     otherwise a company admin or manager, or a manager or member seat. A
+  //     project with no team is closed to a company user (0151).
+  //   itemsRule — can_write_production_items: the central rule, or a reviewer
+  //     seat (a personal space answers as the central rule). Only the INSERT
+  //     and UPDATE rules of assets, scenes, shots, levels and experiences ask
+  //     it, and the own-task arm below.
+  //   ownTask — tasks_update's and task_links' own-task arm: a task whose
+  //     assignee is the caller, under the items rule.
+  // Everything else a project holds (deleting, the Trash, moving to another
+  // project, a task's creation, items and dependencies, phases, key dates,
+  // files, folders, the project row) asks the central rule, and its team
+  // can_manage_project_roster. A refusal is the database's words with its code;
+  // a DELETE a rule hides reaches no row and says nothing, as the cloud
+  // adapter's `.delete().eq('id', …)` says nothing; an UPDATE it hides is
+  // refused, as the cloud adapter's `.select().single()` refuses an answer of
+  // no row (in PostgREST's words there; the rule's here).
+  const seatOn = (projectId) => store.projectMembers.find(m => m.project_id === projectId && m.user_id === userId)?.project_role ?? null
+  const centralRule = (projectId) => {
+    const owner = projectOf(projectId)?.personal_owner_id
+    if (owner) return owner === userId
+    return appRole === 'admin' || appRole === 'manager' || ['manager', 'member'].includes(seatOn(projectId))
+  }
+  const itemsRule = (projectId) => centralRule(projectId)
+    || (!projectOf(projectId)?.personal_owner_id && seatOn(projectId) === 'reviewer')
+  const ownTask = (task) => !!task && task.assignee_id === userId && itemsRule(task.project_id)
+  const taskLinkRule = (taskId) => { const t = findById(store.tasks, taskId); return centralRule(t?.project_id) || ownTask(t) }
+  const rosterRule = (projectId) => !projectOf(projectId)?.personal_owner_id
+    && (appRole === 'admin' || appRole === 'manager' || seatOn(projectId) === 'manager')
+  const ruleError = (code, message) => { const err = new Error(`[supabase] ${message}`); err.code = code; return err }
+  // Postgres' words; `using`: an upsert whose stored row its rule hides (ON CONFLICT DO UPDATE's check).
+  const rlsRefused = (table, using = false) => ruleError('42501',
+    `new row violates row-level security policy ${using ? '(USING expression) ' : ''}for table "${table}"`)
+  // fn_move_and_trash_guard's two sentences (0151 §3b, 42501), and fn_trash_authz's one (0014; 0092), which
+  // soft_delete_row and restore_soft_deleted raise with no ERRCODE: P0001, a plain RAISE's.
+  const MOVED_ONLY = 'Only the managers and members of both projects can move this to another project.'
+  const TRASHED_ONLY = 'Only the managers and members of this project can put it in the Trash or bring it back.'
+  const TRASH_AUTHZ = 'not allowed to soft-delete or restore this row'
+  const trashAuthz = (projectId) => { if (!centralRule(projectId)) throw ruleError('P0001', TRASH_AUTHZ) }
+  // Each table's write rules (0150 §9; 0151): `insert` (INSERT's check), `using` (UPDATE's, on the stored row)
+  // and `check` (UPDATE's, on the new row).
+  const central = (r) => centralRule(r.project_id)
+  const items = (r) => itemsRule(r.project_id)
+  const WRITE_RULES = {
+    central: { insert: central, using: central, check: central },
+    items: { insert: items, using: items, check: items },
+    // An asset the items rule changes stays out of the Trash (assets_update's check).
+    assets: { insert: items, using: items, check: (r) => central(r) || (items(r) && !r.deleted_at) },
+    // A task is created by the central rule only; the own-task arm keeps it the caller's and out of the Trash.
+    tasks: {
+      insert: central,
+      using: (r) => central(r) || ownTask(r),
+      check: (r) => central(r) || (r.assignee_id === userId && !r.deleted_at && items(r)),
+    },
+  }
+  const ASSIGNABLE = ['assets', 'scenes', 'shots', 'levels', 'experiences']
+  /**
+   * One INSERT (no stored row) or UPDATE of a project's row, in the database's order: the INSERT rule on the row
+   * an INSERT would add (an upsert's too, before its ON CONFLICT), the stored row's rule (an upsert's ON CONFLICT
+   * names it), fn_move_and_trash_guard on the six tables it guards, the new row's rule, then (the five kinds) the
+   * assignee's key and guard, AFTER both (0150 §2, §3; 0151 §3c), and only for an assignee set or changed, as the
+   * key reads it: a member of the row's company (23503), active (23514).
+   */
+  function guardWrite(table, rules, stored, next, { upsert = false } = {}) {
+    if ((!stored || upsert) && !rules.insert(next)) throw rlsRefused(table)
+    if (stored) {
+      if (!rules.using(stored)) throw rlsRefused(table, upsert)
+      if ([...ASSIGNABLE, 'tasks'].includes(table)) {
+        if (next.project_id !== stored.project_id && !(centralRule(stored.project_id) && centralRule(next.project_id))) {
+          throw ruleError('42501', MOVED_ONLY)
+        }
+        if ((table === 'assets' || table === 'tasks') && !sameInstant(next.deleted_at, stored.deleted_at) && !centralRule(stored.project_id)) {
+          throw ruleError('42501', TRASHED_ONLY)
+        }
+      }
+      if (!rules.check(next)) throw rlsRefused(table)
+    }
+    const assignee = next.assignee_id ?? null
+    if (!ASSIGNABLE.includes(table) || assignee === null || assignee === '' || (stored && assignee === (stored.assignee_id ?? null))) return
+    const member = store.members.find(m => m.user_id === assignee && (m.workspace_id ?? workspaceId) === (next.workspace_id ?? workspaceId))
+    if (!member) throw ruleError('23503', `insert or update on table "${table}" violates foreign key constraint "${table}_assignee_member_fkey"`)
+    if (member.is_active === false) throw ruleError('23514', 'That person is no longer in this company.')
+  }
+  // The cloud's two writes of a row: an upsert (`.upsert(row)`: a new id inserts, a stored one is ON CONFLICT DO
+  // UPDATE) and a patch (patchRow's `.update(fields).eq('id', id)`). A patch of no row is the store's to answer.
+  const guardUpsert = (table, list, row, rules = WRITE_RULES.central) => {
+    const stored = row?.id != null ? findById(list, row.id) : null
+    guardWrite(table, rules, stored, stored ? { ...stored, ...row } : row, { upsert: true })
+  }
+  const guardPatch = (table, list, id, fields, rules = WRITE_RULES.central) => {
+    const stored = findById(list, id)
+    if (stored) guardWrite(table, rules, stored, { ...stored, ...fields })
+  }
+  // A scene, shot, level or experience (its table is its list's name in the store).
+  const upsertItemRow = (table, row) => {
+    guardUpsert(table, store[table], row, WRITE_RULES.items)
+    return clone(upsert(store[table], row))
+  }
+
   // S4b: the money gate, as can_access_project_money answers it (0037): a
   // workspace admin, or the project's manager. A reader who does not pass it
   // gets no money-gated row — an invoice (is_financial) or a Legal file — from
@@ -353,14 +460,9 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
     if (kind === 'file') return mothShownFiles(pid).some(f => f.id === id)
     return mothItemLive(kind, id, pid)
   }
-  const mothProjectWritable = (p) => {
-    if (!p || !mothProjectVisible(p)) return false
-    if (p.personal_owner_id) return p.personal_owner_id === userId
-    const seat = store.projectMembers.find(m => m.project_id === p.id && m.user_id === userId)
-    // 0151 (build 6): can_write_project lost its no-team line, so a project with
-    // no team is the admins' and company managers' alone.
-    return appRole === 'admin' || appRole === 'manager' || ['manager', 'member'].includes(seat?.project_role)
-  }
+  // 0151 (build 6): can_write_project lost its no-team line, so a project with
+  // no team is the admins' and company managers' alone (centralRule, above).
+  const mothProjectWritable = (p) => !!p && mothProjectVisible(p) && centralRule(p.id)
   const mothViewVisible = (v) => v.workspace_id === workspaceId
     && (v.scope_kind === 'project' ? mothProjectVisible(projectOf(v.project_id)) : v.owner_id === userId)
   const mothViewWritable = (v) => (v.scope_kind === 'project' ? mothProjectWritable(projectOf(v.project_id)) : v.owner_id === userId)
@@ -580,6 +682,16 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
   function itemsAfterTaskWrite(before, after) {
     const task = findById(store.tasks, after.id)
     if (!task) return
+    // The statement is refused whole, as the database rolls it back.
+    const undo = () => {
+      if (before) { for (const k of Object.keys(task)) delete task[k]; Object.assign(task, before) }
+      else store.tasks = store.tasks.filter(t => t.id !== task.id)
+    }
+    // Build 6 (0150): task_items' rules ask the central rule. A write that came
+    // through tasks_update's own-task arm (a reviewer's own task) has the
+    // trigger's insert refused and its delete reach no row: the task keeps its
+    // items, and each column reads its copy again.
+    const itemsWritable = centralRule(task.project_id)
     const written = []
     for (const kind of COLUMN_KINDS) {
       const f = KIND_FIELD[kind]
@@ -587,15 +699,19 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
       const is = task[f] == null || task[f] === '' ? null : task[f]
       if (before && String(was) === String(is)) continue
       if (!before && is == null) continue
+      if (!itemsWritable && is != null
+        && !store.taskItems.some(i => i.task_id === task.id && i.entity_type === kind && String(i.entity_id) === String(is))) {
+        undo()
+        throw rlsRefused('task_items')
+      }
       if (is != null && !entityIn(kind, is, task.project_id)) {
-        // The statement is refused whole, as the database rolls it back.
-        if (before) { for (const k of Object.keys(task)) delete task[k]; Object.assign(task, before) }
-        else store.tasks = store.tasks.filter(t => t.id !== task.id)
+        undo()
         throw itemError('23503', `insert or update on table "task_items" violates foreign key constraint "task_items_${kind}_fk"`)
       }
       written.push([kind, was, is])
     }
     for (const [kind, was, is] of written) {
+      if (!itemsWritable) continue
       applyItemPlan(before
         ? planLegacyFieldWrite(store.taskItems, task.id, kind, is, was, makeItem(task))
         : { remove: [], insert: seedItemsFor(task, store.taskItems, makeItem(task), [KIND_FIELD[kind]]) })
@@ -646,6 +762,8 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
   function materialiseFolder(projectId, planned) {
     const existing = folderByPath(projectId, planned.path)
     if (existing) return existing
+    // folders_insert asks the central rule (build 6: a reviewer's new asset is saved without its folder).
+    if (!centralRule(projectId)) throw rlsRefused('folders')
     const parent = planned.parentPath == null ? null : folderByPath(projectId, planned.parentPath)
     const row = {
       id: newId(), project_id: projectId, workspace_id: workspaceId,
@@ -810,9 +928,10 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
   // (the cap, the pin, the grouping's ids' check), then the policy, then the
   // NOT NULLs and the CHECKs (Postgres tests those by name), then the keys.
   //
-  // WHO MAY WRITE: the fixtures model no roles for writes (they sign in as
-  // Mara, a workspace admin and the project's manager — see the shot lists'
-  // note below), so can_write_project is always true here and a conditional
+  // WHO MAY WRITE: the fixtures model no roles for these writes (they sign in
+  // as Mara, a workspace admin and the project's manager — see the shot lists'
+  // note below; build 6's rules, guardWrite above, cover the project's rows,
+  // not its views), so can_write_project is taken as true here and a conditional
   // write is never 'filtered'. A project that is gone or in the trash is out
   // of the policy's reach, as on the cloud (the policies' hop to a live
   // project): its views and groupings are not visible, and a write is refused.
@@ -923,9 +1042,7 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
           is_private: !!p.is_private,
           my_project_role: seatOf(p.id)?.project_role ?? null,
           is_staffed: staffed(p.id),
-          can_write: p.personal_owner_id
-            ? mine(p)
-            : appRole === 'admin' || appRole === 'manager' || ['manager', 'member'].includes(seatOf(p.id)?.project_role), // 0151: no no-team opening
+          can_write: centralRule(p.id), // 0151: no no-team opening
           updated_at: p.updated_at,
         })))
     },
@@ -1554,6 +1671,8 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
       // whole row back with the pointer unchanged passes — and so is clearing
       // a pointer to a list that no longer exists (the FK's own SET NULL).
       const stored = projectOf(id)
+      // Build 6: projects_update asks the central rule first (its USING).
+      if (stored && !centralRule(id)) throw rlsRefused('projects')
       if (stored && fields && fields.active_shot_list_id !== undefined) {
         const next = fields.active_shot_list_id || null
         const prev = stored.active_shot_list_id || null
@@ -1591,48 +1710,83 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
       }
       return clone(patch(store.projects, id, stampBy(fields)))
     },
-    async deleteProject(id) { softDelete(store.projects, id, by) },
-    async restoreProject(id) { return restore(store.projects, id) },
+    // Build 6: soft_delete_row and restore_soft_deleted ask fn_trash_authz first (the central rule, below).
+    async deleteProject(id) { trashAuthz(id); softDelete(store.projects, id, by) },
+    async restoreProject(id) { trashAuthz(id); return restore(store.projects, id) },
 
     // ── Phases / assets / tasks ──────────────────────────────────────────────
+    // Build 6 (0150, 0151): each write asks its table's rules (guardWrite,
+    // above), the Trash fn_trash_authz.
     async listPhases(projectId) { return clone(live(store.phases.filter(p => p.project_id === projectId))) },
-    async upsertPhase(phase) { return clone(upsert(store.phases, { workspace_id: workspaceId, ...unstamped(phase) })) },
-    async patchPhase(id, fields) { return clone(patch(store.phases, id, unstamped(fields))) },
-    async deletePhase(id) { trash(store.phases, id) },
-    async restorePhase(id) { return restore(store.phases, id) },
+    async upsertPhase(phase) {
+      const row = { workspace_id: workspaceId, ...unstamped(phase) }
+      guardUpsert('phases', store.phases, row)
+      return clone(upsert(store.phases, row))
+    },
+    async patchPhase(id, fields) { guardPatch('phases', store.phases, id, unstamped(fields)); return clone(patch(store.phases, id, unstamped(fields))) },
+    async deletePhase(id) { trashAuthz(findById(store.phases, id)?.project_id); trash(store.phases, id) },
+    async restorePhase(id) { trashAuthz(findById(store.phases, id)?.project_id); return restore(store.phases, id) },
 
     async listAssets(projectId) { return clone(live(store.assets.filter(a => a.project_id === projectId))) },
-    async upsertAsset(asset) { return clone(upsert(store.assets, stampBy({ workspace_id: workspaceId, created_by: by, ...asset }))) },
-    async patchAsset(id, fields) { return clone(patch(store.assets, id, stampBy(fields))) },
-    async deleteAsset(id) { softDelete(store.assets, id, by) },
-    async restoreAsset(id) { return restore(store.assets, id) },
+    async upsertAsset(asset) {
+      const row = stampBy({ workspace_id: workspaceId, created_by: by, ...asset })
+      guardUpsert('assets', store.assets, row, WRITE_RULES.assets)
+      return clone(upsert(store.assets, row))
+    },
+    async patchAsset(id, fields) { guardPatch('assets', store.assets, id, fields, WRITE_RULES.assets); return clone(patch(store.assets, id, stampBy(fields))) },
+    async deleteAsset(id) { trashAuthz(findById(store.assets, id)?.project_id); softDelete(store.assets, id, by) },
+    async restoreAsset(id) { trashAuthz(findById(store.assets, id)?.project_id); return restore(store.assets, id) },
 
     async listTasks(projectId) { return clone(live(store.tasks.filter(t => t.project_id === projectId))) },
     async upsertTask(task) {
       const prior = task?.id ? findById(store.tasks, task.id) : null
       const before = prior ? { ...prior } : null
-      const row = upsert(store.tasks, stampBy({ workspace_id: workspaceId, created_by: by, ...unstamped(task) }))
+      const body = stampBy({ workspace_id: workspaceId, created_by: by, ...unstamped(task) })
+      guardUpsert('tasks', store.tasks, body, WRITE_RULES.tasks)
+      const row = upsert(store.tasks, body)
       itemsAfterTaskWrite(before, row)
       return clone(findById(store.tasks, row.id))
     },
     async patchTask(id, fields) {
       const prior = findById(store.tasks, id)
       const before = prior ? { ...prior } : null
+      guardPatch('tasks', store.tasks, id, unstamped(fields), WRITE_RULES.tasks)
       const row = patch(store.tasks, id, stampBy(unstamped(fields)))
       if (row) itemsAfterTaskWrite(before, row)
       return clone(row ? findById(store.tasks, id) : row)
     },
-    async deleteTask(id) { trash(store.tasks, id) },
-    async restoreTask(id) { return restore(store.tasks, id) },
+    async deleteTask(id) { trashAuthz(findById(store.tasks, id)?.project_id); trash(store.tasks, id) },
+    async restoreTask(id) { trashAuthz(findById(store.tasks, id)?.project_id); return restore(store.tasks, id) },
 
     // ── Dependencies and links ───────────────────────────────────────────────
+    // Build 6: a dependency is its predecessor's project's, under the central
+    // rule (task_deps' and phase_deps' rules); a task's links its task's,
+    // under the central rule or the own-task arm (0150's task_links rules).
     async upsertDependency(dep) {
       const kind = dep?.kind === 'phase' ? 'phase' : 'task'
+      const table = kind === 'phase' ? 'phase_dependencies' : 'task_dependencies'
+      const projectOfDep = (d) => findById(d?.kind === 'phase' ? store.phases : store.tasks, d?.predecessor_id)?.project_id
+      const stored = dep?.id != null ? findById(store.dependencies, dep.id) : null
+      if (!centralRule(projectOfDep({ ...stored, ...dep, kind }))) throw rlsRefused(table)
+      if (stored && !centralRule(projectOfDep(stored))) throw rlsRefused(table, true)
       return clone(upsert(store.dependencies, { type: 'FS', lag_days: 0, created_by: by, ...dep, kind }))
     },
-    async deleteDependency(id) { remove(store.dependencies, id) },
-    async upsertTaskLink(link) { return clone(upsert(store.taskLinks, link)) },
-    async deleteTaskLink(id) { remove(store.taskLinks, id) },
+    async deleteDependency(id) {
+      const d = findById(store.dependencies, id)
+      if (d && !centralRule(findById(d.kind === 'phase' ? store.phases : store.tasks, d.predecessor_id)?.project_id)) return
+      remove(store.dependencies, id)
+    },
+    async upsertTaskLink(link) {
+      const stored = link?.id != null ? findById(store.taskLinks, link.id) : null
+      if (!taskLinkRule({ ...stored, ...link }.task_id)) throw rlsRefused('task_links')
+      if (stored && !taskLinkRule(stored.task_id)) throw rlsRefused('task_links', true)
+      return clone(upsert(store.taskLinks, link))
+    },
+    async deleteTaskLink(id) {
+      const l = findById(store.taskLinks, id)
+      if (l && !taskLinkRule(l.task_id)) return
+      remove(store.taskLinks, id)
+    },
 
     // ── A task's items (FX2, migration 0096) ─────────────────────────────────
     taskItemsAvailable() { return true },
@@ -1643,8 +1797,10 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
       const problem = itemShapeProblem(item)
       if (problem) throw itemError('23514', problem)
       const task = liveTaskOf(item.task_id)
-      if (!task || task.project_id !== item.project_id) {
-        throw itemError('42501', 'new row violates row-level security policy for table "task_items"')
+      // Build 6: task_items_insert asks the central rule too, so a reviewer's own task keeps its items.
+      // Refused in the cloud adapter's words (its taskItemsWriteError), the code kept.
+      if (!task || task.project_id !== item.project_id || !centralRule(task.project_id)) {
+        throw tvError('42501', TASK_ITEMS_GATE)
       }
       if (!entityIn(item.entity_type, item.entity_id, task.project_id)) {
         throw itemError('23503', `insert or update on table "task_items" violates foreign key constraint "task_items_${item.entity_type}_fk"`)
@@ -1663,7 +1819,7 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
     },
     async deleteTaskItem(id) {
       const row = findById(store.taskItems, id)
-      if (!row || !liveTaskOf(row.task_id)) return
+      if (!row || !liveTaskOf(row.task_id) || !centralRule(row.project_id)) return
       store.taskItems = store.taskItems.filter(i => i.id !== id)
       syncTaskItemColumns(store, [row.task_id], [row.entity_type])
     },
@@ -1915,6 +2071,8 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
       if (fields && 'tags' in fields && !Array.isArray(fields.tags)) {
         throw new Error(`[fixtures] ${fileTagsRefusal(fields.tags)}`)
       }
+      // Build 6: files_update asks the central rule, before any CHECK.
+      guardPatch('files', store.files, id, fields || {})
       const before = findById(store.files, id)
       if (before) {
         // Refused as the CHECK would, and SAID as the cloud adapter says it
@@ -1934,10 +2092,12 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
     // in the fixtures, Legal or not: there are no bodies.)
     async supportsLegalFiles() { return true },
     async deleteFile(id) {
+      trashAuthz(findById(store.files, id)?.project_id)
       softDelete(store.files, id, by)
       store.fileEvents.push({ id: newId(), file_id: id, project_id: findById(store.files, id)?.project_id ?? null, event: 'trashed', actor_id: by, actor_name: 'You', detail: {}, created_at: now() })
     },
     async restoreFile(id) {
+      trashAuthz(findById(store.files, id)?.project_id)
       const ok = restore(store.files, id)
       if (ok) store.fileEvents.push({ id: newId(), file_id: id, project_id: findById(store.files, id)?.project_id ?? null, event: 'restored', actor_id: by, actor_name: 'You', detail: {}, created_at: now() })
       return ok
@@ -1991,9 +2151,12 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
     },
 
     // ── Roster ───────────────────────────────────────────────────────────────
+    // Build 6: the team is can_manage_project_roster's (0110), which no seat
+    // but a manager's passes; a removal it hides reaches no row.
     async listProjectMembers(projectId) { return clone(store.projectMembers.filter(m => m.project_id === projectId)) },
     async upsertProjectMember({ project_id, user_id, project_role }) {
       const i = store.projectMembers.findIndex(m => m.project_id === project_id && m.user_id === user_id)
+      if (!rosterRule(project_id)) throw rlsRefused('project_members')
       const member = store.members.find(m => m.user_id === user_id)
       if (i === -1) {
         const row = { project_id, user_id, workspace_id: workspaceId, project_role, project_title: member?.title ?? '', created_at: now(), created_by: by, updated_at: now(), updated_by: by }
@@ -2004,11 +2167,13 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
       return clone(store.projectMembers[i])
     },
     async removeProjectMember(projectId, userId) {
+      if (!rosterRule(projectId)) return
       store.projectMembers = store.projectMembers.filter(m => !(m.project_id === projectId && m.user_id === userId))
     },
     async updateProjectMemberTitle(projectId, userId, projectTitle) {
       const i = store.projectMembers.findIndex(m => m.project_id === projectId && m.user_id === userId)
       if (i === -1) throw notFound(userId)
+      if (!rosterRule(projectId)) throw rlsRefused('project_members')
       store.projectMembers[i] = { ...store.projectMembers[i], project_title: projectTitle, updated_at: now(), updated_by: by }
       return clone(store.projectMembers[i])
     },
@@ -2268,8 +2433,11 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
     async deleteProjectRateOverride(id) { remove(store.rateOverrides, id) },
 
     // ── Scenes, shots, levels, experiences ───────────────────────────────────
+    // Build 6 (0150, 0151): created and changed under the items rule (a
+    // reviewer seat's too), deleted under the central rule only: a delete it
+    // hides reaches no row (the cloud's DELETE answers nothing either).
     async listScenes(projectId) { return clone(store.scenes.filter(s => s.project_id === projectId)) },
-    async upsertScene(scene) { return clone(upsert(store.scenes, { workspace_id: workspaceId, created_by: by, ...scene, updated_by: by })) },
+    async upsertScene(scene) { return upsertItemRow('scenes', { workspace_id: workspaceId, created_by: by, ...scene, updated_by: by }) },
     // Hard deletes, as in the cloud; rule 8's sweep runs with each (above).
     //
     // A scene takes its SHOTS with it (review round 1, addendum C). In the
@@ -2285,6 +2453,7 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
     // fires for the scene and for each shot its CASCADE takes).
     async deleteScene(id, _projectId) {
       const scene = findById(store.scenes, id)
+      if (scene && !centralRule(scene.project_id)) return
       // Review round 1 (R1-2): the shots in id order (code unit), so two
       // groupings that shrink to one set keep the same survivor here, on the
       // desktop and on screen (the cloud's cascade order is its own; the live
@@ -2303,25 +2472,28 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
       }
     },
     async listShots(projectId) { return clone(store.shots.filter(s => s.project_id === projectId)) },
-    async upsertShot(shot) { return clone(upsert(store.shots, { workspace_id: workspaceId, created_by: by, ...shot, updated_by: by })) },
+    async upsertShot(shot) { return upsertItemRow('shots', { workspace_id: workspaceId, created_by: by, ...shot, updated_by: by }) },
     // BC2: a shot's takes go with it, as 0091's shot_takes_shot_fk CASCADE
     // takes them on the cloud (the provider's undo puts them back).
     async deleteShot(id, _projectId) {
       const shot = findById(store.shots, id)
+      if (shot && !centralRule(shot.project_id)) return
       remove(store.shots, id); sweepShotListLinks('shot_id', id); sweepTaskItemsOf('shot', id); store.shotTakes = store.shotTakes.filter(t => t.shot_id !== id)
       if (shot) sweepGroupingsOf('shot', id, shot.project_id)
     },
     async listLevels(projectId) { return clone(store.levels.filter(s => s.project_id === projectId)) },
-    async upsertLevel(level) { return clone(upsert(store.levels, { workspace_id: workspaceId, created_by: by, ...level, updated_by: by })) },
+    async upsertLevel(level) { return upsertItemRow('levels', { workspace_id: workspaceId, created_by: by, ...level, updated_by: by }) },
     async deleteLevel(id) {
       const level = findById(store.levels, id)
+      if (level && !centralRule(level.project_id)) return
       remove(store.levels, id); sweepTaskItemsOf('level', id)
       if (level) sweepGroupingsOf('level', id, level.project_id)
     },
     async listExperiences(projectId) { return clone(store.experiences.filter(s => s.project_id === projectId)) },
-    async upsertExperience(exp) { return clone(upsert(store.experiences, { workspace_id: workspaceId, created_by: by, ...exp, updated_by: by })) },
+    async upsertExperience(exp) { return upsertItemRow('experiences', { workspace_id: workspaceId, created_by: by, ...exp, updated_by: by }) },
     async deleteExperience(id) {
       const experience = findById(store.experiences, id)
+      if (experience && !centralRule(experience.project_id)) return
       remove(store.experiences, id); sweepTaskItemsOf('experience', id)
       if (experience) sweepGroupingsOf('experience', id, experience.project_id)
     },
@@ -2331,7 +2503,8 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
     // Same names, signatures, rules and refusal texts as the Supabase and
     // Local Server adapters. There is no delete of a list or an edit: they
     // are archived, never deleted (D4/D18). No role check here — the fixtures
-    // sign in as Mara, a workspace admin, who may do everything D8 allows.
+    // sign in as Mara, a workspace admin, who may do everything D8 allows
+    // (build 6's rules, guardWrite above, are not asked of shot lists yet).
     //
     // Where one input breaks several rules, the refusal is the one the
     // database reaches first: on an UPDATE the guard trigger (moves, the
@@ -2623,6 +2796,8 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
         const parent = mine.parent_id ? store.folders.find(f => f.id === mine.parent_id) : null
         const keptPath = parent ? `${parent.path ? parent.path + '/' : ''}${planned.folder.slug}` : planned.folder.path
         if (mine.path !== keptPath) {
+          // Build 6: folders_update asks the central rule (the cloud's `.single()` refuses the row it hides).
+          if (!centralRule(projectId)) throw rlsRefused('folders')
           mine.slug = planned.folder.slug; mine.path = keptPath; mine.label = planned.folder.label; mine.updated_at = now()
         }
         return clone(mine)
@@ -2647,6 +2822,12 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
       const progress = typeof opts.onProgress === 'function' ? opts.onProgress : () => {}
       const folders = store.folders.filter(f => f.project_id === projectId)
       const pending = pendingShotRefiling({ folders, shots: store.shots, scenes: store.scenes })
+      // Build 6: folders_update and files_update ask the central rule; the
+      // cloud leaves each shot where it is, named with its reason.
+      if (!centralRule(projectId)) {
+        const reason = rlsRefused('folders').message
+        return { moved: [], left: pending.map(p => ({ shotId: p.shot.id, name: p.folder.slug, from: p.folder.path, reason })), removedShotsCategory: false }
+      }
       const moved = []
       for (const p of pending) {
         progress({ shot: p.shot, name: p.folder.slug, done: moved.length, total: pending.length })
@@ -2686,6 +2867,9 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
     async writeProjectRates(projectId, mirror) { store.ratesMirror[projectId] = clone(mirror); return { ok: true } },
     // MO4 (0130): a folder that is or holds a board goes to the trash, never by a delete (fn_folders_board_guard).
     async deleteFolder(id) {
+      // Build 6: folders_delete asks the central rule; a delete it hides reaches no row.
+      const folder = findById(store.folders, id)
+      if (folder && !centralRule(folder.project_id)) return
       const below = new Set([id])
       for (let grew = true; grew; ) {
         grew = false
@@ -2710,11 +2894,16 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
     async listMilestones(projectId) {
       return clone(live(store.milestones.filter(m => m.project_id === projectId)).sort(byMilestoneDate))
     },
-    async upsertMilestone(row) { return clone(upsert(store.milestones, unstamped(row))) },
-    async patchMilestone(id, fields) { return clone(patch(store.milestones, id, unstamped(fields))) },
-    async deleteMilestone(id, _projectId) { trash(store.milestones, id) },
-    async destroyMilestone(id, _projectId) { remove(store.milestones, id) },
-    async restoreMilestone(id, _projectId) { return restore(store.milestones, id) },
+    // Build 6: every write of a key date asks the central rule (its Trash fn_trash_authz).
+    async upsertMilestone(row) { guardUpsert('milestones', store.milestones, unstamped(row)); return clone(upsert(store.milestones, unstamped(row))) },
+    async patchMilestone(id, fields) { guardPatch('milestones', store.milestones, id, unstamped(fields)); return clone(patch(store.milestones, id, unstamped(fields))) },
+    async deleteMilestone(id, _projectId) { trashAuthz(findById(store.milestones, id)?.project_id); trash(store.milestones, id) },
+    async destroyMilestone(id, _projectId) {
+      const m = findById(store.milestones, id)
+      if (m && !centralRule(m.project_id)) return
+      remove(store.milestones, id)
+    },
+    async restoreMilestone(id, _projectId) { trashAuthz(findById(store.milestones, id)?.project_id); return restore(store.milestones, id) },
     async listTrashedMilestones(projectId) {
       return clone(store.milestones
         .filter(m => m.project_id === projectId && m.deleted_at)
