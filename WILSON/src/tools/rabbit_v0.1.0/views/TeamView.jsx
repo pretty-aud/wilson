@@ -875,7 +875,9 @@ function ProjectMembersPanel({ ctx }) {
               <Users className="w-6 h-6" style={{ color: 'var(--color-ink-3)' }} />
               {/* 0151 (build 6): a project with no team is closed, not open. */}
               <span className="text-caption italic" style={{ color: 'var(--color-ink-3)' }}>
-                No team yet — until it has one, only an admin or a company manager can change this project. Add people to give each of them a seat on it.
+                {ctx?.projectRosterReady === false
+                  ? 'Reading the team…'
+                  : 'No team yet — until it has one, only an admin or a company manager can change this project. Add people to give each of them a seat on it.'}
               </span>
             </div>
           ) : view === 'gallery' ? (

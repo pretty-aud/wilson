@@ -158,3 +158,17 @@ describe('a reviewer seat on the cloud (0151): the five kinds are theirs, the fo
     expect(adapter.ensureEntityFolder).toHaveBeenCalledTimes(4)
   })
 })
+
+// Review round 2 (build 6): a failed roster RE-read (a seat changed, the read
+// failed) is "not yet read", so the gates are loading; it never reads as a
+// project with no team, which since 0151 greys every write.
+describe('a failed roster re-read', () => {
+  it('leaves the roster unread; CONTROL: before the failure it was read', async () => {
+    const adapter = await open({ seat: 'member', perms: { role: 'user', ready: true } })
+    expect(ctx.projectRosterReady).toBe(true)
+    adapter.listProjectMembers = vi.fn(async () => { throw new Error('503 Service Unavailable') })
+    await act(async () => { await ctx.refreshProjectMembers() })
+    expect(adapter.listProjectMembers).toHaveBeenCalledTimes(1)
+    expect(ctx.projectRosterReady).toBe(false)
+  })
+})

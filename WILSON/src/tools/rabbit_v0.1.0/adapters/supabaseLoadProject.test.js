@@ -1125,6 +1125,12 @@ describe('projects_without_team (0150): the admins list', () => {
     expect(err).toBeInstanceOf(Error)
     expect(err.message).toMatch(/Only an admin/)
   })
+
+  it('a cloud without 0150 (no such function) answers null, read before unwrap drops the code', async () => {
+    const rec = recordingClient({ projects: PROJECT_ROW }, { rpc: () => ({ data: null, error: { code: 'PGRST202', message: 'Could not find the function public.projects_without_team' } }) })
+    const adapter = install(rec)
+    expect(await adapter.listProjectsWithoutTeam()).toBeNull()
+  })
 })
 
 describe('the shot-list RPCs send the exact function and parameter names (0084 §10)', () => {

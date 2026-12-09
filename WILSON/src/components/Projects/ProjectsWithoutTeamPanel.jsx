@@ -44,12 +44,10 @@ export default function ProjectsWithoutTeamPanel() {
     if (typeof adapter?.listProjectsWithoutTeam !== 'function') return undefined
     let alive = true
     adapter.listProjectsWithoutTeam().then(
+      // null: this cloud has no such function (no 0150): say nothing.
       (list) => { if (alive) { setRows(Array.isArray(list) ? list : []); setError(null) } },
       (err) => {
         if (!alive) return
-        // A cloud without 0150 has no such function: say nothing, as the
-        // rest of the client says nothing of what that database lacks.
-        if (err?.code === 'PGRST202' || err?.code === '42883') { setRows([]); setError(null); return }
         setError(err?.message || String(err))
       },
     )

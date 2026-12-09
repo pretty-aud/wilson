@@ -61,7 +61,7 @@ const SEATS = () => [
   { user_id: 'u2', project_role: 'manager' },
 ]
 
-function cloud({ manager = true, seats = SEATS(), members = DIR() } = {}) {
+function cloud({ manager = true, seats = SEATS(), members = DIR(), rosterReady = true } = {}) {
   dir.current = { members, loading: false, error: null }
   const ctx = {
     project: { id: 'p1', title: 'Salt Hours' },
@@ -69,6 +69,7 @@ function cloud({ manager = true, seats = SEATS(), members = DIR() } = {}) {
     projectMembers: seats,
     myProjectRole: manager ? 'manager' : 'reviewer',
     projectIsStaffed: true,
+    projectRosterReady: rosterReady,
     addProjectMember: vi.fn(async () => {}),
     updateProjectMemberRole: vi.fn(async () => {}),
     removeProjectMember: vi.fn(async () => {}),
@@ -185,6 +186,11 @@ describe('0151: the roster\'s words follow the rule', () => {
     cloud({ seats: [] })
     expect(screen.getByText(NO_TEAM_WORDS)).toBeTruthy()
     expect(document.body.textContent).not.toMatch(/everyone in the workspace can edit|Add members to restrict/)
+  })
+  it('while the roster is still being read (or its read failed), no "no team" is stated; CONTROL: once read, it is', () => {
+    cloud({ seats: [], rosterReady: false })
+    expect(screen.queryByText(NO_TEAM_WORDS)).toBeNull()
+    expect(screen.getByText('Reading the team…')).toBeTruthy()
   })
   it('the reviewer seat says what a reviewer does, never "read-only"; CONTROL: the member and manager seats keep their words', () => {
     cloud()

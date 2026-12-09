@@ -75,7 +75,7 @@ describe('ProjectsWithoutTeamPanel', () => {
   })
 
   it('a cloud without 0150 (no such function) shows nothing, not a warning', async () => {
-    cloudWith(async () => { throw Object.assign(new Error('Could not find the function'), { code: 'PGRST202' }) })
+    cloudWith(async () => null) // the adapter's answer where the function does not exist
     await mount()
     expect(screen.queryByTestId('projects-without-team')).toBeNull()
     expect(screen.queryByText(/could not be read/)).toBeNull()
