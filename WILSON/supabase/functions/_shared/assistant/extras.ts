@@ -84,7 +84,13 @@ export async function salesOverview(ctx: ExecCtx): Promise<ToolResult> {
     const byId = new Map(projects.map((p) => [String(p.id), p]))
     const ids = [...byId.keys()]
     const joined: Row[] = deals.filter((d) => byId.has(String(d.project_id))).map((d): Row => ({ ...d, projects: byId.get(String(d.project_id)) }))
-    const payments = await inParts(ids, (part) => ctx.db.select('project_payments', { columns: ['id', 'project_id', 'label', 'amount', 'due', 'invoiced_on', 'paid_on'], where: [['project_id', 'in', part]], limit: 1000 }))
+    // Twenty projects a read, under the server's 1,000-row cap; a read at the cap is said out loud.
+    let capped = false
+    const payments = await inParts(ids, async (part) => {
+      const got = await ctx.db.select('project_payments', { columns: ['id', 'project_id', 'label', 'amount', 'due', 'invoiced_on', 'paid_on'], where: [['project_id', 'in', part]], limit: 1000 })
+      if (got.length >= 1000) capped = true
+      return got
+    }, 20)
     // "Quiet" from build 1's gated time, never from history rows the asker may not read.
     const lastChanges = await inParts(ids, async (part) => (await ctx.db.rpc('project_last_activity', { p_projects: part }) as Row[]) ?? [])
     const settings = await ctx.db.select('workspace_assistant_settings', { columns: ['quiet_days', 'brief_timezone'], where: [['workspace_id', 'eq', ctx.who.workspaceId]], limit: 1 })
@@ -99,7 +105,7 @@ export async function salesOverview(ctx: ExecCtx): Promise<ToolResult> {
     return {
       today: overview?.today ?? null, currencies: overview?.currencies ?? [], headline: overview?.headline ?? null,
       quiet: overview?.quiet ?? null, next_steps: steps,
-      note: `Per currency; nothing is converted; award chance never changes a figure.${zone === 'UTC' && !ctx.who.timeZone ? ' Dates are in UTC: no time zone is set.' : ''}${deals.length >= 1000 ? ' Only the first 1,000 deals were read.' : ''}`,
+      note: `Per currency; nothing is converted; award chance never changes a figure.${zone === 'UTC' && !ctx.who.timeZone ? ' Dates are in UTC: no time zone is set.' : ''}${deals.length >= 1000 ? ' Only the first 1,000 deals were read.' : ''}${capped ? ' Some payments may be missing: too many to read at once.' : ''}`,
     }
   } catch (err) {
     return refuseDb(ctx, err, { kind: 'payments' })

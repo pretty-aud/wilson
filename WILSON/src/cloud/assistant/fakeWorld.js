@@ -381,6 +381,13 @@ export function personDb(world, who, opts = {}) {
       record(world, who, table, 'delete', row, { old: row })
       return true
     },
+    async removeWhere(table, where) {
+      log.push(['removeWhere', table, where])
+      const rows = rowsOf(world, table)
+      const gone = rows.filter((r) => canSee(world, who, table, r) && canWrite(world, who, table, r) && match(r, where))
+      for (const r of gone) rows.splice(rows.indexOf(r), 1)
+      return gone.length
+    },
     async rpc(fn, args) {
       log.push(['rpc', fn, args])
       if (missingFns.has(fn)) throw new DbRefused('missing', `function ${fn} does not exist`, '42883')

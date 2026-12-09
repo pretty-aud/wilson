@@ -316,5 +316,11 @@ export async function loadPending(ctx: ExecCtx): Promise<void> {
 
 /** Whatever this turn did, the earlier requests are used up. */
 export async function dropEarlierPending(ctx: ExecCtx): Promise<void> {
+  // Every earlier request of the conversation in one statement (row security keeps it to the
+  // person's own), not only those read at the start: none outlives the very next message.
+  if (ctx.db.removeWhere) {
+    await ctx.db.removeWhere('assistant_pending', [['conversation_key', 'eq', ctx.who.conversation], ['turn_id', 'neq', ctx.who.turn]]).catch(() => 0)
+    return
+  }
   for (const p of ctx.state.earlierPending) await ctx.db.remove('assistant_pending', p.id).catch(() => false)
 }
