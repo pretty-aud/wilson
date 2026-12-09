@@ -529,7 +529,9 @@ const ASSET_COLUMNS = new Set([
 // before they ever reach here.
 const PROJECT_COLUMNS = new Set([
   'id', 'workspace_id', 'title', 'description', 'status', 'status_tag',
-  'start_date', 'end_date', 'budget_total', 'budget_currency',
+  // No budget_total: the old Budget amount is money, and a project's deal
+  // holds it as the Bid budget now (it is never written through a project).
+  'start_date', 'end_date', 'budget_currency',
   'client_name', 'cover_image_url', 'producer_id', 'director_id',
   // 0036 — the budget settings the UI has always read and never saved.
   'budget_margin_pct', 'budget_contingency_pct',
@@ -3258,7 +3260,9 @@ export function supabaseAdapter() {
       if (personal === null) throw new Error('[supabase] the project list could not be read just now');
       let list = client
         .from('projects')
-        .select('id, title, status, status_tag, updated_at, budget_total, budget_currency, client_name, folder_root, cover_image_url' + privateCol + epochCol);
+        // No budget_total: it is money (a project's deal holds its Bid
+        // budget now), and no screen reads it from the list.
+        .select('id, title, status, status_tag, updated_at, budget_currency, client_name, folder_root, cover_image_url' + privateCol + epochCol);
       if (personal) list = list.is('personal_owner_id', null);
       return unwrap(await list.order('updated_at', { ascending: false }));
     },
