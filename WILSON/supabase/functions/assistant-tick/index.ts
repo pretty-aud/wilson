@@ -4,8 +4,9 @@
 // (supabase/config.toml) and the ticket is checked in handler.ts.
 //
 // The work (../_shared/assistantTick/run.ts) reaches the database only
-// through the server-role functions of 0171, and Slack only through the
-// Slack port in slackPort.ts.
+// through the server-role functions of 0171 and 0172, Slack only through the
+// Slack port in slackPort.ts, and the model only through laterPorts.ts
+// (no tools, a record line first).
 // =============================================================================
 
 import { serviceClient } from '../_shared/adminGuard.ts'
@@ -13,6 +14,8 @@ import { isRateLimited } from '../_shared/rateLimit.ts'
 import { clientAddress } from '../_shared/gatewayShapes.ts'
 import { tickDb, type RpcClient } from '../_shared/assistantTick/db.ts'
 import { runTick } from '../_shared/assistantTick/run.ts'
+import { MODEL_CALLS_PER_TICK, refreshMemory, writeNextSteps, type LaterDeps } from '../_shared/assistantTick/later.ts'
+import { laterBooks, laterDb, laterModel } from './laterPorts.ts'
 import { handleTick } from './handler.ts'
 import { tickSlack } from './slackPort.ts'
 
@@ -34,11 +37,22 @@ Deno.serve((req: Request) => {
       if (runtime?.waitUntil) runtime.waitUntil(p)
       else p.catch(() => {})
     },
-    work: () => runTick({
-      db: tickDb(admin as unknown as RpcClient),
-      slack: tickSlack(admin),
-      now: () => new Date(),
-      log: (line) => console.log(line),
-    }),
+    work: () => {
+      const rpc = admin as unknown as RpcClient
+      const log = (line: string) => console.log(line)
+      const later: LaterDeps = { db: laterDb(rpc), model: laterModel(admin), books: laterBooks(admin), log }
+      // One allowance of model calls for the whole tick, every company together.
+      const allowance = { left: MODEL_CALLS_PER_TICK }
+      return runTick({
+        db: tickDb(rpc),
+        slack: tickSlack(admin),
+        now: () => new Date(),
+        extra: [
+          { name: 'memory', run: (company, now) => refreshMemory(later, company, now, allowance) },
+          { name: 'next_steps', run: (company, now) => writeNextSteps(later, company, now, allowance) },
+        ],
+        log,
+      })
+    },
   })
 })
