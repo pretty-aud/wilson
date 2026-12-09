@@ -21,7 +21,7 @@
 -- One transaction, re-runnable, no enum. Suite 141_sales_gates.sql.
 -- =============================================================================
 
-SET LOCAL lock_timeout = '5s';
+SET LOCAL lock_timeout = '4s';
 
 -- §0 Pre-flight -----------------------------------------------------------------
 DO $$
