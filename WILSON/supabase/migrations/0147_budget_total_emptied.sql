@@ -2,9 +2,12 @@
 -- 0147_budget_total_emptied.sql — the assistant, clients and Pipeline, step I: the old Budget amount leaves the project
 -- row once its deal holds it.
 --
--- NOT PAST WILSON-DEV UNTIL SHE ANSWERS. This file changes existing values. Amendments B.6: on wilson-dev it needs no
--- new go; on staging and production it waits for her yes. It also waits there for an app build that no longer reads or
--- writes projects.budget_total (build 3's; an older build's write of an amount to a project is refused, §3).
+-- APPLIED ON NO DATABASE. It goes to wilson-dev, and anywhere else, only on the owner's word after she answers whether
+-- the old Budget amount becomes the bid budget (the controller's ruling of 2026-12-09, 11:45 UTC). It is the first step
+-- that takes something away: it empties a column the released app reads, and its guard refuses that app's save of an
+-- amount (§3). It also waits for an app build that no longer reads or writes projects.budget_total (build 3's). Until
+-- then CI applies it to its own clean database at every push. A dry run on wilson-dev, rolled back: 0 copied, 4
+-- emptied and kept, 0 left alone, 0 personal spaces; projects held 3.3 s.
 --
 -- WHY. projects.budget_total ("Budget total") is money that every member of a project can read. Step D (0143) copied
 -- it into the project's deal as the bid budget; the deal follows the money rule. This file takes it off the row where
