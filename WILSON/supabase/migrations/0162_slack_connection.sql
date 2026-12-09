@@ -51,11 +51,13 @@
 -- ── 0. Pre-flight ────────────────────────────────────────────────────────────
 -- The new tables lock nobody, but their foreign keys take a short SHARE ROW
 -- EXCLUSIVE lock on workspaces and workspace_members until the transaction
--- ends: wait at most four seconds for it, and refuse rather than queue (a
--- refusal is safe: run the file again).
+-- ends (writes to those two wait; reads do not). Both are taken first, in one
+-- statement, with NOWAIT: all at once or a refusal in milliseconds holding
+-- nothing (a refusal is safe: wait ten seconds and run the file again).
 DO $preflight$
 BEGIN
   SET LOCAL lock_timeout = '4s';
+  LOCK TABLE public.workspaces, public.workspace_members IN SHARE ROW EXCLUSIVE MODE NOWAIT;
   IF to_regprocedure('public.custom_access_token_hook(jsonb)') IS NULL
      OR to_regprocedure('public.has_active_membership(uuid)') IS NULL
      OR to_regprocedure('public.is_live_workspace_admin(uuid)') IS NULL
