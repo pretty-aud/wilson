@@ -15,7 +15,6 @@ import {
   chatFileWords,
   chatFileRefusal,
   chatFilesRefusal,
-  chatFilesToRead,
   cutChatText,
   chatFilePath,
   parseChatFilePath,
@@ -57,7 +56,7 @@ describe('the sentences', () => {
     expect(w.wrongKind('plan.zip')).toBe('plan.zip is not a PDF, an image (PNG, JPEG, GIF or WebP) or a text file.')
     expect(w.tooLarge('reel.pdf')).toBe('reel.pdf is over 30 MB.')
     expect(w.imageTooLarge('still.png')).toBe('still.png is over 7 MB, the limit for an image.')
-    expect(w.tooMany).toBe('Only the newest five files of a conversation are read.')
+    expect(w.tooMany).toBe('At most five files can go with one message.')
     expect(w.tooMuch).toBe('These files are over 60 MB together.')
     expect(w.textCut).toBe('first 400,000 characters')
     expect(w.signedOut).toBe('Sign in to your workspace to attach files.')
@@ -68,14 +67,14 @@ describe('the sentences', () => {
     const w = chatFileWords(double)
     expect(w.tooLarge('reel.pdf')).toBe('reel.pdf is over 12 MB.')
     expect(w.imageTooLarge('still.png')).toBe('still.png is over 3 MB, the limit for an image.')
-    expect(w.tooMany).toBe('Only the newest three files of a conversation are read.')
+    expect(w.tooMany).toBe('At most three files can go with one message.')
     expect(w.tooMuch).toBe('These files are over 20 MB together.')
     expect(w.textCut).toBe('first 1,500 characters')
     expect(chatFileRefusal({ name: 'a.pdf', size: 13 * MB }, double)?.message).toBe('a.pdf is over 12 MB.')
     expect(chatFileRefusal({ name: 'a.pdf', size: 13 * MB })).toBeNull()
     expect(chatFilesRefusal([1, 2, 3, 4].map(() => ({ size: 1 })), double)?.code).toBe('too_many')
     expect(cutChatText('x'.repeat(2000), double).text).toHaveLength(1500)
-    expect(chatFileWords({ ...double, files: 12 }).tooMany).toBe('Only the newest 12 files of a conversation are read.')
+    expect(chatFileWords({ ...double, files: 12 }).tooMany).toBe('At most 12 files can go with one message.')
   })
 })
 
@@ -134,21 +133,11 @@ describe('one file', () => {
 })
 
 describe('several files', () => {
-  it('more than five, or over 60 MB together, may not go in one message', () => {
+  it('more than five, or over 60 MB together, may not go with one message', () => {
     expect(chatFilesRefusal([1, 2, 3, 4, 5].map(() => ({ size: MB })))).toBeNull()
     expect(chatFilesRefusal([1, 2, 3, 4, 5, 6].map(() => ({ size: MB })))?.code).toBe('too_many')
     expect(chatFilesRefusal([{ size: 30 * MB }, { size: 30 * MB }])).toBeNull()
     expect(chatFilesRefusal([{ size: 30 * MB }, { size: 30 * MB }, { size: 1 }])?.message).toBe('These files are over 60 MB together.')
-  })
-
-  it('a turn reads the newest five, within 60 MB, oldest first', () => {
-    const files = [1, 2, 3, 4, 5, 6, 7].map((n) => ({ id: n, size: MB }))
-    expect(chatFilesToRead(files).map((f) => f.id)).toEqual([3, 4, 5, 6, 7])
-    const big = [{ id: 'a', size: 5 * MB }, { id: 'b', size: 30 * MB }, { id: 'c', size: 30 * MB }, { id: 'd', size: 1 }]
-    expect(chatFilesToRead(big).map((f) => f.id)).toEqual(['c', 'd']) // b would pass 60 MB; a older still is not reached
-    const fits = [{ id: 'a', size: 25 * MB }, { id: 'b', size: 30 * MB }, { id: 'c', size: 20 * MB }, { id: 'd', size: 1 }]
-    expect(chatFilesToRead(fits).map((f) => f.id)).toEqual(['b', 'c', 'd'])
-    expect(chatFilesToRead([])).toEqual([])
   })
 })
 
