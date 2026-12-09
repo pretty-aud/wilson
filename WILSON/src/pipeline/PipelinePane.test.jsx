@@ -94,3 +94,44 @@ describe('wilson:open-item: the client or project on screen', () => {
     await waitFor(() => expect(items).toEqual([{ kind: 'projects', id: 'p-1' }, null]))
   })
 })
+
+describe('closing a panel: a visible Close, and focus back where it was opened from', () => {
+  // A pointer's click focuses the button it lands on; fireEvent.click alone
+  // does not, so each press here focuses first, as the app's would.
+  const press = (button) => { button.focus(); fireEvent.click(button) }
+  const openFromTable = async () => {
+    press(await screen.findByRole('button', { name: 'Acme' }))
+    await screen.findByRole('complementary', { name: 'Client Acme' })
+  }
+
+  it('the client\'s panel: Close closes it, and the client\'s name in the table has focus again', async () => {
+    render(<PipelineDataProvider value={world()}><PipelinePane shown /></PipelineDataProvider>)
+    await openFromTable()
+    const close = screen.getByRole('button', { name: 'Close' })
+    press(close)
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Client Acme' })).toBeNull())
+    expect(close.isConnected).toBe(false)
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Acme' }))
+  })
+
+  it('a project\'s panel opened from inside the client\'s: Close goes back to the name in the table', async () => {
+    render(<PipelineDataProvider value={world()}><PipelinePane shown /></PipelineDataProvider>)
+    await openFromTable()
+    press(await screen.findByRole('button', { name: 'Spring launch' }))
+    await screen.findByRole('complementary', { name: 'Project Spring launch' })
+    press(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('complementary')).toBeNull())
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Acme' }))
+  })
+
+  it('Escape closes it the same way, from a field inside the panel', async () => {
+    render(<PipelineDataProvider value={world()}><PipelinePane shown /></PipelineDataProvider>)
+    await openFromTable()
+    const panel = screen.getByRole('complementary', { name: 'Client Acme' })
+    panel.querySelector('input, button').focus()
+    expect(panel.contains(document.activeElement)).toBe(true)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Client Acme' })).toBeNull())
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Acme' }))
+  })
+})

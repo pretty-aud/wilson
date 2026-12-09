@@ -39,9 +39,30 @@ export default function PipelinePane({ shown = true }) {
   const [view, setView] = useState(VIEWS[0].id)
   const [panel, setPanel] = useState(null)
 
-  const openClient = useCallback((id, opts = {}) => { if (id) setPanel({ kind: 'client', id, focusName: !!opts.focusName }) }, [])
-  const openProject = useCallback((id) => { if (id) setPanel({ kind: 'project', id }) }, [])
-  const closePanel = useCallback(() => setPanel(null), [])
+  // What opened the first panel (a name in the table, a link): focus goes
+  // back there when the panel closes, by its Close button or by Escape. A
+  // panel opened from inside another keeps the first one's opener.
+  const openerRef = useRef(null)
+  const rememberOpener = () => {
+    const el = typeof document !== 'undefined' ? document.activeElement : null
+    if (el && el !== document.body && !el.closest?.('.ui-drawer')) openerRef.current = el
+  }
+  const openClient = useCallback((id, opts = {}) => {
+    if (!id) return
+    rememberOpener()
+    setPanel({ kind: 'client', id, focusName: !!opts.focusName })
+  }, [])
+  const openProject = useCallback((id) => {
+    if (!id) return
+    rememberOpener()
+    setPanel({ kind: 'project', id })
+  }, [])
+  const closePanel = useCallback(() => {
+    const el = openerRef.current
+    openerRef.current = null
+    setPanel(null)
+    if (el?.isConnected) el.focus({ preventScroll: true })
+  }, [])
   const panels = useMemo(() => ({ openClient, openProject, closePanel }), [openClient, openProject, closePanel])
 
   // A request from elsewhere (openPipeline): its view, then its panel.
