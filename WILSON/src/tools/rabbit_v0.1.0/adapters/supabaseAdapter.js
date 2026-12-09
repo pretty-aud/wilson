@@ -3717,7 +3717,11 @@ export function supabaseAdapter() {
     // for a live admin (projects_without_team refuses anyone else with 42501).
     async listProjectsWithoutTeam() {
       const client = await requireClient();
-      return unwrap(await client.rpc('projects_without_team')) || [];
+      const res = await client.rpc('projects_without_team');
+      // A cloud without 0150 has no such function: null, "not on this cloud",
+      // read before unwrap, which keeps only the message.
+      if (res?.error && (res.error.code === 'PGRST202' || res.error.code === '42883')) return null;
+      return unwrap(res) || [];
     },
     tableViewsLoadError() {
       return tableViewsLoadErrorText;

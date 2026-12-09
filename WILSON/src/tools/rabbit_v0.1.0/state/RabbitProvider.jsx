@@ -1147,12 +1147,14 @@ export function RabbitProvider({ children }) {
       const rows = rowsRes.status === 'fulfilled' ? rowsRes.value : null;
       setProjectMembers(Array.isArray(rows) ? rows : []);
       // Build 6 (0151): only a roster that was READ counts as arrived. A failed
-      // read leaves the gates loading (they fail open, Session 23); it must
+      // read, the first or a re-read after a seat changed, marks the roster
+      // unread, so the gates are loading (they fail open, Session 23); it must
       // never read as "no team", which since 0151 greys every write.
-      if (Array.isArray(rows)) setRosterReadFor(activeProjectId);
+      setRosterReadFor(Array.isArray(rows) ? activeProjectId : null);
     } catch {
       if (rosterMountedRef.current && seq === rosterReqSeqRef.current) {
         setProjectMembers([]);
+        setRosterReadFor(null);
       }
     }
   }, [adapterMode, activeProjectId]);
