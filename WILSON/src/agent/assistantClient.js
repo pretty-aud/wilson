@@ -7,12 +7,20 @@
 // on this computer; the answer is one JSON object per line, ending in exactly
 // one `done` line.
 //
-// `call` is callEdgeFunction unless a test gives a fake server.
+// `call` is callEdgeFunction unless a test gives a fake server; on the dev
+// fixtures (dev builds only) it is the canned assistant
+// (the fixtures' assistantFixtures.js), which asks no model.
 // =============================================================================
 
 import { callEdgeFunction } from '../cloud/edgeFunctions'
+import { devFixtures, devFixturesActive } from '../dev/devFixtures'
 
 export const ASSISTANT_FUNCTION = 'assistant-chat'
+
+// Dev fixtures (dev builds only): the canned assistant answers in place of the server. With the fixtures on and
+// no canned assistant (they failed to load) nothing is sent: the road is on there only for the canned one.
+const noServer = async () => ({ ok: false, status: 0, code: 'network', data: null, words: null })
+const serverCall = () => (import.meta.env.DEV && devFixtures()?.assistant?.call) || (import.meta.env.DEV && devFixturesActive() ? noServer : callEdgeFunction)
 
 /** The browser waits this long for a turn's last line (the server stops itself well before). */
 export const TURN_WAIT_MS = 10 * 60 * 1000
@@ -89,7 +97,7 @@ async function readLines(res, onLine, signal) {
  * carried one). A done line that arrived is the answer even if the connection
  * breaks after it. `onStep` sees each tool step.
  */
-export async function sendTurn(body, { signal, onStep, call = callEdgeFunction } = {}) {
+export async function sendTurn(body, { signal, onStep, call = serverCall() } = {}) {
   let done = null
   let turnId = null
   const stop = new AbortController()
@@ -137,7 +145,7 @@ export async function sendTurn(body, { signal, onStep, call = callEdgeFunction }
  * Take back one turn, with one call. Answers { ok: true, data } with the
  * server's { turn, undone, kept, text }, or { ok: false, code, message }.
  */
-export async function undoTurn(turn, { call = callEdgeFunction } = {}) {
+export async function undoTurn(turn, { call = serverCall() } = {}) {
   const r = await call(ASSISTANT_FUNCTION, { action: 'undo', turn }, { timeoutMs: UNDO_WAIT_MS })
   if (r?.ok && r.data && typeof r.data === 'object') return { ok: true, data: r.data }
   const code = typeof r?.data?.error === 'string' ? r.data.error : (r?.code || 'network')
