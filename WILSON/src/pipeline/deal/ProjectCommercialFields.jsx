@@ -26,6 +26,7 @@ import { DealMoney } from './DealMoney'
 import { LinksEditor } from './LinksEditor'
 import { CLIENT_STAGE_REASON, LINKS_REASON, moneyReason } from './useMoneyAccess'
 import { useProjectSales } from './useProjectSales'
+import { useProjectLive } from './useProjectLive'
 import '../pipeline.css'
 
 const STAGE_OPTIONS = STAGES.map(s => ({ value: s, label: STAGE_LABEL[s], tone: STAGE_TONE[s] }))
@@ -56,9 +57,14 @@ export function ProjectCommercialFields({ projectId, money, currency = 'USD', ra
     }
   }
 
+  // The Pipeline pane hands its numbers in; elsewhere (Resources > Projects,
+  // the Control panel) the card listens for its own project.
+  const projectLive = useProjectLive(live ? null : projectId)
+  const counts = live || projectLive
+
   if (status === 'unavailable') return null
   const stage = sales?.sales_stage || null
-  const own = (table) => (live ? live[table] || 0 : 0)
+  const own = (table) => counts[table] || 0
   return (
     <div className="pipe-commercial">
       {status === 'failed' ? (

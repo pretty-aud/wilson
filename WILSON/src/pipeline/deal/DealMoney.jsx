@@ -27,6 +27,17 @@ import { paymentBar } from './paymentFigures'
 
 const toDraft = (v) => (v == null ? '' : String(v))
 
+export const PAID_AHEAD_WORDS = 'A payment is marked paid on the day it was paid: today or a day before.'
+
+/** The person's own today (YYYY-MM-DD), in their time zone. */
+function todayIn(clock) {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: clock?.timeZone || undefined, year: 'numeric', month: '2-digit', day: '2-digit' }).format(clock?.now ?? new Date())
+  } catch {
+    return new Date().toISOString().slice(0, 10)
+  }
+}
+
 /** A number typed in place: saved on Enter or leaving the field; Escape puts it back. */
 function NumberField({ label, hint = null, value, onSave, max = null, integer = false, suffix = null }) {
   const [draft, setDraft] = useState(toDraft(value))
@@ -58,7 +69,7 @@ function NumberField({ label, hint = null, value, onSave, max = null, integer = 
 }
 
 /** A payment's date, saved on Enter or leaving it; emptied, it is no date. */
-function PaymentDate({ value, onSave, label }) {
+function PaymentDate({ value, onSave, label, max = undefined }) {
   const [draft, setDraft] = useState(toDraft(value))
   const [editing, setEditing] = useState(false)
   useEffect(() => { if (!editing) setDraft(toDraft(value)) }, [value, editing])
@@ -67,7 +78,7 @@ function PaymentDate({ value, onSave, label }) {
     if (next !== (value || null)) onSave(next)
   }
   return (
-    <Input type="date" size="sm" value={draft} onChange={setDraft} aria-label={label}
+    <Input type="date" size="sm" value={draft} onChange={setDraft} aria-label={label} max={max}
       onFocus={() => setEditing(true)} onBlur={() => setEditing(false)} onCommit={commit} />
   )
 }
@@ -112,6 +123,7 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
   const [deal, setDeal] = useState({ status: 'loading', row: null, error: null })
   const [pays, setPays] = useState({ status: 'loading', rows: [], error: null })
   const money = (v) => moneyText(v, currency)
+  const today = todayIn(clock)
 
   // The figures as the server last answered them: a refused edit goes back to
   // these, never to another edit's figure that was itself never saved.
@@ -165,6 +177,9 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
   async function savePayment(row, key, value) {
     const slot = `payment:${row.id}:${key}`
     clear(slot)
+    // Paid is a day that has come: a date ahead would read as paid and
+    // overdue at once (the calculations count a payment from its paid date).
+    if (key === 'paid_on' && value && value > today) { say(slot, PAID_AHEAD_WORDS); return }
     setPayment(row.id, r => ({ ...r, [key]: value }))
     try {
       const saved = await data.updatePayment(row.id, { [key]: value })
@@ -302,7 +317,7 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
                         <PaymentDate value={row.invoiced_on} label={`Invoice date of ${name}`} onSave={(v) => savePayment(row, 'invoiced_on', v)} />
                       </Field>
                       <Field label={FIELD_LABEL.paid_on}>
-                        <PaymentDate value={row.paid_on} label={`Paid date of ${name}`} onSave={(v) => savePayment(row, 'paid_on', v)} />
+                        <PaymentDate value={row.paid_on} label={`Paid date of ${name}`} max={today} onSave={(v) => savePayment(row, 'paid_on', v)} />
                       </Field>
                     </div>
                   </li>

@@ -98,6 +98,50 @@ export function createPipelineData({ getClient }) {
     return out
   }
 
+  // The live channels, one per company (subscribePipeline below).
+  const channels = new Map()
+
+  // The company's private pipeline topic: ids only; answers its stop.
+  function openChannel(workspaceId, onEvent) {
+    let stopped = false
+    let channel = null
+    let client = null
+    ;(async () => {
+      try {
+        client = await getClient()
+      } catch {
+        return
+      }
+      if (!client || stopped || !workspaceId) return
+      // A private channel is authorized with the person's token.
+      try { await client.realtime.setAuth() } catch { /* the join says so */ }
+      if (stopped) return
+      channel = client.channel(`rabbit:pipeline:${workspaceId}`, { config: { private: true } })
+      for (const op of ['INSERT', 'UPDATE', 'DELETE']) {
+        channel.on('broadcast', { event: op }, (msg) => {
+          const p = msg?.payload
+          if (!p || typeof p.table !== 'string') return
+          const rec = p.record || p.old_record || {}
+          onEvent({
+            table: p.table,
+            op: p.operation || op,
+            id: rec.id ?? null,
+            clientId: rec.client_id ?? null,
+            projectId: rec.project_id ?? null,
+          })
+        })
+      }
+      channel.subscribe()
+    })()
+    return () => {
+      stopped = true
+      if (channel) {
+        try { channel.unsubscribe() } catch { /* already down */ }
+        try { client?.removeChannel?.(channel) } catch { /* already gone */ }
+      }
+    }
+  }
+
   async function rpc(name, args, context) {
     const client = await db()
     const { data, error } = await client.rpc(name, args)
@@ -234,6 +278,19 @@ export function createPipelineData({ getClient }) {
     async listClientProjects(clientId) {
       const client = await db()
       return rows(client.from('projects').select(PROJECT_SALES_SELECT).eq('client_id', clientId).order('title'))
+    },
+
+    /**
+     * Every project's stage and client this person can open (not money):
+     * `{ [projectId]: { sales_stage, client_id, client_name } }`, for the
+     * read-only places (the Projects list, Summary's gallery cards).
+     */
+    async listProjectStages() {
+      const client = await db()
+      const list = await everyRow(() => client.from('projects').select('id, client_id, client_name, sales_stage').order('id'))
+      const out = {}
+      for (const p of list) out[p.id] = { sales_stage: p.sales_stage ?? null, client_id: p.client_id ?? null, client_name: p.client_name ?? null }
+      return out
     },
 
     /** How many projects each client has that this person can open: `{ [clientId]: n }`. */
@@ -420,41 +477,23 @@ export function createPipelineData({ getClient }) {
      * projectId })` for each change; answers the function that stops.
      */
     subscribePipeline(workspaceId, onEvent) {
-      let stopped = false
-      let channel = null
-      let client = null
-      ;(async () => {
-        try {
-          client = await getClient()
-        } catch {
-          return
-        }
-        if (!client || stopped || !workspaceId) return
-        // A private channel is authorized with the person's token.
-        try { await client.realtime.setAuth() } catch { /* the join says so */ }
-        if (stopped) return
-        channel = client.channel(`rabbit:pipeline:${workspaceId}`, { config: { private: true } })
-        for (const op of ['INSERT', 'UPDATE', 'DELETE']) {
-          channel.on('broadcast', { event: op }, (msg) => {
-            const p = msg?.payload
-            if (!p || typeof p.table !== 'string') return
-            const rec = p.record || p.old_record || {}
-            onEvent({
-              table: p.table,
-              op: p.operation || op,
-              id: rec.id ?? null,
-              clientId: rec.client_id ?? null,
-              projectId: rec.project_id ?? null,
-            })
-          })
-        }
-        channel.subscribe()
-      })()
+      if (!workspaceId || typeof onEvent !== 'function') return () => {}
+      // One channel per company for every listener: two joins of one topic
+      // on one socket close each other. The last listener to stop closes it.
+      let entry = channels.get(workspaceId)
+      if (!entry) {
+        entry = { listeners: new Set(), close: null }
+        channels.set(workspaceId, entry)
+        const shared = entry
+        entry.close = openChannel(workspaceId, (event) => { for (const l of [...shared.listeners]) l(event) })
+      }
+      entry.listeners.add(onEvent)
+      const mine = entry
       return () => {
-        stopped = true
-        if (channel) {
-          try { channel.unsubscribe() } catch { /* already down */ }
-          try { client?.removeChannel?.(channel) } catch { /* already gone */ }
+        mine.listeners.delete(onEvent)
+        if (mine.listeners.size === 0 && channels.get(workspaceId) === mine) {
+          channels.delete(workspaceId)
+          mine.close?.()
         }
       }
     },
@@ -465,7 +504,7 @@ export function createPipelineData({ getClient }) {
 export const PIPELINE_DATA_METHODS = Object.freeze([
   'canOpenPipeline', 'canAccessProjectDeal', 'listMyManagerSeats',
   'listClients', 'createClient', 'updateClient', 'trashClient', 'restoreClient', 'listTrashedClients', 'clientsFromProjectNames',
-  'getProjectSales', 'listClientProjects', 'countClientProjects', 'setProjectClient', 'setProjectStage',
+  'getProjectSales', 'listProjectStages', 'listClientProjects', 'countClientProjects', 'setProjectClient', 'setProjectStage',
   'getDeal', 'listDealsFor', 'listPipelineDeals', 'saveDeal',
   'listPayments', 'listPaymentsFor', 'addPayment', 'updatePayment', 'removePayment',
   'listLinks', 'addLink', 'updateLink', 'removeLink',

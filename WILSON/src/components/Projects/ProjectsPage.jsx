@@ -28,6 +28,7 @@ import { adapterSupportsWrites } from '../../tools/rabbit_v0.1.0/adapters'
 import { usePermissions } from '../../permissions/usePermissions'
 import { canOnProject } from '../../permissions/projectRoleMatrix'
 import { useMoneyAccess } from '../../pipeline/deal/useMoneyAccess'
+import { useProjectStages } from '../../pipeline/deal/useProjectStages'
 import { detectDocumentKind } from '../../tools/rabbit_v0.1.0/components/ProjectFilesTable'
 import { documentKindFor, NEW_ATTACHMENT_IS_CORE } from '../../tools/rabbit_v0.1.0/deckAttachments'
 import { isLegalFile, LEGAL_NOT_CORE_REASON } from '../../tools/rabbit_v0.1.0/fileTags'
@@ -76,6 +77,9 @@ export default function ProjectsPage({ onNavigate }) {
   const perms = usePermissions()
   const { can, offline } = perms
   const cloud = ctx?.adapterMode === 'supabase'
+  // Build 3: each project's stage and client, read-only in the list (not money).
+  // Keyed on the provider's own index (stable until the list changes).
+  const stages = useProjectStages(cloud, ctx?.projectsIndex)
   // S2 (RECONNECT_DESIGN.md §11.8): a sign-in held at an offline launch, on the cloud.
   const heldOffline = !!offline && cloud
   // 🚨 §6 #31 trap (f): gate on the adapter MODE, never on
@@ -679,6 +683,7 @@ export default function ProjectsPage({ onNavigate }) {
       projects={projects}
       offline={heldOffline}
       notice={<ProjectsWithoutTeamPanel />}
+      stages={stages}
       onCreate={canCreate && !heldOffline ? () => setView('create') : null}
       onOpen={handleOpen}
       onUpdateStatus={updateStatus}

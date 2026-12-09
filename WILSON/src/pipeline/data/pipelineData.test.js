@@ -152,6 +152,31 @@ describe('what a request sends', () => {
     expect(await data.listDealsFor([])).toEqual([])
   })
 
+  it('one live channel per company, shared by every listener; the last one to stop closes it', async () => {
+    const handlers = {}
+    const made = []
+    const removed = []
+    const channel = { on: (type, { event }, fn) => { handlers[event] = fn; return channel }, subscribe: () => channel, unsubscribe: () => {} }
+    const client = { realtime: { setAuth: async () => {} }, channel: (topic) => { made.push(topic); return channel }, removeChannel: (c) => removed.push(c) }
+    const data = createPipelineData({ getClient: async () => client })
+    const a = []
+    const b = []
+    const stopA = data.subscribePipeline('ws1', (e) => a.push(e))
+    const stopB = data.subscribePipeline('ws1', (e) => b.push(e))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(made).toEqual(['rabbit:pipeline:ws1'])
+    const deal = { payload: { table: 'project_deals', operation: 'UPDATE', record: { id: 'd1', project_id: 'p1' } } }
+    handlers.UPDATE(deal)
+    expect([a.length, b.length]).toEqual([1, 1])
+    expect(a[0]).toEqual({ table: 'project_deals', op: 'UPDATE', id: 'd1', clientId: null, projectId: 'p1' })
+    stopA()
+    expect(removed).toEqual([])
+    handlers.UPDATE(deal)
+    expect([a.length, b.length]).toEqual([1, 2])
+    stopB()
+    expect(removed).toHaveLength(1)
+  })
+
   it('a list longer than one answer is read whole, a page at a time, in one order', async () => {
     const page = (from) => Array.from({ length: from === 0 ? 1000 : 3 }, (_, i) => ({ id: `p${from + i}`, client_id: 'c1' }))
     const { data, log } = recording((q) => ({ data: page(op(q, 'range')[1]), error: null }))

@@ -55,7 +55,7 @@ const C = PIPELINE_IDS.clients
 const P = PIPELINE_IDS.projects
 
 /**
- * The dataset's people and projects in the shared fixture store: the six new
+ * The dataset's people and projects in the shared fixture store: the seven new
  * projects (with their seats; the Billboard teaser has none), Salt Hours'
  * client and stage, the person's seats by variant, the last change per
  * project, and one Salt Hours asset assigned to someone. Call after the
@@ -279,6 +279,11 @@ export function createPipelineFixtures({ store, userId, appRole, workspaceId, sa
     async getProjectSales(projectId) { const p = projectOf(projectId); return visibleProject(p) ? copy(sales(p)) : null },
     async listClientProjects(clientId) {
       return copy(projects().filter((p) => p.client_id === clientId).map(sales).sort((a, b) => fold(a.title).localeCompare(fold(b.title))))
+    },
+    async listProjectStages() {
+      const out = {}
+      for (const p of projects()) out[p.id] = { sales_stage: p.sales_stage ?? null, client_id: p.client_id ?? null, client_name: p.client_name ?? null }
+      return out
     },
     async countClientProjects() {
       const counts = {}

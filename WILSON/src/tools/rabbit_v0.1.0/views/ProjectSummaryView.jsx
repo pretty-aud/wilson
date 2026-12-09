@@ -48,6 +48,8 @@ import { AGENCY_DEFAULT_PCT, agencyPctOnSwitchOn } from '../../../components/Bud
 import { ClientField } from '../../../pipeline/deal/ClientField'
 import { ProjectCommercialFields } from '../../../pipeline/deal/ProjectCommercialFields'
 import { useMoneyAccess } from '../../../pipeline/deal/useMoneyAccess'
+import { useProjectStages } from '../../../pipeline/deal/useProjectStages'
+import { StageBadge } from '../../../pipeline/ui/StageBadge'
 import { readVersion, selectedVersionOf } from '../state/budgetVersionModel'
 // ProjectFilesTable, RelinkDialog and FileAuditDrawer left this view with the
 // two file sections (post-overhaul S4a, E1): the Files tab draws them now.
@@ -203,6 +205,8 @@ export default function ProjectSummaryView() {
       return bd - ad
     })
   }, [projectsIndex])
+  // Build 3: each card's stage and linked client, read-only, on the cloud (not money).
+  const stages = useProjectStages(ctx?.adapterMode === 'supabase', ctx?.projectsIndex)
 
   const variance = useMemo(
     () => ctx?.selectVarianceForProject?.() || { bid: 0, logged: 0, variance: 0 },
@@ -305,6 +309,7 @@ export default function ProjectSummaryView() {
                   <ProjectMiniCard
                     key={p.id}
                     project={p}
+                    stage={stages[p.id] || null}
                     active={p.id === activeProjectId}
                     onClick={() => setActiveProject?.(p.id)}
                   />
@@ -389,8 +394,9 @@ export default function ProjectSummaryView() {
                     {/* Client + type */}
                     <div className="flex items-center justify-between w-full">
                       <span className="text-dense truncate" style={{ color: 'var(--color-ink-3)' }}>
-                        {p.client_name || '—'}
+                        {(stages[p.id]?.client_name ?? p.client_name) || '—'}
                       </span>
+                      <StageBadge stage={stages[p.id]?.sales_stage ?? null} />
                       {pType && (
                         <span className="text-label uppercase flex-shrink-0" style={{ color: 'var(--color-ink-3)' }}>
                           {pType}
@@ -1272,7 +1278,7 @@ function SettingsNumberInput({ value, onChange, placeholder, min, max }) {
 }
 
 // ─── Project mini card (used by the gallery section) ───
-function ProjectMiniCard({ project, active, onClick }) {
+function ProjectMiniCard({ project, active, onClick, stage = null }) {
   const status = project.status || 'draft'
   return (
     <button
@@ -1290,6 +1296,12 @@ function ProjectMiniCard({ project, active, onClick }) {
         </span>
         <StatusBadge status={status} />
       </div>
+      {stage && (stage.client_name || stage.sales_stage) && (
+        <div className="flex items-center gap-2">
+          <span className="text-dense truncate" style={{ color: 'var(--color-ink-3)' }}>{stage.client_name || '—'}</span>
+          <StageBadge stage={stage.sales_stage} />
+        </div>
+      )}
       {project.description && (
         <p
           className="text-dense line-clamp-2"
