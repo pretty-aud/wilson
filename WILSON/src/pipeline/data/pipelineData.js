@@ -23,7 +23,7 @@
 // Cloud only: a project kept on a PC or in Drive has none of this.
 // =============================================================================
 
-import { pipelineError, refusedError, signedOutError } from './errors'
+import { pipelineError, refusedError, signedOutError, DUPLICATE_NEW_CLIENT_WORDS, DUPLICATE_CLIENT_WORDS } from './errors'
 import {
   CLIENT_FIELDS, LINK_FIELDS, DEAL_FIELDS, PAYMENT_FIELDS, VIEW_FIELDS,
   WORKSPACE_VIEW_TABLES, isStage, pickFields,
@@ -39,10 +39,9 @@ export const PROJECT_SALES_SELECT = 'id, title, status, client_id, client_name, 
 // project in the pipeline has a stage).
 export const PIPELINE_DEALS_SELECT = 'id, project_id, bid_budget, actual_budget, award_chance, projects!inner(id, title, status, sales_stage, client_id, client_name, budget_currency, start_date, end_date, project_type, created_at)'
 
-// A name another live client has (capitals and outer spaces ignored). A new
-// client's may be one this person cannot see: an admin links it for them.
-export const DUPLICATE_NEW_CLIENT_WORDS = 'A client with that name already exists. Ask an admin to link it to your project.'
-export const DUPLICATE_CLIENT_WORDS = 'A client with that name already exists.'
+// A name another live client has: the words are errors.js's (the dev
+// fixtures' stand-in says the same ones).
+export { DUPLICATE_NEW_CLIENT_WORDS, DUPLICATE_CLIENT_WORDS }
 const BAD_LINK = 'A link\'s address must start with http:// or https://.'
 
 /**

@@ -827,7 +827,12 @@ jobs:
   unit:
     name: Vitest (renderer units)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # 20, not the 10 this job was given when it held one suite: on the runner
+    # it now takes between six and ten minutes for the same tree, and a slow
+    # runner was cancelled at the limit mid-run (run 48307968862, 10m 16s; the
+    # eight runs before it on this branch's commits passed in 6m 8s to 9m 39s).
+    # A test that hangs still stops the job here.
+    timeout-minutes: 20
     # F12 (desktop-build C5): nothing this job runs starts Electron (vitest
     # reads the desktop's files as modules or as text; the lock harness is
     # plain Node), so `npm ci` skips Electron's own binary, about 100 MB a
