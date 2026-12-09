@@ -390,9 +390,10 @@ export default function AssistantSlackCards({ isActive, members }) {
               onChange={chooseLeads}
               placeholder="No leads channel"
               options={[
-                ...channels.map((c) => ({ value: c.slack_channel_id, label: `#${c.name}${c.is_private ? ' (private)' : ''}` })),
-                // A saved channel the last sync did not see still shows as chosen.
-                ...(leads?.channelId && !channels.some((c) => c.slack_channel_id === leads.channelId)
+                // Private channels only: the server refuses a public one, which anyone could join and read back later.
+                ...channels.filter((c) => c.is_private).map((c) => ({ value: c.slack_channel_id, label: `#${c.name} (private)` })),
+                // A saved channel the picker would not offer (the last sync did not see it, or it is public) still shows as chosen.
+                ...(leads?.channelId && !channels.some((c) => c.is_private && c.slack_channel_id === leads.channelId)
                   ? [{ value: leads.channelId, label: `#${leads.name || 'unknown channel'}` }] : []),
               ]}
               disabled={!!busy}

@@ -234,3 +234,15 @@ describe('the Leads channel card', () => {
     expect(await screen.findByText(/No channels yet\./)).toBeTruthy()
   })
 })
+
+describe('wave 3: the leads picker offers private channels only', () => {
+  it('a public channel is not offered; a saved public one still shows as chosen', async () => {
+    fake.answers.status = status({ leads: { channelId: 'C1', name: 'acme-leads', open: false, notAdmins: 0 } })
+    render(<AssistantSlackCards isActive />)
+    const pick = await screen.findByLabelText('Leads channel')
+    expect(pick.value).toBe('C1')
+    expect(screen.getByRole('option', { name: '#zenith-bids (private)' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: '#acme-leads (private)' })).toBeNull()
+    expect(screen.getAllByRole('option', { name: '#acme-leads' })).toHaveLength(1)
+  })
+})
