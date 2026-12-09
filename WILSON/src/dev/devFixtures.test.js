@@ -63,6 +63,8 @@ const SEAMS = [
   'lib/userState.js',
   'main.jsx',
   'permissions/usePermissions.js',
+  // The assistant's track, build 3: the Pipeline's data answers from the fixtures.
+  'pipeline/data/cloudPipelineData.js',
   // The assistant's track, build 5: the notes pages answer from the fixtures.
   'pipeline/notes/notesApi.js',
   'tools/otter_v0.3.1/adapters/index.js',
@@ -208,7 +210,10 @@ describe('the dev fixtures switch is gated on import.meta.env.DEV', () => {
       'tools/rabbit_v0.1.0/state/mentionTokens',
       // The assistant's track, build 5: the notes pages' in-memory store (memoryNotesApi.js, pure, no imports),
       // which saves only at the revision the writer started from, as note_save does.
-      'pipeline/notes/memoryNotesApi']
+      'pipeline/notes/memoryNotesApi',
+      // The assistant's track, build 3: the Pipeline's refusals in words (errors.js, pure, no imports),
+      // so the fixtures' stand-in refuses with the cloud module's own sentences.
+      'pipeline/data/errors']
     for (const f of devFiles.filter(inFixturesDir)) {
       const external = (read(f).match(/from '(\.\.\/){2,}[^']+'/g) || [])
         .map((m) => m.slice(6, -1).replace(/^(\.\.\/)+/, ''))
@@ -236,6 +241,8 @@ describe('the dev fixtures switch is gated on import.meta.env.DEV', () => {
     expect(importsSomething(read(join(SRC, 'tools/rabbit_v0.1.0/state/tableViewsModel.js')))).toBe(false)
     // The assistant's track, build 5, proven the same way: the notes pages' in-memory store imports nothing.
     expect(importsSomething(read(join(SRC, 'pipeline/notes/memoryNotesApi.js')))).toBe(false)
+    // The assistant's track, build 3, proven the same way: the Pipeline's refusals import nothing.
+    expect(importsSomething(read(join(SRC, 'pipeline/data/errors.js')))).toBe(false)
     // The FX2 loosening, proven the same way. VW1b (2026-10-17): taskItemsModel
     // imports assetTypes.js and only it (her Q-N1b sorts by an asset's own
     // type, in the Assets table's order), which imports nothing — so neither
