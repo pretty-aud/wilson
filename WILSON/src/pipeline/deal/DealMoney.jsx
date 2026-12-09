@@ -20,8 +20,10 @@ import { Badge, Button, Field, IconButton, Input, useOptionalToast } from '../..
 import { formatMoney } from '../../tools/rabbit_v0.1.0/components/CurrencyDisplay'
 import { usePipelineData } from '../data/PipelineDataContext'
 import { wordsOf } from '../data/errors'
-import { FIELD_HINT, FIELD_LABEL, OPEN_BID_STAGES } from '../data/fields'
-import { isOverdue, localToday, paymentBar, paymentTotals } from './paymentFigures'
+import { FIELD_HINT, FIELD_LABEL, isOpenBid } from '../data/fields'
+import { overBy, paymentState, paymentTotals } from '../../../supabase/functions/_shared/pipelineCompute.ts'
+import { useViewerClock } from '../viewerClock'
+import { paymentBar } from './paymentFigures'
 
 const toDraft = (v) => (v == null ? '' : String(v))
 
@@ -104,6 +106,8 @@ function PaymentInput({ value, onSave, type = 'text', label }) {
 export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFigures = null, refreshKey = 0 }) {
   const data = usePipelineData()
   const toast = useOptionalToast()
+  // Overdue and the totals are the calculations file's, on the person's own day.
+  const clock = useViewerClock()
   const [deal, setDeal] = useState({ status: 'loading', row: null, error: null })
   const [pays, setPays] = useState({ status: 'loading', rows: [], error: null })
   const [failure, setFailure] = useState(null)
@@ -188,14 +192,13 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
   const bid = deal.row?.bid_budget ?? null
   const actual = deal.row?.actual_budget ?? null
   const chance = deal.row?.award_chance ?? null
-  const open = OPEN_BID_STAGES.includes(stage)
-  const over = bid != null && actual != null && Number(actual) > Number(bid) ? Number(actual) - Number(bid) : 0
+  const open = isOpenBid(stage)
+  const over = overBy(bid, actual)
   const rabbitBid = rabbitFigures?.bid ?? null
   const rabbitActual = rabbitFigures?.actual ?? null
-  const today = localToday()
   const rows = [...pays.rows].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
-  const totals = paymentTotals(rows)
-  const bar = paymentBar(rows, bid)
+  const totals = paymentTotals(rows, clock)
+  const bar = paymentBar(totals, bid)
 
   return (
     <div className="pipe-deal">
@@ -232,7 +235,7 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
           </div>
         )}
       </div>
-      {over > 0 && <p className="pipe-over">Over by {money(over)}</p>}
+      {over != null && <p className="pipe-over">Over by {money(over)}</p>}
       {open && bid != null && chance != null && (
         <p className="pipe-muted">{money(bid)} at {chance}%</p>
       )}
@@ -265,7 +268,7 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
                     <span role="cell"><PaymentInput type="number" value={row.amount} label={`Amount of ${name}`} onSave={(v) => savePayment(row, 'amount', v)} /></span>
                     <span role="cell" className="pipe-pay-due">
                       <PaymentDate value={row.due} label={`Due date of ${name}`} onSave={(v) => savePayment(row, 'due', v)} />
-                      {isOverdue(row, today) && <Badge className="pipe-overdue">Overdue</Badge>}
+                      {paymentState(row, clock) === 'overdue' && <Badge className="pipe-overdue">Overdue</Badge>}
                     </span>
                     <span role="cell"><PaymentDate value={row.invoiced_on} label={`Invoice date of ${name}`} onSave={(v) => savePayment(row, 'invoiced_on', v)} /></span>
                     <span role="cell"><PaymentDate value={row.paid_on} label={`Paid date of ${name}`} onSave={(v) => savePayment(row, 'paid_on', v)} /></span>

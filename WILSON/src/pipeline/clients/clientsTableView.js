@@ -6,6 +6,11 @@
 //
 // Filters use the engine's two sets of conditions; no number conditions.
 // `created_at` sorts and has no column. The name is the fixed first column.
+//
+// The two revenue columns are money: the screen hands `revenueOf` only to a
+// person who may see some project's money, and without it they are not
+// fields at all (no label, no dash). Revenue is per currency, never added
+// across currencies; a sort compares a client's first currency's amount.
 // =============================================================================
 
 import { CHOICE_OPS, TEXT_OPS } from '../../tools/rabbit_v0.1.0/views/tableViews/tasksTableView'
@@ -15,7 +20,11 @@ import { timezoneLabel } from './timezones'
 export const CLIENTS_TABLE = 'clients'
 
 /** The table's columns in order; the name takes the room the others leave. */
-export function clientsTableColumns() {
+export function clientsTableColumns({ revenue = false } = {}) {
+  const money = revenue ? [
+    { key: 'revenue_total', label: 'Revenue total', width: '152px', numeric: true },
+    { key: 'revenue_ytd', label: 'Revenue YTD', width: '152px', numeric: true },
+  ] : []
   return [
     { key: 'name', label: FIELD_LABEL.name },
     { key: 'industry', label: FIELD_LABEL.industry, width: '168px' },
@@ -25,6 +34,7 @@ export function clientsTableColumns() {
     { key: 'hq_location', label: FIELD_LABEL.hq_location, width: '168px' },
     { key: 'timezone', label: FIELD_LABEL.timezone, width: '216px' },
     { key: 'projects', label: 'Projects', width: '96px', numeric: true },
+    ...money,
     { key: 'slack_channels', label: 'Slack channels', width: '168px' },
   ]
 }
@@ -36,9 +46,12 @@ const timeOf = (v) => { const t = Date.parse(v || ''); return Number.isFinite(t)
  * @param {object} p
  * @param {Array} p.rows               the clients on screen (for the choice filters' values)
  * @param {(row) => number} p.projectsOf  how many projects a client has
+ * @param {((row) => { revenueTotal: Array, revenueThisYear: Array })|null} [p.revenueOf]
+ *   a client's revenue (the calculations file's clientFigures), for a person who may see money; null: no revenue fields
  */
-export function clientsDescription({ rows = [], projectsOf = () => 0 } = {}) {
-  const columns = clientsTableColumns()
+export function clientsDescription({ rows = [], projectsOf = () => 0, revenueOf = null } = {}) {
+  const columns = clientsTableColumns({ revenue: !!revenueOf })
+  const firstAmount = (list) => (Array.isArray(list) && list.length ? Number(list[0].amount) || 0 : 0)
   const fields = [
     { key: 'name', label: FIELD_LABEL.name, filter: 'text', sortable: true },
     { key: 'industry', label: FIELD_LABEL.industry, filter: 'choice', sortable: true, groupable: true },
@@ -48,6 +61,10 @@ export function clientsDescription({ rows = [], projectsOf = () => 0 } = {}) {
     { key: 'hq_location', label: FIELD_LABEL.hq_location, filter: 'text', sortable: true, groupable: true },
     { key: 'timezone', label: FIELD_LABEL.timezone, filter: 'choice', sortable: true, groupable: true },
     { key: 'projects', label: 'Projects', sortable: true },
+    ...(revenueOf ? [
+      { key: 'revenue_total', label: 'Revenue total', sortable: true },
+      { key: 'revenue_ytd', label: 'Revenue YTD', sortable: true },
+    ] : []),
     { key: 'slack_channels', label: 'Slack channels' },
     { key: 'created_at', label: 'Created', sortable: true, column: false },
   ].map(f => Object.freeze({ column: true, ...f }))
@@ -55,6 +72,8 @@ export function clientsDescription({ rows = [], projectsOf = () => 0 } = {}) {
 
   function valuesOf(row, key) {
     if (key === 'projects') return [projectsOf(row)]
+    if (key === 'revenue_total' && revenueOf) return [firstAmount(revenueOf(row).revenueTotal)]
+    if (key === 'revenue_ytd' && revenueOf) return [firstAmount(revenueOf(row).revenueThisYear)]
     if (key === 'slack_channels') return []
     const v = row?.[key]
     return v == null || v === '' ? [] : [v]
@@ -63,6 +82,8 @@ export function clientsDescription({ rows = [], projectsOf = () => 0 } = {}) {
   // Text case ignored, a missing value first going up; projects as numbers.
   function compare(key, a, b) {
     if (key === 'projects') return projectsOf(a) - projectsOf(b)
+    if (key === 'revenue_total' && revenueOf) return firstAmount(revenueOf(a).revenueTotal) - firstAmount(revenueOf(b).revenueTotal)
+    if (key === 'revenue_ytd' && revenueOf) return firstAmount(revenueOf(a).revenueThisYear) - firstAmount(revenueOf(b).revenueThisYear)
     if (key === 'created_at') return timeOf(a?.created_at) - timeOf(b?.created_at)
     return ORDER.compare(String(a?.[key] ?? ''), String(b?.[key] ?? ''))
   }

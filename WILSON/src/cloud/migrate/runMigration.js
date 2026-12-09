@@ -55,7 +55,7 @@ import {
 // keys need — pure, beside this file as the bins' part is. M2 (night 4):
 // part 2's rows, the receipts, and the record of what each run carried.
 import {
-  projectRowForCloud, projectLeftAtHome, milestoneRowForCloud, COMMENT_TARGETS, commentRowForCloud,
+  projectRowForCloud, projectLeftAtHome, projectBidBudget, milestoneRowForCloud, COMMENT_TARGETS, commentRowForCloud,
   isArchived, shotListRowForCloud, shotListItemRowForCloud, editRowForCloud, listLabel, itemsInListOrder,
   editsParentsFirst, foldersParentsFirst, folderRowForCloud, folderDecision, cloudFolderIndex, desktopFolderOfFile, cloudHomeOfFile, fileLeavesLockedFolder, invoicesFolderOf, INVOICES_FOLDER_PATH,
   budgetVersionRowForCloud, budgetLineRowForCloud, budgetActualRowForCloud, expenseRowForCloud, rateOverrideRowForCloud,
@@ -130,6 +130,10 @@ export const STATUS_NOT_IN_CLOUD = (n, statuses) => `${plural(n, 'project')} ${n
 // room, an unreadable date, a person that is no id) is left out; said, in
 // the project settings' own words, for a project that arrives.
 export const VALUES_NOT_IN_CLOUD = (n, words) => `${plural(n, 'project')} ${n === 1 ? 'has a value' : 'have values'} the cloud cannot hold (${words.join(', ')}): left out, so the field is empty or at the cloud's default`
+// The old Budget amount goes to the new project's deal as its bid budget; one
+// the cloud could not take (refused, a deal table this cloud does not have,
+// or a number its column cannot hold) is said with the amount to type.
+export const BID_BUDGET_NOT_CARRIED = (project, amount, currency) => `The Budget amount of ${project}, ${amount} ${currency}, could not be carried over. Type it as the bid budget.`
 export const KEY_DATES_PHASE_LET_GO = (n) => `${plural(n, 'key date')} ${n === 1 ? 'arrives' : 'arrive'} without ${n === 1 ? 'its' : 'their'} phase: removed on this computer, in the cloud's trash, or not this project's there`
 export const EDITS_CHAIN_TAKEN = (n) => `${plural(n, 'edit')} not carried: the shot list's one chain of edits already has an edit in ${n === 1 ? 'its' : 'their'} place (made in the cloud since, or a second chain an older version kept on this computer), and an edit cannot be moved`
 export const FILE_LINKS_LET_GO = (n) => `${plural(n, 'link')} of a file to a row removed on this computer, in the cloud's trash, or not this project's there let go`
@@ -733,6 +737,9 @@ function makeReport() {
     // again (the record, `recordKept` false when this computer could not
     // keep it).
     moneyLeft: { projects: 0, rows: 0, receipts: 0 },
+    // The old Budget amount, carried into each arriving project's deal as its
+    // bid budget (`carried`); one that could not be is an error line, in words.
+    bidBudgets: { carried: 0, notCarried: 0 },
     rowLinksLetGo: 0,
     setAside: 0,
     removed: { byTable: {}, rows: [] },
@@ -995,6 +1002,28 @@ export async function runMigration({ workspaceId, dryRun = false, onProgress, lo
       for (const w of home.values) v[w] = (v[w] || 0) + 1
       note(`  ${VALUES_NOT_IN_CLOUD(1, home.values)}`)
     }
+  }
+  // The old Budget amount (money) goes to an arriving project's deal as its
+  // bid budget, never to its row. The project arrives whatever the deal
+  // answers; one it could not take is said, with the amount to type.
+  const carryBidBudget = async (project, projectId) => {
+    const bid = projectBidBudget(project)
+    if (!bid) return
+    if (bid.amount != null) {
+      let refused = true
+      try {
+        const { error } = await supabase.from('project_deals').insert({ project_id: projectId, bid_budget: bid.amount })
+        refused = !!error
+      } catch { /* refused */ }
+      if (!refused) { report.bidBudgets.carried++; return }
+    }
+    report.bidBudgets.notCarried++
+    const amount = bid.amount != null ? new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(bid.amount) : bid.typed
+    const name = named(project?.title) ? String(project.title).trim() : 'Untitled Project'
+    const currency = named(project?.budget_currency) ? String(project.budget_currency).trim().toUpperCase() : 'USD'
+    const words = BID_BUDGET_NOT_CARRIED(name, amount, currency)
+    report.errors.push({ scope: 'bid_budget', projectId, message: words })
+    note(`  ${words}`)
   }
   // Whether the project is in the cloud already: `{ there, ours }` — `ours`,
   // in this workspace (M2 review round 1: a project's id another workspace
@@ -3131,6 +3160,7 @@ export async function runMigration({ workspaceId, dryRun = false, onProgress, lo
     }
     countProjectLeftAtHome(bundle, arriving, statusRefused)
     projectsOurs.set(String(projectId), 'ours')
+    if (arriving) await carryBidBudget(bundle.project, projectId)
     // M3: a producer the map names on a project that arrives is seated by the
     // cloud as its manager (fn_projects_auto_staff — measured): named.
     if (arriving && people.userOf(bundle.project?.producer_id)) report.people.managersSeated.push(seatName(bundle.project.producer_id))
