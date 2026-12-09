@@ -5,10 +5,16 @@
 // The executor's own tests run on an in-memory WILSON (fakeWorld.js). This
 // suite runs the same kinds of statements on real Postgres, as real fixture
 // people, so the database's answers and the fake's cannot drift apart:
-//   * every column the field description names exists on its table;
+//   * every column the field description names exists on its table (an
+//     optional one only where this branch's migrations add it);
 //   * project_access_verdict answers each person as the executor reads it;
 //   * each person reads and changes each kind exactly as the database allows,
-//     today, and after build 6's reviewer rule (migration 0151: the suite reads whether it is recorded).
+//     today, and after build 6's reviewer rule (migration 0151: the suite reads
+//     whether can_write_production_items still has 0150's body, which 0150 pins).
+//
+// Clients and client links (0141) are not in this grid: their rules are 0141's
+// own suite. A project's changes are not in section C: its money and write
+// columns are section B's verdict.
 //
 // gridSuite.test.js fails when the committed suite is not what this writes;
 // ASSISTANT_GRID_WRITE=1 writes it.
@@ -59,9 +65,17 @@ const ITEM = {
 
 const q = (s) => `'${String(s).replace(/'/g, "''")}'`
 
+/** Optional columns (another build's) that this branch's migrations already add: 0141 and 0150. */
+export const ON_BRANCH = new Set([
+  'projects.sales_stage', 'projects.client_id',
+  'assets.assignee_id', 'scenes.assignee_id', 'shots.assignee_id', 'levels.assignee_id', 'experiences.assignee_id',
+])
+
 function columnsOf(kindName) {
   const kind = KINDS[kindName]
-  return Object.values(kind.fields).filter((f) => !f.side && !f.optional).map((f) => f.column)
+  return Object.values(kind.fields)
+    .filter((f) => !f.side && (!f.optional || ON_BRANCH.has(`${kindName}.${f.column}`)))
+    .map((f) => f.column)
 }
 
 export function gridSuiteSql() {
@@ -136,14 +150,18 @@ export function gridSuiteSql() {
 -- of people. Do not edit by hand: change the generator and run
 --   ASSISTANT_GRID_WRITE=1 npx vitest run src/cloud/assistant/gridSuite.test.js
 --
--- A. Every column the field description names exists on its table.
+-- A. Every column the field description names exists on its table (an
+--    optional one only where this branch's migrations add it: 0141, 0150).
 -- B. project_access_verdict answers each of the role table's people as the
 --    executor reads them: admin; company manager without and with the manager
 --    seat; a project's manager who is a basic user company-wide; reviewer;
 --    basic user (member seat); a member of another company.
--- C. Each person reads and changes each kind with the data layer's own
+-- C. Each person reads each kind, and changes each kind but projects (whose
+--    write and money columns are B's verdict), with the data layer's own
 --    statement shapes. A reviewer's change of the production kinds follows
---    build 6's rule once its migration 0151 is recorded (the suite reads it).
+--    build 6's rule once 0151 has restated can_write_production_items (the
+--    suite compares its body with the one 0150 pins). Clients and client
+--    links are 0141's own suite.
 -- =============================================================================
 
 BEGIN;
@@ -201,9 +219,11 @@ EXCEPTION WHEN insufficient_privilege THEN
   RETURN 'refused';
 END;
 $f$;
--- Whether build 6's reviewer rule (migration 0151) is recorded; read with the suite owner's rights.
-CREATE FUNCTION public.t165_after6() RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $f$
-  SELECT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '0151')
+-- Whether build 6's reviewer rule (migration 0151) is in force: 0151 restates
+-- can_write_production_items, so its body is no longer the one 0150 pins.
+CREATE FUNCTION public.t165_after6() RETURNS boolean LANGUAGE sql STABLE AS $f$
+  SELECT coalesce((SELECT md5(replace(prosrc, chr(13), '')) IS DISTINCT FROM '91499eba644de6058447af1f16a366d2'
+                     FROM pg_proc WHERE oid = to_regprocedure('public.can_write_production_items(uuid)')), false)
 $f$;
 GRANT EXECUTE ON FUNCTION public.t165_as(uuid, text, uuid), public.t165_n(text), public.t165_w(text), public.t165_after6() TO authenticated;
 

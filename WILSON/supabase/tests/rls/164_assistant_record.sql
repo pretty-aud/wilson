@@ -2,20 +2,23 @@
 -- 164_assistant_record.sql: the assistant's record and the request marks (0156).
 --
 -- A. Structure: row security enabled and forced; no foreign key (the record
---    outlives what it records); no client role writes; anon reads nothing.
+--    outlives what it records); no client role writes; anon reads nothing;
+--    no client role uses the id sequence; one policy (0157).
 -- B. Reading: a live admin of the company reads its rows and no other
 --    company's; a plain member reads none; an admin acting under another
 --    company's claims reads none; a demoted admin reads none at once (the
---    live membership row, not the token).
+--    live membership row, not the token); a company manager reads none.
 -- C. Writing: a member's own session cannot insert, change or delete; the
---    server can; the checks refuse a bad kind, a bad model id and a bad reason.
+--    server can insert and close a row, and cannot delete one or rewrite who
+--    or where (0157); the checks refuse a bad kind, a bad model id, a bad
+--    reason, and a tool list holding anything but names (0157).
 -- D. Marks: the headers when no setting is set; the settings when either is
 --    set; nothing when nothing is set or the headers are not JSON; anon may
 --    not call it.
 -- =============================================================================
 
 BEGIN;
-SELECT plan(25);
+SELECT plan(33);
 
 SELECT * FROM tests.rls_setup();
 
@@ -27,12 +30,16 @@ VALUES ('c1640000-0000-4000-8000-00000000000c', 'user_c164@test.local', crypt('t
         'authenticated', 'authenticated', '00000000-0000-0000-0000-000000000000', now(), now()),
        ('e1640000-0000-4000-8000-00000000000e', 'user_e164@test.local', crypt('testpw', gen_salt('bf')), now(),
         '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb,
+        'authenticated', 'authenticated', '00000000-0000-0000-0000-000000000000', now(), now()),
+       ('f1640000-0000-4000-8000-00000000000f', 'user_f164@test.local', crypt('testpw', gen_salt('bf')), now(),
+        '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb,
         'authenticated', 'authenticated', '00000000-0000-0000-0000-000000000000', now(), now())
 ON CONFLICT (id) DO NOTHING;
 -- A plain member of A, and a second admin of A so that the first may be demoted (a company keeps one admin).
 INSERT INTO public.workspace_members (workspace_id, user_id, app_role, username, display_name, is_active)
 VALUES ('11111111-1111-1111-1111-111111111111', 'c1640000-0000-4000-8000-00000000000c', 'user', 'user_c164', 'User C', true),
-       ('11111111-1111-1111-1111-111111111111', 'e1640000-0000-4000-8000-00000000000e', 'admin', 'user_e164', 'User E', true)
+       ('11111111-1111-1111-1111-111111111111', 'e1640000-0000-4000-8000-00000000000e', 'admin', 'user_e164', 'User E', true),
+       ('11111111-1111-1111-1111-111111111111', 'f1640000-0000-4000-8000-00000000000f', 'manager', 'user_f164', 'User F', true)
 ON CONFLICT (workspace_id, user_id) DO UPDATE SET is_active = true, app_role = EXCLUDED.app_role;
 
 -- Three rows written as the server writes them: two for company A, one for company B.
@@ -76,6 +83,13 @@ SELECT ok(NOT (has_table_privilege('authenticated', 'public.assistant_record', '
             OR has_table_privilege('authenticated', 'public.assistant_record', 'DELETE')),
           'A4: a member''s own session has no right to write the record');
 SELECT ok(NOT has_table_privilege('anon', 'public.assistant_record', 'SELECT'), 'A5: anon may not read the record');
+SELECT ok(NOT (has_sequence_privilege('authenticated', 'public.assistant_record_id_seq', 'USAGE')
+            OR has_sequence_privilege('authenticated', 'public.assistant_record_id_seq', 'SELECT')
+            OR has_sequence_privilege('authenticated', 'public.assistant_record_id_seq', 'UPDATE')
+            OR has_sequence_privilege('anon', 'public.assistant_record_id_seq', 'USAGE')),
+          'A6: no client role may use, read or set the record''s id sequence');
+SELECT is((SELECT count(*)::int FROM pg_policy WHERE polrelid = 'public.assistant_record'::regclass), 1,
+          'A7: the record has exactly its one read policy');
 
 -- ── B. Reading ────────────────────────────────────────────────────────────────
 
@@ -90,6 +104,8 @@ SELECT public.t164_as('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'admin', '22222222
 SELECT is(public.t164_count(), 0::bigint, 'B4: an admin of A under company B''s claims reads none');
 SELECT public.t164_as('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'admin', '22222222-2222-2222-2222-222222222222');
 SELECT is(public.t164_count(), 1::bigint, 'B5: a live admin of company B reads B''s one row');
+SELECT public.t164_as('f1640000-0000-4000-8000-00000000000f', 'manager');
+SELECT is(public.t164_count(), 0::bigint, 'B7: a company manager of A reads none: admins only');
 RESET ROLE;
 UPDATE public.workspace_members SET app_role = 'user'
  WHERE workspace_id = '11111111-1111-1111-1111-111111111111' AND user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -112,6 +128,15 @@ RESET ROLE;
 SET LOCAL ROLE service_role;
 SELECT is(public.t164_err($$INSERT INTO public.assistant_record (workspace_id, kind, surface, state) VALUES ('11111111-1111-1111-1111-111111111111', 'turn', 'app', 'done')$$),
           'no refusal', 'C4: the server writes the record');
+SELECT is(public.t164_err($$UPDATE public.assistant_record SET state = 'done', reason = 'files', classes = '{facts,money_sales}', tools = '{list_items,unknown}', input_tokens = 1, output_tokens = 1, updated_at = now() WHERE turn_id = 'a1640000-0000-4000-8000-000000000001'$$),
+          'no refusal', 'C8: the server closes a row (the closing columns)');
+SELECT is(public.t164_err($$DELETE FROM public.assistant_record$$), '42501', 'C9: the server cannot delete the record');
+SELECT is(public.t164_err($$UPDATE public.assistant_record SET workspace_id = '22222222-2222-2222-2222-222222222222'$$), '42501',
+          'C10: the server cannot rewrite whose record it is');
+SELECT is(public.t164_err($$INSERT INTO public.assistant_record (workspace_id, kind, surface, tools) VALUES ('11111111-1111-1111-1111-111111111111', 'turn', 'app', '{"Acme owes 81234"}')$$),
+          '23514', 'C11: a tool list holding anything but names is refused');
+SELECT is(public.t164_err($$INSERT INTO public.assistant_record (workspace_id, kind, surface, classes) VALUES ('11111111-1111-1111-1111-111111111111', 'turn', 'app', '{"facts,acme"}')$$),
+          '23514', 'C12: one element holding two names is refused');
 RESET ROLE;
 SELECT is(public.t164_err($$INSERT INTO public.assistant_record (workspace_id, kind, surface) VALUES ('11111111-1111-1111-1111-111111111111', 'chat', 'app')$$),
           '23514', 'C5: a kind outside the list is refused');
