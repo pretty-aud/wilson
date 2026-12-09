@@ -286,25 +286,42 @@ describe('loading, empty, error, and not on this server yet', () => {
     expect(tile('Bid pipeline')).toEqual({ value: '$0', delta: '0 open bids' })
   })
 
-  it('says a failed read in words, keeps nothing invented on screen, and reads again on Try again', async () => {
+  it('says a failed read in its own words, never the database text, and reads again on Try again', async () => {
     const fake = world()
-    fake.refuseNext('listPipelineDeals', { code: 'XX000', message: 'The deals could not be read.' })
+    fake.refuseNext('listPipelineDeals', { code: 'XX000', message: 'TypeError: Failed to fetch <html>' })
     show({ fake })
-    expect(await screen.findByText(/The deals could not be read\./)).toBeTruthy()
+    expect(await screen.findByText('The Pipeline could not be read.')).toBeTruthy()
+    expect(screen.queryByText(/Failed to fetch|html/)).toBeNull()
     expect(screen.queryByText('Active projects', { selector: '.ui-stat-label' })).toBeNull()
+    // Try again: the failure's words go while the read runs.
+    const held = fake.hold('listPipelineDeals')
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.queryByText(/could not be read/)).toBeNull())
+    held.release()
     await screen.findByText('Active projects', { selector: '.ui-stat-label' })
-    expect(screen.queryByText(/could not be read/)).toBeNull()
   })
 
-  it('keeps the last figures when a later read fails, and says they are from the last read', async () => {
+  it('asks the person to sign in when the session has ended, in the data module\'s own words', async () => {
+    const fake = world()
+    fake.refuseNext('listPipelineDeals', { code: 'signed_out', message: 'Sign in to your workspace to see clients and deals.' })
+    show({ fake })
+    expect(await screen.findByText('Sign in to your workspace to see clients and deals.')).toBeTruthy()
+  })
+
+  it('keeps the last figures when a later read fails, says they are from the last read, and keeps saying so while a live read runs', async () => {
     const fake = world()
     const view = show({ fake })
     await screen.findByText('Active projects', { selector: '.ui-stat-label' })
     fake.refuseNext('listPipelineDeals', { code: 'XX000', message: 'The connection dropped.' })
     view.update({ live: { project_deals: 1 } })
-    expect(await screen.findByText(/The connection dropped\. The figures below are from the last read\./, {}, { timeout: 2000 })).toBeTruthy()
+    expect(await screen.findByText('The Pipeline could not be read. The figures below are from the last read.', {}, { timeout: 2000 })).toBeTruthy()
     expect(tile('Bid pipeline').value).toBe('$80,000 · €50,000')
+    const held = fake.hold('listPipelineDeals')
+    view.update({ live: { project_deals: 2 } })
+    await waitFor(() => expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(3), { timeout: 2000 })
+    expect(screen.getByText('The Pipeline could not be read. The figures below are from the last read.')).toBeTruthy()
+    held.release()
+    await waitFor(() => expect(screen.queryByText(/could not be read/)).toBeNull())
   })
 
   it('says the Pipeline is not on this server yet when the deals table is missing', async () => {
@@ -337,8 +354,13 @@ describe('loading, empty, error, and not on this server yet', () => {
     fake.world.managerSeats.push('tour')
     fake.refuseNext('listPipelineDeals', { code: 'XX000', message: 'The deals could not be read.' })
     view.update({ live: { project_deals: 1 } })
-    expect(await screen.findByText(/The deals could not be read\./, {}, { timeout: 2000 })).toBeTruthy()
+    expect(await screen.findByText('The Pipeline could not be read.', {}, { timeout: 2000 })).toBeTruthy()
     expect(screen.queryByText('No projects of yours in the Pipeline')).toBeNull()
+    // Nothing is drawn but the failure: no tiles, no "from the last read", and no Recent activity (which reads history).
+    expect(screen.queryByText('Active projects', { selector: '.ui-stat-label' })).toBeNull()
+    expect(screen.queryByText(/from the last read/)).toBeNull()
+    expect(screen.queryByTestId('recent-activity')).toBeNull()
+    expect(screen.queryByText('You see the projects you manage.')).toBeNull()
   })
 
   it("writes another year's date without its weekday, so it fits the column", async () => {
@@ -491,6 +513,17 @@ describe('what a person can do from the Overview', () => {
     expect(week.queryByText('Call Sam at Acme about the spot')).toBeNull()
   })
 
+  it('lets go of a pressed reminder once a later read has landed: reopened elsewhere, it shows again', async () => {
+    // The database keeps listing it open (another window reopened it after the press).
+    const view = show({ reads: fakeReads({ myOpenReminders: REMINDERS }) })
+    const week = within(await screen.findByRole('region', { name: 'This week' }))
+    fireEvent.click(within((await week.findByText('Call Sam at Acme about the spot')).closest('li')).getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(week.queryByText('Call Sam at Acme about the spot')).toBeNull())
+    await settle()
+    view.update({ live: { project_deals: 1 } })
+    expect(await week.findByText('Call Sam at Acme about the spot', {}, { timeout: 2000 })).toBeTruthy()
+  })
+
   it('brings a reminder back on Undo even after a later read dropped it as done', async () => {
     let done = false
     const reads = fakeReads({
@@ -572,20 +605,22 @@ describe('what a person can do from the Overview', () => {
     expect(screen.queryByRole('button', { name: 'Change' })).toBeNull()
   })
 
-  it("shows the assistant's own next steps for the projects it wrote them for, and the data's for every other", async () => {
-    show({ reads: fakeReads({ nextStepsFor: [{ project_id: 'tour', written_at: '2026-12-09T14:04:00Z', items: [{ text: 'Ask Billboard for the midpoint payment.' }] }] }) })
+  it("shows the assistant's own next steps for the projects it wrote them for, the data's for every other, and every late payment", async () => {
+    show({ reads: fakeReads({ nextStepsFor: [{ project_id: 'tour', written_at: '2026-12-09T14:04:00Z', items: [{ text: 'Ask Billboard about the next payment.' }] }] }) })
     const attention = within(await screen.findByRole('region', { name: 'Needs attention' }))
     expect(await attention.findByText('Written by WILSON where it has written them (Dec 9, 9:04 AM); the rest from your data.')).toBeTruthy()
     expect(attention.getAllByRole('listitem').map((li) => li.querySelector('.plo-step-text').textContent)).toEqual([
-      'Ask Billboard for the midpoint payment.',
-      'Chase Final invoice, second half', 'Chase Kill fee', 'Schedule the rest of the bid budget', 'Add a bid budget and an award chance',
+      'Ask Billboard about the next payment.',
+      // The tour's late Midpoint stays (it is counted on the tile); its "Invoice Final" gives way to the assistant's step.
+      'Chase Final invoice, second half', 'Chase Kill fee', 'Chase Midpoint', 'Schedule the rest of the bid budget', 'Add a bid budget and an award chance',
     ])
-    expect(attention.getByRole('tab', { name: /Next steps/ }).textContent).toContain('5')
+    expect(attention.getByRole('tab', { name: /Next steps/ }).textContent).toContain('6')
   })
 
-  it('says only "Written by WILSON" when it has written steps for every project that asks for any', async () => {
-    const written = ['catalogue', 'teaser', 'tour', 'video'].map((id) => ({ project_id: id, written_at: '2026-12-09T14:04:00Z', items: [{ text: `Look at ${id}.` }] }))
-    show({ reads: fakeReads({ nextStepsFor: written }) })
+  it('says only "Written by WILSON" when the assistant wrote for every project that asks for anything and nothing is late', async () => {
+    const fake = createFakePipelineData({ dealAccess: PROJECTS.map((p) => p.id), managerSeats: [], projects: PROJECTS, deals: DEALS, payments: [] })
+    const written = ['catalogue', 'promo', 'tour', 'video'].map((id) => ({ project_id: id, written_at: '2026-12-09T14:04:00Z', items: [{ text: `Look at ${id}.` }] }))
+    show({ fake, reads: fakeReads({ nextStepsFor: written }) })
     const attention = within(await screen.findByRole('region', { name: 'Needs attention' }))
     expect(await attention.findByText('Written by WILSON, Dec 9, 9:04 AM.')).toBeTruthy()
   })
@@ -622,6 +657,19 @@ describe('the pie', () => {
     const dated = within(await screen.findByRole('region', { name: 'Projects' }))
     await dated.findByRole('img')
     expect(dated.queryByText(/no start date/)).toBeNull()
+  })
+
+  it("shows the shared file's shares, which add up to 100: three equal slices are 34, 33 and 33", async () => {
+    const three = ['film', 'tour', 'teaser']
+    show({ fake: world({ deals: DEALS.filter((d) => three.includes(d.project_id)) }), reads: fakeReads({ myOpenReminders: [] }) })
+    const pie = within(await screen.findByRole('region', { name: 'Projects' }))
+    const shares = []
+    for (const entry of await pie.findAllByRole('listitem')) {
+      fireEvent.focus(entry)
+      shares.push(pie.getByRole('tooltip').textContent.match(/(\d+)%/)[1])
+      fireEvent.blur(entry)
+    }
+    expect(shares).toEqual(['34', '33', '33'])
   })
 
   it('opens a slice\'s popup from the key, by focus', async () => {

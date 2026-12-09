@@ -114,12 +114,13 @@ export function useOverviewData({ shown, reads = overviewReads }) {
     knownRef.current = new Map()
   }, [owner])
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ retry = false } = {}) => {
     if (!ready || !userId || !workspaceId || offline) return
     const seq = ++seqRef.current
     const stale = () => seq !== seqRef.current || !mountedRef.current
-    // Try again: the words of the last failure go while the new read runs.
-    setState((s) => ({ ...s, phase: s.phase === 'ready' ? 'ready' : 'loading', error: null, absent: false }))
+    // Try again: the words of the last failure go while the new read runs. A
+    // read of its own (a live change) keeps them until it has landed.
+    setState((s) => ({ ...s, phase: s.phase === 'ready' ? 'ready' : 'loading', ...(retry ? { error: null, absent: false } : {}) }))
     try {
       // The manager seats the data module counts as the Pipeline's gate does (no personal space, no Trash).
       if (!isAdmin && (await data.listMyManagerSeats(userId, workspaceId)).length === 0) {
@@ -155,15 +156,19 @@ export function useOverviewData({ shown, reads = overviewReads }) {
     } catch (err) {
       if (stale()) return
       const absent = isAbsent(err)
-      setState((s) => ({
-        ...s,
-        phase: s.phase === 'ready' ? 'ready' : 'error',
-        noMoney: false,
-        absent,
-        error: absent ? 'The Pipeline is not on this server yet.' : (err?.message || 'The Pipeline could not be read.'),
-      }))
+      // Words a person can act on, never the database's or the network's own text.
+      const error = absent ? 'The Pipeline is not on this server yet.'
+        : err?.code === 'signed_out' && err?.message ? err.message
+          : 'The Pipeline could not be read.'
+      // Figures from a last read stay, said to be from it. After the "no
+      // projects" sentence there are none: nothing is drawn but the failure.
+      setState((s) => (s.phase === 'ready' && !s.noMoney
+        ? { ...s, absent, error }
+        : { ...START, phase: 'error', absent, error, version: s.version }))
     }
   }, [ready, userId, workspaceId, offline, data, isAdmin, reads])
+
+  const retry = useCallback(() => load({ retry: true }), [load])
 
   // A change while on screen: read again once the burst settles. A change
   // while hidden is caught by the read below when the Overview comes back.
@@ -218,5 +223,5 @@ export function useOverviewData({ shown, reads = overviewReads }) {
     return saved
   }, [reads, workspaceId])
 
-  return { ...state, isAdmin, offline, liveKey, reload: load, setReminderDone, saveQuietDays, noteProjectRowChange }
+  return { ...state, isAdmin, offline, liveKey, retry, setReminderDone, saveQuietDays, noteProjectRowChange }
 }

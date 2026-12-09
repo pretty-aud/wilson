@@ -54,7 +54,7 @@ describe("the Overview's own reads", () => {
     await expect(reads.myOpenReminders()).rejects.toMatchObject({ absent: false, message: 'Your reminders could not be read.' })
   })
 
-  it("reads the person's open reminders and the assistant's next steps of the projects given, at most 200 ids a request", async () => {
+  it("reads the person's open reminders and the assistant's next steps of the projects given, at most 100 ids a request", async () => {
     const c = client(() => ({ data: [], error: null }))
     const reads = createOverviewReads(c.getClient)
     await reads.myOpenReminders()
@@ -66,7 +66,9 @@ describe("the Overview's own reads", () => {
     ])
     const many = client(() => ({ data: [], error: null }))
     await createOverviewReads(many.getClient).nextStepsFor(ids(450))
-    expect(many.requests.map((r) => r.steps.find((s) => s[0] === 'in')[2].length)).toEqual([200, 200, 50])
+    expect(many.requests.map((r) => r.steps.find((s) => s[0] === 'in')[2].length)).toEqual([100, 100, 100, 100, 50])
+    // 100 uuids in the address: under 4,000 characters, far from the 8,000 at which the client warns.
+    expect(many.requests[0].steps.find((s) => s[0] === 'in')[2].map(() => crypto.randomUUID()).join(',').length).toBeLessThan(4000)
   })
 
   it('takes the latest brief only when it has a time and some text', async () => {

@@ -33,8 +33,8 @@ const ABSENT_CODES = new Set(['42P01', 'PGRST205', 'PGRST202', '42883', '42703',
 
 // project_last_activity takes at most 500 projects a call.
 export const LAST_ACTIVITY_BATCH = 500
-// A list of ids rides in the address of a read: 200 keep it well under what a gateway takes.
-export const IDS_PER_READ = 200
+// A list of ids rides in the address of a read: 100 uuids make about 3,900 characters, well under the 8,000 at which the client warns.
+export const IDS_PER_READ = 100
 
 /** The distinct ids, in batches of at most `size`. */
 function batchesOf(ids, size) {
