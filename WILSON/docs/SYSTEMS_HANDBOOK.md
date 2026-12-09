@@ -802,7 +802,7 @@ p WHERE p.id = <t>.project_id)` under the caller's `projects_select`
 (comments through `fn_comment_project_id`; task_templates `project_id IS NULL
 OR` the hop), and so do `project_members_select` and `task_templates_select`.
 Before 0107 only the WITH CHECKs of files and milestones carried it:
-`can_write_project` says yes to every admin and manager and to every member of
+`can_write_project` said yes to every admin and manager and (until 0151) to every member of
 an unstaffed project, so anyone holding a private project's id could write
 into it, and a blanket UPDATE or DELETE, which reads no column and so is
 judged by no SELECT policy, reached its rows. 0107's post-condition S2 and
@@ -953,6 +953,8 @@ must not reimplement their logic.
 | `current_workspace_id()` | INVOKER | Active workspace from the claim |
 | `current_app_role()` | INVOKER | App role from the claim (deliberately claim-based, to avoid RLS recursion) |
 | `has_active_membership(uuid)` | DEFINER | The live membership gate used by nearly every policy; since 0137 asked once per statement, `(SELECT has_active_membership(current_workspace_id()))`, in 186 of the 189 (§4.4) |
+| `can_write_production_items(uuid)` | DEFINER | 0150/0151: `can_write_project` plus the reviewer seat; the insert and update rules of assets, scenes, shots, levels and experiences, and the own-task arms of `tasks_update` and `task_links`; never NULL |
+| `is_own_item(text, uuid)` / `projects_without_team()` | INVOKER / DEFINER | 0150: "yours" (assigned to the caller; a task: its assignee) and the admins' list of projects with no seat |
 | `project_role_for` / `project_is_staffed` / `can_write_project` / `can_comment_project` / `can_manage_project_roster` | DEFINER | Project-level authority (0013); mirrored client-side by `projectRoleMatrix.js` |
 | `has_rate_card_grant(text)` | DEFINER | Live per-user rate-card view/edit grant (0020) |
 | `soft_delete_row` / `restore_soft_deleted` / `fn_trash_authz` | DEFINER | The only client path into and out of the trash |
@@ -1014,7 +1016,9 @@ Grouped by job, because the *category* is what a reader needs:
   never a private project's).
 - **Auto-staffing** — `fn_projects_auto_staff` seats the creator and producer as
   project managers on **client** creates only (`auth.uid() IS NULL` skips), so
-  fixtures and migrations keep 0013's unstaffed-open contract.
+  projects made by fixtures and migrations start with no team (since 0151 such a
+  project is changed by admins and company managers only: seat the people a
+  fixture needs).
 - **State machine** — `fn_otter_cr_review` (§13.2).
 
 Capture triggers share one contract: a catch-all `EXCEPTION WHEN OTHERS →
@@ -5124,12 +5128,14 @@ and restore. Hard purge at 30 days.
 |---|---|
 | `manager` | Everything a member can, plus manage the project roster |
 | `member` | Create/edit/delete entities; comment |
-| `reviewer` | Reads and comments, no entity writes — and, since 0084, create and edit shot lists and edits (never scenes, shots, tasks or budgets) |
+| `reviewer` | Reads and comments; since 0084 creates and edits shot lists and edits; since 0151 creates and changes assets, scenes, shots, levels and experiences (`can_write_production_items`) and works on the tasks assigned to them and their links. Never deletes or trashes, never the project row, the roster, phases, milestones, budgets, files or folders |
 
-Gating order: app admin/manager bypass everything → an **unstaffed** project is
-open to every active member for entity and comment writes (but roster
-management always needs an app admin/manager, since the first seat has to come
-from somewhere) → once staffed, the seat rules apply. Because `fn_projects_auto_staff`
+Gating order: app admin/manager bypass everything → an **unstaffed** project (no
+seat at all) is open to every active member for comments only; since 0151 its
+other writes are the admins' and company managers' (roster management always
+needed an app admin/manager, since the first seat has to come from somewhere;
+admins find these projects in `projects_without_team()`, on the Projects page)
+→ once staffed, the seat rules apply. Because `fn_projects_auto_staff`
 seats the creator and producer on client creates, projects made in-app are
 staffed from birth — so plain members no longer get write access to **new**
 projects they are not seated on. That is the intent; legacy projects are
@@ -5148,7 +5154,10 @@ action.
 > `can_edit_shot_lists()` (`project.shotlist.write`) and the seat check in
 > `set_active_shot_list()` / `archive_shot_list()` / `archive_edit()`
 > (`project.shotlist.activate`: workspace admin OR project manager, no
-> workspace-manager leg, no unstaffed opening). Any change to one must
+> workspace-manager leg, no unstaffed opening) — and, since 0150/0151,
+> `can_write_production_items()` (`project.items.write`: `can_write_project`
+> plus the reviewer seat) and the own-task arm of `tasks_update` and the three
+> `task_links` write rules (`canWorkOnTask`). Any change to one must
 > ship with the matching change to the other. The migration's
 > `COMMENT ON FUNCTION` points back at the JavaScript file by name, closing the
 > loop from both ends.
@@ -6474,7 +6483,8 @@ of a session — this section is limits by design, that file is faults.
 - **Three policies still ask has_active_membership per row** of the 189 that call it (the 189 are on 65 tables; 283
   policies in all): `auth_events_insert`, which pins no company, and `workspace_members`' two read-side policies, which
   a sub-select would make recurse (§4.4). OUTSTANDING F7-01, F7-02.
-- **Other helpers run per row**: `can_write_project` in 70 policies on 21 tables, `can_access_project_money` in 34,
+- **Other helpers run per row**: `can_write_project` in 61 policies on 21 tables (0150 moved nine to
+  `can_write_production_items`, which 14 policies on 7 tables call; measured on dev 2026-12-09), `can_access_project_money` in 34,
   `current_app_role` in 32, `fn_try_uuid` in 26 (22 on `storage.objects`, 4 on `realtime.messages`: plpgsql with an
   EXCEPTION block, so a sub-transaction per row, the cost §12.10 took out of the meter), `can_edit_shot_lists` in 22,
   `rabbit_money_segment` in 19, `can_access_project_legal` in 14, `is_live_workspace_admin` in 12,
@@ -6971,7 +6981,7 @@ of a session — this section is limits by design, that file is faults.
   of the project's own workspace, or a `project_members` row with
   `project_role = 'manager'`. A workspace *manager* holding only a project
   `member` seat gets nothing. It deliberately has **no unstaffed-project
-  opening**, unlike `can_write_project()`. `BudgetView.jsx` still renders its
+  opening** (since 0151 neither has `can_write_project()`). `BudgetView.jsx` still renders its
   chrome for everyone — the data is empty and safe, the experience is not
   (`OUTSTANDING.md`).
 - **Margin and contingency are each applied to the BASE, never compounded**,
