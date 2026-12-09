@@ -72,6 +72,7 @@ function onFixtures(variant = null) {
 
 const loaded = () => screen.findByText('Active projects', { selector: '.ui-stat-label' })
 const tileValue = (label) => screen.getByText(label, { selector: '.ui-stat-label' }).closest('.ui-stat').querySelector('.ui-stat-value').textContent
+const tileDelta = (label) => screen.getByText(label, { selector: '.ui-stat-label' }).closest('.ui-stat').querySelector('.ui-stat-delta').textContent
 
 describe('the Overview on the dev fixtures, as the admin', () => {
   it('draws the dataset, the brief and the written next steps, and asks the database nothing', async () => {
@@ -79,7 +80,13 @@ describe('the Overview on the dev fixtures, as the admin', () => {
     await loaded()
     expect(tileValue('Active projects')).toBe('2')
     expect(tileValue('Bid pipeline')).toMatch(/\$/)
-    expect(await screen.findByRole('button', { name: /Latest brief/ })).toBeTruthy()
+    // The brief says what the dataset holds: three open bids, one payment overdue.
+    expect(tileDelta('Bid pipeline')).toBe('3 open bids')
+    expect(tileDelta('Outstanding')).toMatch(/^1 payment overdue/)
+    const briefLine = await screen.findByRole('button', { name: /Latest brief/ })
+    fireEvent.click(briefLine)
+    expect(screen.getByText('Three bids are open, with Acme and Billboard.')).toBeTruthy()
+    expect(screen.getByText('Salt Hours’ delivery payment is past its due date and not invoiced yet.')).toBeTruthy()
     const attention = within(screen.getByRole('region', { name: 'Needs attention' }))
     expect(attention.getByText(/^Written by WILSON where it has written them/)).toBeTruthy()
     expect(attention.getByText('Send Dana at Harbourlight the revised shooting schedule.')).toBeTruthy()
@@ -111,7 +118,13 @@ describe('the Overview on the dev fixtures, as the admin', () => {
     const attention = within(screen.getByRole('region', { name: 'Needs attention' }))
     const rebrand = attention.getByText('Billboard rebrand').closest('li')
     expect(rebrand.textContent).toContain('27 days')
-    expect(attention.getByRole('button', { name: 'Change' })).toBeTruthy()
+    // No settings row on these fixtures yet: the default number, quietly; a change is refused in words.
+    expect(attention.getByText('No changes for 14 days or more.')).toBeTruthy()
+    expect(screen.queryByText(/could not be read/)).toBeNull()
+    fireEvent.click(attention.getByRole('button', { name: 'Change' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Quiet after' }))
+    fireEvent.change(dialog.getByRole('combobox', { name: 'Quiet after' }), { target: { value: '7' } })
+    expect((await dialog.findByRole('alert')).textContent).toContain('not on this server yet')
     expect(asked.calls).toEqual([])
   })
 })
@@ -133,6 +146,12 @@ describe('the Overview on the dev fixtures, as a company manager (?fixtures=mana
     expect((await api.overview.lastActivity(every)).map((r) => r.project_id)).toEqual([PIPELINE_IDS.projects.acmeLaunch])
     expect(await api.overview.nextStepsFor(every)).toEqual([])
     expect(await api.overview.latestBrief('any')).toBeNull()
+    // Reminders follow their row security: none about a client this manager cannot see.
+    const seen = new Set((await api.pipeline.api.listClients()).map((c) => c.id))
+    const reminders = await api.overview.myOpenReminders()
+    expect(reminders.every((r) => !r.client_id || seen.has(r.client_id))).toBe(true)
+    const hidden = api.pipeline.world.reminders.filter((r) => !r.done_at && r.client_id && !seen.has(r.client_id))
+    for (const r of hidden) expect(screen.queryByText(r.body)).toBeNull()
     expect(asked.calls).toEqual([])
   })
 })

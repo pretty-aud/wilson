@@ -125,6 +125,8 @@ describe('the dev fixtures switch is gated on import.meta.env.DEV', () => {
       expect(callAt, `${f}: call`).toBeGreaterThan(-1)
       expect(guardAt, `${f}: the guard must precede the network call`).toBeLessThan(callAt)
     }
+    // The viewer's clock asks the database in one place, so the one guard above covers it.
+    expect((codeLines(read(join(SRC, 'pipeline/viewerClock.js'))).join('\n').match(/\.from\('user_settings'\)/g) || []).length).toBe(1)
     // The control: a guard placed after the call is caught.
     const bad = 'const t = await supabase.auth.getSession()\nif (import.meta.env.DEV && devFixtures()) return'
     expect(bad.indexOf('import.meta.env.DEV && devFixtures()')).toBeGreaterThan(bad.search(/supabase\.auth\.getSession\(\)/))

@@ -60,7 +60,9 @@ function readSetting(userId, getClient) {
   if (!reading.has(userId)) {
     const read = (async () => {
       try {
-        // Dev fixtures (dev builds only): the fixture person's own settings, and no request.
+        // Dev fixtures (dev builds only): no request. The fixtures' copy of the
+        // person's settings row carries no time zone unless one is set there,
+        // so the computer's zone serves.
         const fixtures = (import.meta.env.DEV && devFixtures()) || null
         const { data, error } = fixtures
           ? { data: fixtures.userState?.getSettings?.() ?? null, error: null }
@@ -76,7 +78,8 @@ function readSetting(userId, getClient) {
     reading.set(userId, read)
     // Let go of it once answered, never before it is kept: an answer that comes
     // at once (the fixtures') would otherwise stay behind as "still reading".
-    read.then(() => { if (reading.get(userId) === read) reading.delete(userId) })
+    const letGo = () => { if (reading.get(userId) === read) reading.delete(userId) }
+    read.then(letGo, letGo)
   }
   return reading.get(userId)
 }

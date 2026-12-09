@@ -155,7 +155,7 @@ export function buildDevFixtures({ variant = null, bins = null, connection = nul
      * the last change from the project rows, quiet days through the Admin
      * terminal's settings stand-in (`assistantAdmin`).
      */
-    overview: createOverviewFixtures({ me: userId, isAdmin: appRole === 'admin', projects: () => store.projects }),
+    overview: createOverviewFixtures({ me: userId, isAdmin: appRole === 'admin', companyId: WORKSPACE_ID, projects: () => store.projects }),
   }
 }
 
