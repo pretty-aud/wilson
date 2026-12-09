@@ -32,6 +32,8 @@ const squash = (s) => s.replace(/\s+/g, ' ')
 
 const summary = squash(code(read('../../tools/rabbit_v0.1.0/views/ProjectSummaryView.jsx')))
 const projectsPage = squash(code(read('../../components/Projects/ProjectsPage.jsx')))
+const notesSlot = squash(code(read('../panels/NotesSlot.jsx')))
+const pane = squash(code(read('../PipelinePane.jsx')))
 
 afterEach(() => { cleanup(); rabbit.current = null; perms.current = null })
 
@@ -50,6 +52,13 @@ describe('where the notes are mounted', () => {
   it('Resources > Projects: "Notes" is passed only where notes can be kept, and opens the panel for that project', () => {
     expect(projectsPage).toContain('onOpenNotes={notesHere(ctx, perms) ? () => setNotesFor({ id: activeProject.id, title: activeProject.title }) : null}')
     expect(projectsPage).toMatch(/\{notesFor\?\.id === activeProject\.id && \( <LazyPart load=\{loadNotesPanel\}[^>]*> \{\(\{ NotesPanel \}\) => <NotesPanel id=\{notesFor\.id\} name=\{notesFor\.title\} onClose=\{\(\) => setNotesFor\(null\)\} \/>\}/)
+  })
+  it('the Pipeline\'s client and project panels: the tabs in build 3\'s slot, refreshed by the page\'s own live number', () => {
+    expect(notesSlot).toContain("<ItemNotesTabs key={`${kind}:${id}`} kind={kind} id={id} live={(kind === 'project' ? live.project_notes : live.client_notes) || 0} />")
+    expect(notesSlot).toContain('const live = usePipelineLive()')
+  })
+  it('the Pipeline pane: "Company notes" in its bar', () => {
+    expect(pane).toContain('<div className="ml-auto"><CompanyNotesButton /></div>')
   })
   it('the loader brings the panel', async () => {
     const { loadNotesPanel } = await import('./notesHere')

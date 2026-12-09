@@ -19,6 +19,7 @@ import { OPEN_PIPELINE, takePendingPipeline } from './openPipeline'
 import ClientsView from './clients/ClientsView'
 import { ClientPanel } from './panels/ClientPanel'
 import { ProjectPanel } from './panels/ProjectPanel'
+import { CompanyNotesButton } from './notes/CompanyNotes'
 import './pipeline.css'
 
 const VIEWS = [
@@ -70,6 +71,8 @@ export default function PipelinePane({ shown = true }) {
         <div className="pipe-pane">
           <div className="pipe-pane-bar">
             <Tabs label="Pipeline views" panelId={PANE_ID} items={VIEWS} value={current.id} onChange={setView} />
+            {/* Build 5: the company's notes page, for admins and company managers. */}
+            <div className="ml-auto"><CompanyNotesButton /></div>
           </div>
           <div className="pipe-pane-body" id={PANE_ID} role="tabpanel" aria-label={`${current.label} view`}>
             {current.id === 'clients' && <ClientsView shown={shown} />}

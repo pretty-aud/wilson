@@ -81,12 +81,12 @@ export function createNotesApi(getClient = () => supabase) {
 
   return {
     /** May I read this project's Notes and AI memory? (The money rule.) */
-    canReadProjectNotes(projectId) {
+    async canReadProjectNotes(projectId) {
       return rpcBoolean('can_access_project_notes', { p_project: needUuid(projectId, 'project') })
     },
 
     /** May I read this client's page of this kind? ('shared': admins and its projects' managers; 'memory': admins.) */
-    canReadClientNotes(clientId, kind) {
+    async canReadClientNotes(clientId, kind) {
       return rpcBoolean('can_access_client_notes', { p_client: needUuid(clientId, 'client'), p_kind: kind })
     },
 
@@ -157,7 +157,7 @@ export function createNotesApi(getClient = () => supabase) {
     },
 
     /** A project's history: the project row and its commercial side, newest first. */
-    listProjectHistory(projectId) {
+    async listProjectHistory(projectId) {
       const id = needUuid(projectId, 'project')
       return history((q) => q.eq('project_id', id).in('entity_type', ['projects', ...PROJECT_SIDE_KINDS]))
     },

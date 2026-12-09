@@ -213,6 +213,23 @@ export function useNotesPage({ pageKey, load, save, onReplace = null }) {
 
   const flush = useCallback(() => runSaveRef.current?.(), [])
 
+  // Someone saved this page elsewhere (a live event): read it again, quietly.
+  // Not while this window has unsaved text or is saving: its next save merges.
+  const refresh = useCallback(async () => {
+    if (status !== 'ready' || savingRef.current || textRef.current !== baseRef.current) return
+    try {
+      const page = await loadRef.current()
+      if (!mountedRef.current || savingRef.current || textRef.current !== baseRef.current) return
+      if (page.revision === revRef.current) return
+      baseRef.current = page.body
+      revRef.current = page.revision
+      noteMeta(page)
+      replaceText(page.body)
+    } catch {
+      // A failed quiet read changes nothing; the next save or opening says what failed.
+    }
+  }, [status, noteMeta, replaceText])
+
   return {
     status,
     loadError,
@@ -224,5 +241,6 @@ export function useNotesPage({ pageKey, load, save, onReplace = null }) {
     flush,
     retry: flush,
     reload,
+    refresh,
   }
 }

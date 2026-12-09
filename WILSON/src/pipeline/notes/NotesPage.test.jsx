@@ -169,6 +169,40 @@ describe('NotesPage — reading and writing one page', () => {
     await waitFor(() => expect(store.pageText('project', P, 'shared')).toBe('Acme: send the deck'))
   })
 
+  it('someone saved elsewhere (a live event): the page reads itself again, quietly, when nothing here is unsaved', async () => {
+    const store = createMemoryNotesApi()
+    store.otherSaves('project', P, 'shared', 'Billboard: first')
+    const view = mountPage(store, { live: 0 })
+    await waitFor(() => expect(screen.getByText('Billboard: first')).toBeTruthy())
+    store.otherSaves('project', P, 'shared', 'Billboard: first\n\nLee: second')
+    view.rerender(
+      <NotesPage key="p" pageKey={`test:${P}:shared`} live={1} label="Notes"
+        load={() => store.api.readPage({ page: 'project', id: P, kind: 'shared' })}
+        save={(baseRevision, body) => store.api.savePage({ page: 'project', id: P, kind: 'shared', baseRevision, body })} />,
+    )
+    await waitFor(() => expect(screen.getByText('Lee: second')).toBeTruthy())
+  })
+
+  it('…but never over text typed here and not yet saved: the next save merges instead', async () => {
+    const store = createMemoryNotesApi()
+    store.otherSaves('project', P, 'shared', 'base')
+    const props = {
+      pageKey: `test:${P}:shared`, label: 'Notes',
+      load: () => store.api.readPage({ page: 'project', id: P, kind: 'shared' }),
+      save: (baseRevision, body) => store.api.savePage({ page: 'project', id: P, kind: 'shared', baseRevision, body }),
+    }
+    const view = render(<NotesPage key="p" live={0} {...props} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    type('base\nmine')
+    store.otherSaves('project', P, 'shared', 'base\ntheirs')
+    view.rerender(<NotesPage key="p" live={1} {...props} />)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(box().value).toBe('base\nmine')
+    fireEvent.blur(box())
+    await waitFor(() => expect(store.pageText('project', P, 'shared')).toBe('base\ntheirs\nmine'))
+  })
+
   it('read only: no Edit and no box; an empty page says what it is', async () => {
     const store = createMemoryNotesApi()
     mountPage(store, { canWrite: false, save: null, emptyTitle: 'The assistant has not written anything yet.', label: 'AI memory' })

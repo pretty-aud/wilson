@@ -112,6 +112,16 @@ describe('a project: who gets which tab, and what is asked', () => {
     expect(store.calls).toEqual([])
   })
 
+  it('a question that throws, even before it is sent, is a "no": the panel stays, and says what failed', async () => {
+    perms.current = who('user')
+    const store = createMemoryNotesApi({ role: 'user' })
+    const api = { ...store.api, canReadProjectNotes: () => { throw new Error('That project has no valid id.') } }
+    render(<ItemNotesTabs kind="project" id="p1" api={api} />)
+    await waitFor(() => expect(screen.getByText('Could not ask who may read the notes: That project has no valid id.')).toBeTruthy())
+    expect(tabNames()).toEqual(['My notes'])
+    expect(notesReads(store)).toEqual([])
+  })
+
   it('permissions still loading: nothing is asked yet', async () => {
     perms.current = who('user', { ready: false })
     const store = createMemoryNotesApi()

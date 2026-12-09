@@ -38,7 +38,7 @@ import { notesHere, NOTES_NEED_CLOUD } from './notesHere'
 
 const CLOSED = { ready: false, shared: false, memory: false, error: null }
 
-export function ItemNotesTabs({ kind = 'project', id, initialTab = null, api = notesApi }) {
+export function ItemNotesTabs({ kind = 'project', id, initialTab = null, live = 0, api = notesApi }) {
   const perms = usePermissions()
   const rabbit = useRabbit()
   const { members } = useWorkspaceMembers()
@@ -52,10 +52,11 @@ export function ItemNotesTabs({ kind = 'project', id, initialTab = null, api = n
     if (!here || !perms?.ready || !id) return undefined
     let live = true
     setGate(CLOSED)
-    const ask = isProject
-      ? api.canReadProjectNotes(id).then((ok) => ({ shared: ok, memory: ok }))
+    // Inside the promise, so whatever the question throws is an answer of "no".
+    const ask = Promise.resolve().then(() => (isProject
+      ? api.canReadProjectNotes(id).then((ok) => ({ shared: ok === true, memory: ok === true }))
       : Promise.all([api.canReadClientNotes(id, 'shared'), api.canReadClientNotes(id, 'memory')])
-        .then(([shared, memory]) => ({ shared, memory }))
+        .then(([shared, memory]) => ({ shared: shared === true, memory: memory === true }))))
     ask.then(
       (g) => { if (live) setGate({ ready: true, ...g, error: null }) },
       (err) => { if (live) setGate({ ...CLOSED, ready: true, error: err?.absent ? null : (err?.message || String(err)) }) },
@@ -95,6 +96,7 @@ export function ItemNotesTabs({ kind = 'project', id, initialTab = null, api = n
         save={(baseRevision, text) => api.savePage({ page: kind, id, kind: 'shared', baseRevision, body: text })}
         label="Notes"
         nameOf={nameOf}
+        live={live}
       />
     )
   } else if (active === 'memory') {
@@ -109,6 +111,7 @@ export function ItemNotesTabs({ kind = 'project', id, initialTab = null, api = n
         emptyTitle="The assistant has not written anything yet."
         readVerb="Last updated"
         nameOf={nameOf}
+        live={live}
       />
     )
   } else if (active === 'mine') {

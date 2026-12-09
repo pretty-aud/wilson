@@ -77,6 +77,9 @@ export function NotesPage({
   emptyTitle = 'Nothing written here yet.',
   readVerb = 'Last saved',
   nameOf = null,
+  // A number that moves when the page may have changed elsewhere (a live
+  // event): the page is read again, quietly, if nothing here is unsaved.
+  live = 0,
 }) {
   const areaRef = useRef(null)
   const editRef = useRef(null)
@@ -107,6 +110,11 @@ export function NotesPage({
     setReturnFocus(false)
     editRef.current?.focus()
   }, [returnFocus])
+
+  const { refresh } = page
+  useEffect(() => {
+    if (live) refresh()
+  }, [live]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (page.status === 'loading') return <Loading label="Opening notes" />
   if (page.status === 'absent') {
