@@ -1159,6 +1159,13 @@ on it, `aiKeyCrypto.ts`, `storageSecretCrypto.ts` and `gatewayKeyCrypto.ts`
 > `resolve-login` among them since Track B B1. Each function's secrets by name, and what
 > production holds of each by the documents: `docs/PRODUCTION_RUNBOOK.md` (c).
 
+> **The Slack side (migration 0162, 2026-12-09, on the assistant track's branch):** two more functions, `slack-events`
+> (Slack's one address for every company: no sign-in token; the company found by Slack's team id, the request checked
+> against that company's own signing secret) and `slack-settings` (the Admin terminal's Slack card, `adminGuard`). A fifth
+> sealed-secret module, `slackSecretCrypto.ts`, built on `envelopeCrypto.ts` under its own master secret
+> `WILSON_SLACK_KEY_SECRET`. Every call to Slack goes through `_shared/slackApi.ts`, which refuses unless the function
+> secret `WILSON_SLACK_LIVE` is `1` on that environment.
+
 > **The client's side, F11 (2026-11-18): one caller.** Every request from the app and the operator console goes through
 > `callEdgeFunction(name, body, { token, anon, signal, timeoutMs, words, method, keepalive, raw })` in
 > `src/cloud/edgeFunctions.js` (sixteen hand-built fetches in twelve files before; `supabase.functions.invoke` is still
