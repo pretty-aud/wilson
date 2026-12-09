@@ -240,10 +240,16 @@ describe('under a reply', () => {
     expect(assistant.onOpenDog).toHaveBeenCalledWith(action)
   })
 
-  it('after a reply the server cut off, "What changed?" asks the assistant', () => {
-    const { assistant } = panel({ messages: [{ id: 'x', role: 'assistant', content: 'The server stopped before the reply finished, and some changes may have been made. Check what changed before asking again.', local: true, checkChanges: true }] })
+  it('after a reply the server cut off, "What changed?" asks the assistant, only when the turn\'s id is known', () => {
+    const cut = { id: 'x', role: 'assistant', content: 'The server stopped before the reply finished, and some changes may have been made. Check what changed before asking again.', checkChanges: true }
+    const { assistant } = panel({ messages: [{ ...cut, turn: 't-cut' }] })
     fireEvent.click(screen.getByRole('button', { name: 'What changed?' }))
     expect(assistant.onReply).toHaveBeenCalledWith('What did you change in the reply that stopped?')
+    cleanup()
+    // No id: the server could not find the turn, so the box offers nothing it cannot answer.
+    panel({ messages: [{ ...cut, turn: null }] })
+    expect(screen.queryByRole('button', { name: 'What changed?' })).toBeNull()
+    expect(screen.getByText(/Check what changed before asking again/)).toBeTruthy()
   })
 
   it('no picture in a reply is loaded on the assistant\'s road; on the old road the pet\'s own still show', () => {

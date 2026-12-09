@@ -4,8 +4,10 @@
 // instead). A reminder is the person's own: `reminders` lets its owner alone
 // read it, and Done writes its `done_at`.
 //
-// It reads when the app opens and every few minutes. Where the table or the
-// Slack link function is not there yet, it shows nothing rather than guess.
+// It reads when the app opens and every few minutes. Where the table is not
+// there yet, it shows nothing. Where the Slack link function is not there
+// yet, no link can exist, so it shows them. Any other failure of that call
+// leaves the list as it was: a linked person must not get the reminder twice.
 // An answer that lands after the person signed out or changed is dropped.
 // =============================================================================
 
@@ -14,6 +16,8 @@ import { supabase } from '../cloud/auth/supabaseClient'
 
 export const REMINDER_CHECK_MS = 5 * 60 * 1000
 const SHOWN_AT_ONCE = 5
+/** The codes of a function the database does not have (PostgREST's and Postgres's). */
+const NO_SUCH_FUNCTION = new Set(['PGRST202', '42883'])
 
 /**
  * @param {object} p
@@ -39,7 +43,12 @@ export function useDueReminders({ enabled, userId, client = supabase, now = Date
       // Slack linked: the reminder goes to the person's direct messages, not here.
       const link = await clientRef.current.rpc('slack_identity_mine')
       if (mine !== seq.current) return
-      if (!link?.error && Array.isArray(link?.data) && link.data.some((r) => r?.state === 'linked')) { setDue([]); return }
+      if (link?.error) {
+        if (!NO_SUCH_FUNCTION.has(String(link.error.code || ''))) return
+      } else if (Array.isArray(link?.data) && link.data.some((r) => r?.state === 'linked')) {
+        setDue([])
+        return
+      }
       const { data, error } = await clientRef.current.from('reminders')
         .select('id, body, due_at')
         .is('done_at', null)
