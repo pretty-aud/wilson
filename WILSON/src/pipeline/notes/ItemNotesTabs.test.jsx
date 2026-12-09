@@ -20,8 +20,9 @@ const rabbit = vi.hoisted(() => ({ current: null }))
 vi.mock('../../tools/rabbit_v0.1.0/state/RabbitProvider', () => ({ useRabbit: () => rabbit.current }))
 const perms = vi.hoisted(() => ({ current: null }))
 vi.mock('../../permissions/usePermissions', () => ({ usePermissions: () => perms.current }))
+const roster = vi.hoisted(() => ({ current: null }))
 vi.mock('../../components/TeamMembers/useWorkspaceMembers', () => ({
-  useWorkspaceMembers: () => ({ members: [{ user_id: 'u-me', display_name: 'Sam' }, { user_id: 'u-lee', display_name: 'Lee' }] }),
+  useWorkspaceMembers: () => roster.current ?? ({ members: [{ user_id: 'u-me', display_name: 'Sam' }, { user_id: 'u-lee', display_name: 'Lee' }] }),
 }))
 
 const { ItemNotesTabs } = await import('./ItemNotesTabs')
@@ -41,7 +42,7 @@ beforeEach(() => {
   __resetNotesDrafts()
   rabbit.current = { adapterMode: 'supabase', revertHistoryEntry: vi.fn(async () => {}) }
 })
-afterEach(() => { cleanup(); rabbit.current = null; perms.current = null })
+afterEach(() => { cleanup(); rabbit.current = null; perms.current = null; roster.current = null })
 
 describe('a project: who gets which tab, and what is asked', () => {
   it('a basic user or a reviewer: My notes only; the notes and the history are never asked for', async () => {
@@ -115,6 +116,18 @@ describe('a project: who gets which tab, and what is asked', () => {
     render(<ItemNotesTabs kind="project" id={P} initialTab="mine" api={store.api} />)
     await waitFor(() => expect(tabNames()).toEqual(['Notes', 'AI memory', 'My notes', 'History']))
     expect(screen.getByRole('tab', { name: 'My notes' }).getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('an admin whose team list could not be read: another person\'s page is not offered, since whose it is is not known', async () => {
+    perms.current = who('admin')
+    roster.current = { members: [], loading: false, error: 'The team could not be read.' }
+    const store = createMemoryNotesApi({ role: 'admin' })
+    store.ownPage(P, 'u-lee', 'Ask about the second camera.')
+    render(<ItemNotesTabs kind="project" id={P} initialTab="mine" api={store.api} />)
+    const select = await screen.findByRole('combobox', { name: 'Whose notes' })
+    await waitFor(() => expect(store.called()).toContain('listPagesForAdmin'))
+    await settled()
+    expect(select.disabled).toBe(true)
   })
 
   it('no cloud: one sentence, and nothing is asked at all', async () => {

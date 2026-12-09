@@ -34,9 +34,9 @@
 // saved (with what failed, and Try again).
 // =============================================================================
 
-import { useCallback, useEffect, useLayoutEffect, useReducer, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useReducer } from 'react'
 import { flushSync } from 'react-dom'
-import { merge3 } from './notesMerge'
+import { diffHunks, merge3, splitLines } from './notesMerge'
 import { NotesError } from './notesErrors'
 
 export const SAVE_DELAY_MS = 1200
@@ -81,13 +81,36 @@ function sessionFor(key) {
       saveSeq: 0,
       load: null,
       save: null,
-      replace: null,
       views: new Set(),
+      carets: new Map(), // each view's way to keep its own caret, by view
     }
     sessions.set(key, s)
   }
   return s
 }
+
+// The words a lost save sent, found inside a newer page: every line with words
+// that it added to the base is there, in order. Then it was stored, and
+// someone saved on top of it.
+function keptIn(base, sent, newer) {
+  const b = splitLines(sent)
+  const added = []
+  for (const h of diffHunks(splitLines(base), b)) {
+    for (let i = h.bStart; i < h.bEnd; i++) if (b[i].trim() !== '') added.push(b[i])
+  }
+  if (!added.length) return false
+  const n = splitLines(newer)
+  let at = 0
+  for (const line of added) {
+    while (at < n.length && n[at] !== line) at++
+    if (at === n.length) return false
+    at++
+  }
+  return true
+}
+
+// The last few lost saves are enough to know one's own words again.
+const MAX_UNCERTAIN = 4
 
 const dirty = (s) => s.text !== s.base
 const notify = (s) => { for (const draw of s.views) draw() }
@@ -106,7 +129,8 @@ function setSaveState(s, state, error = null) {
 // newer page): drawn at once, so the next key lands on them.
 function replace(s, next) {
   if (next === s.text) return
-  s.replace?.(s.text, next)
+  // Each view keeps its own caret; only the one being written in moves it.
+  for (const keep of s.carets.values()) keep?.(s.text, next)
   s.text = next
   if (s.views.size) flushSync(() => notify(s))
 }
@@ -139,7 +163,11 @@ async function runSave(s, how = 'flush') {
         res = await s.save(s.revision, sent)
       } catch (err) {
         // No answer from the database (the network): the words may be stored.
-        if (err?.code == null && !err?.absent) s.uncertain.add(sent)
+        if (err?.code == null && !err?.absent) {
+          s.uncertain.delete(sent)
+          s.uncertain.add(sent)
+          if (s.uncertain.size > MAX_UNCERTAIN) s.uncertain.delete(s.uncertain.values().next().value)
+        }
         throw err
       }
       if (res?.saved) {
@@ -163,9 +191,12 @@ async function runSave(s, how = 'flush') {
         setMeta(s, res)
         continue
       }
-      // Someone saved first: merge from the text both started from.
+      // Someone saved first: merge from the text both started from. A lost
+      // save of ours found inside their page is where theirs started.
+      const ours = [...s.uncertain].reverse().find((u) => keptIn(s.base, u, newer))
+      if (ours != null) s.uncertain.clear()
       conflicts++
-      const merged = merge3(s.base, s.text, newer)
+      const merged = merge3(ours ?? s.base, s.text, newer)
       s.base = newer
       s.revision = res.revision
       setMeta(s, res)
@@ -175,7 +206,9 @@ async function runSave(s, how = 'flush') {
       }
     }
     setSaveState(s, dirty(s) ? 'dirty' : 'saved')
-    if (dirty(s)) schedule(s)
+    // Typed while it saved: that key's own 1.2 seconds still run, or ran out
+    // meanwhile (saved at once below); never started again from the answer.
+    if (dirty(s) && !s.timer && !s.pending) schedule(s)
   } catch (err) {
     setSaveState(s, 'failed', err?.message || String(err))
   } finally {
@@ -183,8 +216,11 @@ async function runSave(s, how = 'flush') {
     const pending = s.pending
     s.pending = null
     if (dirty(s)) {
+      // The last key's 1.2 seconds ran out during the save: no more waiting.
+      const quiet = pending === 'timer' && !s.timer
       if (pending === 'flush' || (!s.views.size && s.saveState !== 'failed')) runSave(s, 'flush')
-      else if (pending === 'timer') schedule(s)
+      else if (quiet && s.saveState !== 'failed') runSave(s, 'timer')
+      else if (quiet) schedule(s)
     }
     notify(s)
   }
@@ -238,34 +274,41 @@ async function refresh(s) {
 }
 
 export function useNotesPage({ pageKey, load, save, onReplace = null }) {
-  const [s] = useState(() => sessionFor(pageKey))
+  // The session of the page this view shows now: another page key is
+  // another session, never the last page's.
+  const s = sessionFor(pageKey)
   const [, draw] = useReducer((n) => n + 1, 0)
 
-  // The newest view's ways to read and save, and to keep the caret.
+  // The newest view's ways to read and save; this view's way to keep its caret.
   useEffect(() => {
     s.load = load
     s.save = save
-    s.replace = onReplace
+    if (s.views.has(draw)) s.carets.set(draw, onReplace)
   })
 
   useLayoutEffect(() => { s.shown = s.text })
 
   useEffect(() => {
-    sessions.set(pageKey, s)
     s.views.add(draw)
+    s.carets.set(draw, onReplace)
     if (dirty(s) || s.saving) {
       // Words still being saved, or kept by a failed save: shown, and saved.
       if (s.status !== 'ready') { s.status = 'ready'; notify(s) }
       if (!s.saving) runSave(s, 'flush')
+    } else if (s.status === 'ready') {
+      // Open already, or opened before: read again quietly, taking only a
+      // newer page; another view of it is never blanked.
+      refresh(s)
     } else {
       loadInto(s)
     }
     return () => {
       s.views.delete(draw)
+      s.carets.delete(draw)
       // Leaving with unsaved words: the session saves them now, alone.
       if (dirty(s)) runSave(s, 'flush')
     }
-  }, [s, pageKey])
+  }, [s]) // eslint-disable-line react-hooks/exhaustive-deps -- onReplace is kept by the effect above
 
   const setText = useCallback((value) => {
     let next = String(value ?? '')

@@ -316,6 +316,98 @@ describe('NotesPage — one save loop per page, whatever the timing', () => {
     expect(box().value).toBe('a\nb\nc d')
   })
 
+  it('a lost save someone then saved on top of: their page is merged from ours, our lines never twice', async () => {
+    const store = createMemoryNotesApi()
+    store.otherSaves('project', P, 'shared', 'Billboard', 'u-me')
+    let lose = true
+    const save = async (baseRevision, body) => {
+      const res = await store.api.savePage({ page: 'project', id: P, kind: 'shared', baseRevision, body })
+      if (lose) { lose = false; throw new Error('Could not reach the database, so the answer was lost.') }
+      return res
+    }
+    mountPage(store, { save })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    type('Billboard\nSam: deck sent\nSam: budget 80k')
+    fireEvent.blur(box())
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Not saved'))
+    store.otherSaves('project', P, 'shared', 'Billboard\nSam: deck sent\nSam: budget 80k\nLee: invoice out', 'u-lee')
+    type('Billboard\nSam: deck sent\nSam: budget 85k')
+    fireEvent.blur(box())
+    await waitFor(() => expect(store.pageText('project', P, 'shared')).toBe('Billboard\nSam: deck sent\nSam: budget 85k\nLee: invoice out'))
+  })
+
+  it('the last key\'s 1.2 seconds ran out while a save was out: the next save goes with the answer, not 1.2 seconds later', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const store = createMemoryNotesApi()
+    const { held, save } = heldSaves(store)
+    mountPage(store, { save })
+    await waitFor(() => expect(box()).toBeTruthy())
+    type('hello')
+    fireEvent.blur(box())
+    await waitFor(() => expect(held).toHaveLength(1))
+    type('hello world')
+    await act(async () => { vi.advanceTimersByTime(SAVE_DELAY_MS + 300) })
+    expect(held).toHaveLength(1)
+    await act(async () => { await held[0].answer() })
+    await waitFor(() => expect(held).toHaveLength(2), { timeout: 300 })
+    expect([held[1].baseRevision, held[1].body]).toEqual([1, 'hello world'])
+  })
+
+  it('two views of one page: the one written in keeps its caret through a newer page', async () => {
+    const store = createMemoryNotesApi()
+    store.otherSaves('project', P, 'shared', 'one\ntwo')
+    const props = { pageKey: `test:${P}:shared`, label: 'Notes',
+      load: () => store.api.readPage({ page: 'project', id: P, kind: 'shared' }),
+      save: (baseRevision, body) => store.api.savePage({ page: 'project', id: P, kind: 'shared', baseRevision, body }) }
+    const view = render(<><NotesPage key="a" live={0} {...props} /><NotesPage key="b" live={0} {...props} /></>)
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Edit' })).toHaveLength(2))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0])
+    const area = await screen.findByRole('textbox', { name: 'Notes' })
+    area.focus()
+    area.setSelectionRange(3, 3)
+    store.otherSaves('project', P, 'shared', 'zero\none\ntwo')
+    view.rerender(<><NotesPage key="a" live={1} {...props} /><NotesPage key="b" live={1} {...props} /></>)
+    await waitFor(() => expect(area.value).toBe('zero\none\ntwo'))
+    expect(area.selectionStart).toBe(8)
+  })
+
+  it('a second view opening on a page already open: the first is never blanked while it reads', async () => {
+    const store = createMemoryNotesApi()
+    store.otherSaves('project', P, 'shared', 'one')
+    let hold = false
+    const reads = []
+    const props = { pageKey: `test:${P}:shared`, label: 'Notes',
+      load: () => (hold ? new Promise((resolve) => reads.push(resolve)) : store.api.readPage({ page: 'project', id: P, kind: 'shared' })),
+      save: (baseRevision, body) => store.api.savePage({ page: 'project', id: P, kind: 'shared', baseRevision, body }) }
+    const view = render(<NotesPage key="a" {...props} />)
+    await waitFor(() => expect(screen.getByText('one')).toBeTruthy())
+    hold = true
+    view.rerender(<><NotesPage key="a" {...props} /><NotesPage key="b" {...props} /></>)
+    await waitFor(() => expect(reads).toHaveLength(1))
+    await waitFor(() => expect(screen.getAllByText('one')).toHaveLength(2))
+  })
+
+  it('another page under the same view: its own session; one page\'s words are never saved into the other', async () => {
+    const P2 = '55555555-5555-4555-8555-555555555555'
+    const store = createMemoryNotesApi()
+    store.otherSaves('project', P, 'shared', 'first page')
+    store.otherSaves('project', P2, 'shared', 'second page')
+    const props = (id) => ({ pageKey: `test:${id}:shared`, label: 'Notes',
+      load: () => store.api.readPage({ page: 'project', id, kind: 'shared' }),
+      save: (baseRevision, body) => store.api.savePage({ page: 'project', id, kind: 'shared', baseRevision, body }) })
+    const view = render(<NotesPage key="same" {...props(P)} />)
+    await waitFor(() => expect(screen.getByText('first page')).toBeTruthy())
+    view.rerender(<NotesPage key="same" {...props(P2)} />)
+    await waitFor(() => expect(screen.getByText('second page')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    type('second page, changed')
+    view.rerender(<NotesPage key="same" {...props(P)} />)
+    await waitFor(() => expect(store.pageText('project', P2, 'shared')).toBe('second page, changed'))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(store.pageText('project', P, 'shared')).toBe('first page')
+  })
+
   it('a live read that comes back after a save is older, and is not taken', async () => {
     const store = createMemoryNotesApi()
     store.otherSaves('project', P, 'shared', 'a')

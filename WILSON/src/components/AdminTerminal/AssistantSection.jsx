@@ -115,6 +115,9 @@ function CardState({ state, words, onRetry, rows = 2, quiet = false, children })
 }
 
 export default function AssistantSection({ isActive, workspaceId, wm }) {
+  // The company notes load on the section's first opening, as every card here.
+  const [opened, setOpened] = useState(!!isActive)
+  if (isActive && !opened) setOpened(true)
   const [settings, setSettings] = useState(null)
   const [state, setState] = useState('idle') // idle | loading | ready | error
   const [loadWords, setLoadWords] = useState(null)
@@ -250,11 +253,13 @@ export default function AssistantSection({ isActive, workspaceId, wm }) {
       {/* The company notes page: the Notes update's component (src/pipeline/notes/CompanyNotes.jsx). */}
       <Card title="Company notes">
         <p className="at-card-desc">The assistant reads this in every conversation and keeps it current.</p>
-        <LazyPart load={loadCompanyNotes} title="Company notes" waiting="Opening notes…">
-          {({ CompanyNotes }) => (
-            <CompanyNotes describe={false} nameOf={(id) => wm?.members?.find((m) => m.user_id === id)?.display_name || null} />
-          )}
-        </LazyPart>
+        {opened && (
+          <LazyPart load={loadCompanyNotes} title="Company notes" waiting="Opening notes…">
+            {({ CompanyNotes }) => (
+              <CompanyNotes describe={false} nameOf={(id) => wm?.members?.find((m) => m.user_id === id)?.display_name || null} />
+            )}
+          </LazyPart>
+        )}
       </Card>
 
       <UsageCard isActive={isActive} workspaceId={workspaceId} members={wm?.members} />

@@ -79,7 +79,12 @@ describe('where the notes are mounted', () => {
     expect(pane).toContain("{panel?.kind === 'company' && <CompanyNotesPanel onClose={closePanel} />}")
   })
   it('the Admin terminal\'s Assistant section: the company page in its card, loaded on first draw, without a second description', () => {
-    expect(assistantSection).toMatch(/<Card title="Company notes"> <p className="at-card-desc">[^<]*<\/p> <LazyPart load=\{loadCompanyNotes\} title="Company notes" waiting="Opening notes…"> \{\(\{ CompanyNotes \}\) => \( <CompanyNotes describe=\{false\} nameOf=\{[^}]*\}[^>]*\/> \)\} <\/LazyPart> <\/Card>/)
+    expect(assistantSection).toMatch(/<Card title="Company notes"> <p className="at-card-desc">[^<]*<\/p> \{opened && \( <LazyPart load=\{loadCompanyNotes\} title="Company notes" waiting="Opening notes…"> \{\(\{ CompanyNotes \}\) => \( <CompanyNotes describe=\{false\} nameOf=\{[^}]*\}[^>]*\/> \)\} <\/LazyPart> \)\} <\/Card>/)
+    // Loaded on the section's first opening, as every card there.
+    expect(assistantSection).toContain('const [opened, setOpened] = useState(!!isActive)')
+    expect(assistantSection).toContain('if (isActive && !opened) setOpened(true)')
+    // The project loading again shuts the panel; it is never reopened on its own.
+    expect(summary).toContain('useEffect(() => { if (loading) setNotesFor(null) }, [loading])')
     expect(assistantSection).toContain("const loadCompanyNotes = () => import('../../pipeline/notes/CompanyNotes')")
   })
   it('CONTROL: a mount left in a comment is no mount, whether a JSX, block, whole-line or trailing one', () => {
@@ -166,6 +171,28 @@ describe('company notes (her answer Q9: admins and company managers; asked of th
     expect(container.textContent).toBe('')
     expect(store.calls).toEqual([])
   })
+  it('another company chosen under an open page: its page is read only once the database answers for it', async () => {
+    rabbit.current = { adapterMode: 'supabase' }
+    perms.current = { ready: true, userId: 'u-me', role: 'admin', workspaceId: W }
+    const store = createMemoryNotesApi({ role: 'admin' })
+    const W2 = '44444444-4444-4444-8444-444444444444'
+    let answer = null
+    const api = {
+      ...store.api,
+      canKeepCompanyNotes: vi.fn((ws) => (ws === W ? Promise.resolve(true) : new Promise((r) => { answer = r }))),
+      readPage: vi.fn((args) => store.api.readPage(args)),
+    }
+    const view = render(<CompanyNotes api={api} />)
+    await waitFor(() => expect(api.readPage).toHaveBeenCalledWith({ page: 'company', id: W }))
+    perms.current = { ...perms.current, workspaceId: W2 }
+    view.rerender(<CompanyNotes api={api} />)
+    await waitFor(() => expect(api.canKeepCompanyNotes).toHaveBeenCalledWith(W2))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(api.readPage).not.toHaveBeenCalledWith({ page: 'company', id: W2 })
+    answer(true)
+    await waitFor(() => expect(api.readPage).toHaveBeenCalledWith({ page: 'company', id: W2 }))
+  })
+
   it('a company manager the database agrees is one: the page, which they can write', async () => {
     rabbit.current = { adapterMode: 'supabase' }
     perms.current = { ready: true, userId: 'u-me', role: 'manager', workspaceId: W }
@@ -190,5 +217,16 @@ describe('company notes (her answer Q9: admins and company managers; asked of th
     await waitFor(() => expect(screen.getByText('Only admins and company managers keep the company notes.')).toBeTruthy())
     expect(screen.queryByRole('textbox')).toBeNull()
     expect(store.called()).not.toContain('readPage')
+  })
+})
+
+describe('the dev fixtures', () => {
+  it('name the pages in their history by the ids the store gave them: the AI memory reads as the AI memory', async () => {
+    const { createNotesFixtures } = await import('../../dev/fixtures/notesFixtures')
+    const members = [{ user_id: 'u-me' }, { user_id: 'u-lee' }, { user_id: 'u-kim' }]
+    const store = createNotesFixtures({ userId: 'u-me', appRole: 'admin', projectId: P, workspaceId: W, members })
+    const kinds = await store.api.listPageIds({ page: 'project', id: P })
+    const pages = (await store.api.listProjectHistory(P)).filter((h) => h.entity_type === 'project_notes')
+    expect(pages.map((h) => kinds.get(h.entity_id))).toEqual(['shared', 'memory'])
   })
 })

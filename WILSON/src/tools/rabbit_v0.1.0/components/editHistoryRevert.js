@@ -46,7 +46,7 @@ export const REVERTABLE_TABLES = {
 // projects history entry for it; excluded, a pointer-only entry plans as
 // a noop (no Revert button) and a mixed one reverts its other fields
 // (S3a review round 1, sql#3).
-const EXCLUDED_FIELDS = new Set([
+export const EXCLUDED_FIELDS = new Set([
   'id', 'workspace_id',
   'created_at', 'created_by', 'updated_at', 'updated_by',
   'last_updated_at', 'last_updated_by',
