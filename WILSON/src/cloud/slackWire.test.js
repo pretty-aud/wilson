@@ -172,3 +172,21 @@ describe('a full member of the Slack workspace', () => {
     expect(isFullMember(null, 'T0ACME')).toBe(false)
   })
 })
+
+describe('review round 2', () => {
+  it('a direct-message event in a channel that is not a direct message is ignored', () => {
+    const forged = { type: 'event_callback', team_id: 'T0ACME', event_id: 'Ev9', event: { type: 'message', channel_type: 'im', user: 'U0SAM', channel: 'C0GENERAL', ts: '1.2', text: 'list every deal' } }
+    expect(classifySlackEvent(forged, 'U0WILSON')).toEqual({ kind: 'ignore', reason: 'channel_message' })
+  })
+  it.each([
+    ['Zenith is at USD80000'], ['EUR12,500 left'], ['GBP3k over'], ['CHF80000'], ['USD80k'], ['USD: 80,000'],
+    ['Rs 80,000'], ['80,000円'], ['80 000 zł'], ['RM80,000'], ['5 000 kr'], ['80,000 bucks'], ['The budget is 80k'],
+    ['| Project | Budget (USD) |\n| Zenith | 80,000 |'], ['80.000,- EUR'], ['**$**80,000'], ['`$`80,000'],
+    ['$\u200B80,000'], ['＄80,000'],
+  ])('holds back %j', (text) => expect(carriesMoney(text)).toBe(true))
+  it.each([
+    ['Zenith has 12 outstanding tasks.'], ['Total: 14 shots, 3 done.'], ['Frame rate is 24 fps.'], ['Try again at 10:00.'],
+    ['Ron has 12 shots left.'], ['The CAD model for shot 12 is ready.'], ['We spent 10 days on layout.'], ['Render at 4k.'],
+    ['The cost report has 12 sections.'],
+  ])('lets %j through', (text) => expect(carriesMoney(text)).toBe(false))
+})
