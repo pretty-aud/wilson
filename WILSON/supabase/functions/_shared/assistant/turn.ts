@@ -51,6 +51,8 @@ export type TurnDeps = {
   pipeline?: PipelineCompute
   onEvent?: (e: { type: 'step'; tool: string; ok: boolean }) => void
   onModelCall?: (usage: ModelUsage | undefined, stopReason: string | null) => void
+  /** A model call that failed (its usage row says so). */
+  onModelFail?: () => void
 }
 
 export type Done = {
@@ -161,8 +163,18 @@ async function pipelineAudience(ctx: ExecCtx): Promise<boolean> {
 }
 
 function modelErrorCode(err: unknown): TurnErrorCode {
-  if (err instanceof ModelError) return err.kind === 'key' ? 'no_key' : err.kind === 'busy' ? 'model_unavailable' : 'server_error'
+  if (err instanceof ModelError) {
+    if (err.kind === 'key') return 'no_key'
+    if (err.kind === 'busy') return 'model_unavailable'
+    if (err.kind === 'image_too_big') return 'image_too_big'
+  }
   return 'server_error'
+}
+
+/** The endpoint's clock stopped a model call: the turn is out of time, which is "more", not an error. */
+function outOfTime(err: unknown): boolean {
+  const name = (err as { name?: unknown } | null)?.name
+  return name === 'TimeoutError' || name === 'AbortError'
 }
 
 function clip(text: string): string {
@@ -185,6 +197,9 @@ export async function runTurn(who: Who, input: TurnInput, deps: TurnDeps): Promi
     { type: 'text', text: situation(who, switches, input.open, todayIn(deps.now(), who.timeZone)) },
   ]
   const messages = conversation(input)
+  // The ceiling is on what the turn ADDS (tool results, replies): the person's own message and
+  // files are what they sent, and the endpoint cuts those before the turn starts.
+  const startChars = JSON.stringify(messages).length
   let steps = 0
   let resumes = 0
   let more = false
@@ -192,12 +207,14 @@ export async function runTurn(who: Who, input: TurnInput, deps: TurnDeps): Promi
   let last: { content: ContentBlock[] } | null = null
   for (;;) {
     if (steps >= MAX_STEPS || deps.elapsedMs() > deps.budgetMs) { more = true; break }
-    if (steps > 0 && JSON.stringify(messages).length > CONVERSATION_CHARS) { more = true; break }
+    if (steps > 0 && JSON.stringify(messages).length - startChars > CONVERSATION_CHARS) { more = true; break }
     steps++
     let reply
     try {
       reply = await deps.model({ system, messages, tools, maxTokens: MAX_REPLY_TOKENS })
     } catch (err) {
+      deps.onModelFail?.()
+      if (outOfTime(err)) { more = true; break }
       const code = modelErrorCode(err)
       error = { code, message: TURN_ERRORS[code] }
       break

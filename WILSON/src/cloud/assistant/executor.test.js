@@ -540,3 +540,57 @@ describe('review round 1', () => {
     expect(t.ctx.state.tools).toEqual(['unknown'])
   })
 })
+
+describe('review round 1, flows', () => {
+  it('a file turn stops at ten changes even after a plan was asked for; nothing is stored for the plan (B3)', async () => {
+    const conv = 'c0000000-0000-4000-8000-0000000000c1'
+    for (const round of ['F1', 'F2']) {
+      const t = turn(world, P.kim, PLACES.app, { who: { conversation: conv, hasFiles: true } })
+      for (let i = 0; i < 10; i++) expect(await t.call('create_item', { kind: 'tasks', project: IDS.billboard, fields: { title: `${round}-${i}` } })).not.toHaveProperty('refused')
+      expect(await t.call('create_item', { kind: 'tasks', project: IDS.billboard, fields: { title: `${round}-11` } })).toMatchObject({ refused: 'plan_first' })
+      expect(t.ctx.state.pending).toMatchObject({ kind: 'plan' })
+      await t.end()
+      expect(world.tables.assistant_pending ?? []).toHaveLength(0)
+    }
+  })
+  it('Undo takes back a deal the turn created (B4)', async () => {
+    const t = turn(world, P.kim)
+    expect(await t.call('update_item', { kind: 'projects', id: IDS.zenith, fields: { bid_budget: 5000 } })).not.toHaveProperty('refused')
+    expect(world.tables.project_deals.find((d) => d.project_id === IDS.zenith).bid_budget).toBe(5000)
+    const r = await undoTurn(turn(world, P.kim).ctx, t.who.turn)
+    expect(r.undone).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'projects', id: IDS.zenith, fields: ['bid_budget'] })]))
+    expect(world.tables.project_deals.find((d) => d.project_id === IDS.zenith).bid_budget).toBeNull()
+  })
+  it('Undo takes back an edit to a link on the asker\'s own task (B9)', async () => {
+    const t = turn(world, P.sam)
+    expect(await t.call('update_item', { kind: 'task_links', id: IDS.linkSam, fields: { label: 'Board v2' } })).not.toHaveProperty('refused')
+    const r = await undoTurn(turn(world, P.sam).ctx, t.who.turn)
+    expect(r.kept).toEqual([])
+    expect(world.tables.task_links.find((l) => l.id === IDS.linkSam).label).toBe('Board')
+  })
+  it('a second Undo of the same turn is "already" (B10)', async () => {
+    const t = turn(world, P.kim)
+    await t.call('update_item', { kind: 'tasks', id: IDS.tSam, fields: { title: 'Rigging 2' } })
+    await t.call('update_item', { kind: 'tasks', id: IDS.tSam, fields: { title: 'Rigging 3' } })
+    expect((await undoTurn(turn(world, P.kim).ctx, t.who.turn)).already).toBe(false)
+    expect(world.tables.tasks.find((x) => x.id === IDS.tSam).title).toBe('Rigging')
+    expect((await undoTurn(turn(world, P.kim).ctx, t.who.turn)).already).toBe(true)
+  })
+  it('a trashed project is not offered for Undo: the Trash brings it back (B14)', async () => {
+    const conv = 'c0000000-0000-4000-8000-0000000000c2'
+    const ask = turn(world, P.kim, PLACES.app, { who: { conversation: conv } })
+    expect(await ask.call('delete_item', { kind: 'projects', id: IDS.zenith })).toMatchObject({ refused: 'needs_yes' })
+    await ask.end()
+    const yes = turn(world, P.kim, PLACES.app, { who: { conversation: conv } })
+    const r = await yes.call('delete_item', { kind: 'projects', id: IDS.zenith })
+    expect(r.removed.to).toContain('Trash')
+    expect(yes.ctx.state.changes.find((c) => c.id === IDS.zenith).undoable).toBe(false)
+  })
+  it('a * in a name is no wildcard; an impossible date and a time with no offset are refused (B16)', async () => {
+    const t = turn(world, P.kim)
+    expect(await t.call('create_item', { kind: 'tasks', project: IDS.billboard, fields: { title: 'Rig*ing' } })).toHaveProperty('created')
+    expect(await t.call('update_item', { kind: 'tasks', id: IDS.tSam, fields: { start_date: '2026-02-31' } })).toMatchObject({ refused: 'bad_value' })
+    expect(await t.call('reminders', { action: 'set', text: 'call Acme', when: '2026-12-10T09:00:00' })).toMatchObject({ refused: 'bad_value' })
+    expect(await t.call('reminders', { action: 'set', text: 'call Acme', when: '2026-12-10T09:00:00+01:00' })).toHaveProperty('set')
+  })
+})

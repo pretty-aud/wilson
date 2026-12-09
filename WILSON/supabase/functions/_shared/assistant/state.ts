@@ -46,8 +46,6 @@ export type TurnState = {
   marks: 'unchecked' | 'ok' | 'failed'
   /** Changes made this turn (the plan-first count). */
   changeCount: number
-  /** How many changes an agreed plan allows this turn; null: none agreed. */
-  planAllowance: number | null
   /** Turn ids of the conversation's earlier replies, oldest first (from the app's history). */
   historyTurns: string[]
   /**
@@ -68,7 +66,7 @@ export function newState(historyTurns: string[] = []): TurnState {
   return {
     changes: [], refusals: [], warnings: [], actions: [], pending: null,
     reload: new Set(), verdicts: new Map(), marks: 'unchecked',
-    changeCount: 0, planAllowance: null, historyTurns, earlierPending: [], askedThisTurn: new Set(),
+    changeCount: 0, historyTurns, earlierPending: [], askedThisTurn: new Set(),
     classes: new Set(), items: new Set(), tools: [],
   }
 }
@@ -235,7 +233,8 @@ export function checkValue(field: Field, value: unknown): Checked {
       return { ok: true, value: v }
     }
     case 'date': {
-      if (typeof value !== 'string' || !DATE_RE.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`))) {
+      if (typeof value !== 'string' || !DATE_RE.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`))
+        || new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) !== value) {
         return { ok: false, detail: `${field.label} must be a date like 2026-12-31.` }
       }
       return { ok: true, value }
@@ -282,8 +281,7 @@ export function mayCountChange(ctx: ExecCtx): 'ok' | 'plan_first' | 'ceiling' {
   const n = ctx.state.changeCount
   if (n >= TURN_CHANGES_MAX) return 'ceiling'
   if (ctx.who.hasFiles) {
-    const allowance = ctx.state.planAllowance ?? FILE_TURN_CHANGES
-    if (n >= allowance) return 'plan_first'
+    if (n >= FILE_TURN_CHANGES) return 'plan_first'
   }
   return 'ok'
 }
@@ -313,9 +311,6 @@ export async function loadPending(ctx: ExecCtx): Promise<void> {
       id: String(r.id), kind: r.kind === 'plan' ? 'plan' : 'delete', target: (r.target ?? {}) as Record<string, unknown>,
       count: Number(r.count) || 0, expires_at: String(r.expires_at),
     }))
-    const now = ctx.now().getTime()
-    const plan = ctx.state.earlierPending.find((p) => p.kind === 'plan' && Date.parse(p.expires_at) > now)
-    if (plan && ctx.who.hasFiles) ctx.state.planAllowance = Math.max(0, plan.count)
   } catch { /* no table yet: nothing can be waiting */ }
 }
 

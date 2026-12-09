@@ -195,8 +195,10 @@ export async function reminders(ctx: ExecCtx, input: Record<string, unknown>): P
     if (action === 'set') {
       const body = typeof input.text === 'string' ? input.text.trim() : ''
       if (!body || body.length > 500) return refuse(ctx, 'bad_value', { detail: 'A reminder is 1 to 500 characters of text.' })
-      const when = typeof input.when === 'string' ? Date.parse(input.when) : NaN
-      if (Number.isNaN(when)) return refuse(ctx, 'bad_value', { detail: 'Say when, as a date and time.' })
+      // The time carries its offset: a bare time would be read in the server's zone, not the person's.
+      const raw = typeof input.when === 'string' ? input.when.trim() : ''
+      const when = /(Z|[+-]\d{2}:?\d{2})$/i.test(raw) ? Date.parse(raw) : NaN
+      if (Number.isNaN(when)) return refuse(ctx, 'bad_value', { detail: `Give the time with its offset from UTC, like 2026-12-10T09:00:00+01:00${ctx.who.timeZone ? ` (the person's zone is ${ctx.who.timeZone})` : ''}.` })
       const row: Row = { body, due_at: new Date(when).toISOString() }
       if (isUuid(input.project)) {
         const v = await verdictFor(ctx, input.project)

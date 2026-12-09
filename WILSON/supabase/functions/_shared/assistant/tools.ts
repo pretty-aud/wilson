@@ -15,6 +15,7 @@ import { myNotes, reminders, sharedNotes } from './notes.ts'
 import { getLesson, listCourses, listLessons } from './otter.ts'
 import { listPeople, salesOverview, startOutline } from './extras.ts'
 import { refuse, type ExecCtx, type ToolResult } from './state.ts'
+import { TOOL_REFUSALS, type RefusalCode } from './refusals.ts'
 import { dataHere, personalPlace, privateEnough, type Surface, type Who } from './who.ts'
 import type { PersonDb, Row } from './door.ts'
 
@@ -176,7 +177,8 @@ export async function runTool(ctx: ExecCtx, name: string, input: unknown, opts: 
   const extra = opts.extra.find((t) => t.name === name && t.surfaces.includes(ctx.who.surface))
   if (extra) {
     const r = await extra.run(ctx.who, args, ctx.db)
-    if (r.refusal) ctx.state.refusals.push({ code: 'not_allowed' })
+    // A refusal keeps its own code (and the step shows as refused), with the tool's own words.
+    if (r.refusal) return refuse(ctx, (r.refusal in TOOL_REFUSALS ? r.refusal : 'not_allowed') as RefusalCode, { detail: r.text })
     return { result: r.text }
   }
   if (!dataHere(ctx.who.place)) return refuse(ctx, 'not_here')

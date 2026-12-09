@@ -64,6 +64,13 @@ export async function startOutline(ctx: ExecCtx, input: Record<string, unknown>,
  * arithmetic is build 4's `pipelineCompute.ts`, handed in by the entry. "Quiet"
  * takes its time from build 1's `project_last_activity`, never from history.
  */
+/** A read over many ids, in parts: a long `in` list breaks the address, and the activity function takes 500 at most. */
+async function inParts<T>(ids: unknown[], read: (part: unknown[]) => Promise<T[]>, size = 200): Promise<T[]> {
+  const out: T[] = []
+  for (let i = 0; i < ids.length; i += size) out.push(...await read(ids.slice(i, i + size)))
+  return out
+}
+
 export async function salesOverview(ctx: ExecCtx): Promise<ToolResult> {
   if (!privateEnough(ctx.who.place)) return refuse(ctx, 'not_here')
   if (!ctx.switches.allow_money) return refuse(ctx, 'switched_off')
@@ -71,15 +78,15 @@ export async function salesOverview(ctx: ExecCtx): Promise<ToolResult> {
   try {
     const deals = await ctx.db.select('project_deals', { columns: ['id', 'project_id', 'bid_budget', 'actual_budget', 'award_chance'], limit: 2000 })
     if (!deals.length) return { figures: null, note: 'You see the deals of the projects you manage, and there are none yet.' }
-    const ids = deals.map((d) => d.project_id)
-    const read = await ctx.db.select('projects', { columns: ['id', 'title', 'sales_stage', 'client_id', 'client_name', 'budget_currency', 'start_date', 'end_date', 'status', 'project_type', 'created_at', 'is_private', 'personal_owner_id'], where: [['id', 'in', ids]], limit: 2000 })
+    const read = await inParts(deals.map((d) => d.project_id), (part) => ctx.db.select('projects', { columns: ['id', 'title', 'sales_stage', 'client_id', 'client_name', 'budget_currency', 'start_date', 'end_date', 'status', 'project_type', 'created_at', 'is_private', 'personal_owner_id'], where: [['id', 'in', part]], limit: 1000 }))
     // Private projects and personal spaces exist only in the app and a direct message.
     const projects = privateProjectsHere(ctx.who.place) ? read : read.filter((p) => p.is_private !== true && !p.personal_owner_id)
     const byId = new Map(projects.map((p) => [String(p.id), p]))
+    const ids = [...byId.keys()]
     const joined: Row[] = deals.filter((d) => byId.has(String(d.project_id))).map((d): Row => ({ ...d, projects: byId.get(String(d.project_id)) }))
-    const payments = await ctx.db.select('project_payments', { columns: ['id', 'project_id', 'label', 'amount', 'due', 'invoiced_on', 'paid_on'], where: [['project_id', 'in', ids]], limit: 5000 })
+    const payments = await inParts(ids, (part) => ctx.db.select('project_payments', { columns: ['id', 'project_id', 'label', 'amount', 'due', 'invoiced_on', 'paid_on'], where: [['project_id', 'in', part]], limit: 1000 }))
     // "Quiet" from build 1's gated time, never from history rows the asker may not read.
-    const lastChanges = (await ctx.db.rpc('project_last_activity', { p_projects: ids }) as Row[]) ?? []
+    const lastChanges = await inParts(ids, async (part) => (await ctx.db.rpc('project_last_activity', { p_projects: part }) as Row[]) ?? [])
     const settings = await ctx.db.select('workspace_assistant_settings', { columns: ['quiet_days', 'brief_timezone'], where: [['workspace_id', 'eq', ctx.who.workspaceId]], limit: 1 })
     // The person's zone, else the company's; with neither, UTC, said out loud (never the server's own zone).
     const zone = ctx.who.timeZone || (typeof settings[0]?.brief_timezone === 'string' ? String(settings[0].brief_timezone) : '') || 'UTC'
@@ -92,7 +99,7 @@ export async function salesOverview(ctx: ExecCtx): Promise<ToolResult> {
     return {
       today: overview?.today ?? null, currencies: overview?.currencies ?? [], headline: overview?.headline ?? null,
       quiet: overview?.quiet ?? null, next_steps: steps,
-      note: `Per currency; nothing is converted; award chance never changes a figure.${zone === 'UTC' && !ctx.who.timeZone ? ' Dates are in UTC: no time zone is set.' : ''}`,
+      note: `Per currency; nothing is converted; award chance never changes a figure.${zone === 'UTC' && !ctx.who.timeZone ? ' Dates are in UTC: no time zone is set.' : ''}${deals.length >= 1000 ? ' Only the first 1,000 deals were read.' : ''}`,
     }
   } catch (err) {
     return refuseDb(ctx, err, { kind: 'payments' })

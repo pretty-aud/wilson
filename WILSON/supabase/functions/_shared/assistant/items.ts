@@ -62,10 +62,11 @@ function shortText(v: unknown): unknown {
 }
 
 function likeExact(text: string): string {
-  return text.replace(/[\\%_]/g, (c) => `\\${c}`)
+  // PostgREST reads * as %: it is matched as any one character, and an exact match is checked again here.
+  return text.replace(/[\\%_]/g, (c) => `\\${c}`).replace(/\*/g, '_')
 }
 
-function labelOf(kind: Kind, row: Row | null | undefined, ctx?: ExecCtx, verdict?: Verdict | null): string {
+export function labelOf(kind: Kind, row: Row | null | undefined, ctx?: ExecCtx, verdict?: Verdict | null): string {
   const fd = kind.fields[kind.nameColumn]
   if (ctx && fd) {
     // A payment's label is money; a client's name is a sales fact: in a place that may not show
@@ -169,7 +170,7 @@ async function mayWrite(ctx: ExecCtx, kind: Kind): Promise<ToolResult | null> {
   const count = mayCountChange(ctx)
   if (count === 'ceiling') return refuse(ctx, 'not_allowed', { kind: kind.name, detail: `One reply makes at most ${TURN_CHANGES_MAX} changes.` })
   if (count === 'plan_first') {
-    await askForPlan(ctx)
+    askForPlan(ctx)
     return refuse(ctx, 'plan_first', { kind: kind.name, detail: 'Show the person the whole plan, with how many changes, and ask for a yes.' })
   }
   if (!(await marksArrive(ctx))) {
@@ -178,16 +179,15 @@ async function mayWrite(ctx: ExecCtx, kind: Kind): Promise<ToolResult | null> {
   return null
 }
 
-async function askForPlan(ctx: ExecCtx): Promise<void> {
+/**
+ * More than ten changes from a file: the reply describes the whole plan and asks for a yes. The
+ * plan is carried out in the person's next message, typed with no files attached (a file turn
+ * never makes more than ten changes, whatever was agreed). Nothing is stored for it.
+ */
+function askForPlan(ctx: ExecCtx): void {
   if (ctx.state.pending?.kind === 'plan') return
   const expires = new Date(ctx.now().getTime() + PENDING_MINUTES * 60_000).toISOString()
-  try {
-    await ctx.db.insert('assistant_pending', {
-      conversation_key: ctx.who.conversation, turn_id: ctx.who.turn, kind: 'plan',
-      target: { reason: 'more than ten changes from a file' }, count: TURN_CHANGES_MAX, expires_at: expires,
-    }, ['id'])
-  } catch { /* the refusal stands either way; without the table no plan can be agreed */ }
-  ctx.state.pending = { kind: 'plan', label: 'the plan for the attached file', count: TURN_CHANGES_MAX, expires }
+  ctx.state.pending = { kind: 'plan', label: 'the plan for the attached file', expires }
 }
 
 // ── list_items ─────────────────────────────────────────────────────────────
@@ -346,7 +346,8 @@ async function projectExtras(ctx: ExecCtx, projectId: string): Promise<Row> {
     if (!rows.length) continue
     const by: Record<string, number> = {}
     for (const r of rows) by[String(r.status)] = (by[String(r.status)] ?? 0) + 1
-    progress[k] = { total: rows.length, by_status: by }
+    // The server returns at most 1,000 rows a read: at that cap the count says "at least".
+    progress[k] = rows.length >= 1000 ? { total: rows.length, at_least: true, by_status: by } : { total: rows.length, by_status: by }
   }
   const out: Row = { team: team.map((t) => ({ user_id: t.user_id, name: nameOf(t.user_id), seat: t.project_role })), progress }
   if (await available(ctx.db, 'project_links')) {
@@ -430,7 +431,8 @@ export async function createItem(ctx: ExecCtx, input: Record<string, unknown>): 
       const dupWhere: Where[] = [[kind.nameColumn, 'ilike', likeExact(name.trim())]]
       if (kind.parent && parentId) dupWhere.push([kind.parent.column, 'eq', parentId])
       else if (project && kind.projectColumn && kind.name !== 'projects') dupWhere.push([kind.projectColumn, 'eq', project])
-      const twins = await ctx.db.select(kind.table, { columns: ['id'], where: dupWhere, limit: 1 })
+      const near = await ctx.db.select(kind.table, { columns: ['id', kind.nameColumn], where: dupWhere, limit: 20 })
+      const twins = near.filter((r) => String(r[kind.nameColumn] ?? '').trim().toLowerCase() === name.trim().toLowerCase())
       if (twins.length) return refuse(ctx, 'duplicate', { kind: kind.name, id: String(twins[0].id), detail: 'If a second one is really wanted, say so.' })
     }
   }
@@ -611,6 +613,7 @@ export async function deleteItem(ctx: ExecCtx, input: Record<string, unknown>): 
     return refuseDb(ctx, err, { kind: kind.name, id: String(row.id) })
   }
   ctx.state.changeCount++
-  recordChange(ctx, { kind: kind.name, id: String(row.id), project, action: kind.remove === 'delete' ? 'removed' : 'trashed', label, undoable: kind.history })
-  return { removed: { kind: kind.name, id: row.id, to: kind.remove === 'delete' ? 'gone (Undo brings it back)' : 'the Trash' } }
+  const isProject = kind.name === 'projects'
+  recordChange(ctx, { kind: kind.name, id: String(row.id), project, action: kind.remove === 'delete' ? 'removed' : 'trashed', label, undoable: kind.history && !isProject })
+  return { removed: { kind: kind.name, id: row.id, to: kind.remove === 'delete' ? 'gone (Undo brings it back)' : isProject ? 'the Trash (restore it from the Trash in the app; Undo does not cover a project)' : 'the Trash' } }
 }
