@@ -166,3 +166,22 @@ export function formatHistoryTimestamp(iso) {
 export function actorName(entry) {
   return entry?.actor_label || (entry?.actor_user_id ? 'Former member' : 'System')
 }
+
+/**
+ * Who made a change, and from where (the assistant's track, build 5): the
+ * history row's `via` mark says how it was made, the actor who asked. By hand,
+ * the person, as actorName always said; through the assistant in the app,
+ * "WILSON for Sam"; through it in Slack, "WILSON for Sam (Slack)"; the timer,
+ * "WILSON (scheduled)"; no person and no mark, "System". A row written before
+ * the mark existed has none, and reads as it always did.
+ */
+export function whoLabel(entry) {
+  const person = entry?.actor_label || (entry?.actor_user_id ? 'Former member' : null)
+  switch (entry?.via) {
+    case 'assistant':       return person ? `WILSON for ${person}` : 'WILSON'
+    case 'assistant_slack': return person ? `WILSON for ${person} (Slack)` : 'WILSON (Slack)'
+    case 'scheduled':       return 'WILSON (scheduled)'
+    case 'system':          return 'System'
+    default:                return actorName(entry)
+  }
+}
