@@ -1012,7 +1012,10 @@ export async function runMigration({ workspaceId, dryRun = false, onProgress, lo
     if (bid.amount != null) {
       let refused = true
       try {
-        const { error } = await supabase.from('project_deals').insert({ project_id: projectId, bid_budget: bid.amount })
+        // The data contract's upsert on the project: the database makes an
+        // empty deal row when a project gets a stage, and a plain insert over
+        // that row would be refused.
+        const { error } = await supabase.from('project_deals').upsert({ project_id: projectId, bid_budget: bid.amount }, { onConflict: 'project_id' })
         refused = !!error
       } catch { /* refused */ }
       if (!refused) { report.bidBudgets.carried++; return }
