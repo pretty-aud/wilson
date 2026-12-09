@@ -755,6 +755,31 @@ describe('0151: the reviewer and no-team rules on the Assets tab, and Assigned t
     expect(greyed(within(dialog).getByRole('textbox', { name: 'Name *' }))).toBeNull()
   })
 
+  // The card's picture tool points the row at a picture on this computer and
+  // makes its poster there (no upload to the cloud's picture store), so it is
+  // the items gate's. A seat refused it saw no tool at all; it is greyed in
+  // the tool's place now, saying why.
+  it('a gallery card\'s picture tool: greyed in its place with the reason for a seat with none; CONTROL: a reviewer\'s is live', () => {
+    const itemsReason = projectActionDeniedReason({ appRole: 'user', projectRole: null, isStaffed: true }, 'project.items.write')
+    const hoverMara = () => {
+      fireEvent.click(screen.getByRole('tab', { name: 'Gallery' }))
+      const card = document.querySelector('.rb-asset-card')
+      fireEvent.mouseEnter(card)
+      return within(card).getByRole('button', { name: 'Set thumbnail for Mara' })
+    }
+    page({ appRole: 'user', myProjectRole: null, projectIsStaffed: true })
+    const refused = hoverMara()
+    const gate = greyed(refused)
+    expect(gate?.getAttribute('title')).toBe(itemsReason)
+    expect(gate.classList.contains('rb-asset-card-thumb-gate')).toBe(true)
+    expect(gate.parentElement.classList.contains('rb-asset-card-media')).toBe(true)
+    cleanup(); _resetOverlaysForTests()
+    page({ reviewer: true })
+    const live = hoverMara()
+    expect(greyed(live)).toBeNull()
+    expect(live.parentElement.classList.contains('rb-asset-card-media')).toBe(true)
+  })
+
   it('a reviewer in the asset window: the asset\'s fields live, the template (it creates tasks) disabled with the reason; CONTROL: a member applies it', async () => {
     templates.state.list = [{ id: 'tp1', name: 'Character build', tasks: [{ id: 'k1', name: 'Model', role_slug: 'modeler', bid_days: 3, depends_on: [] }] }]
     const reason = projectActionDeniedReason(REVIEWER, 'project.entity.write')

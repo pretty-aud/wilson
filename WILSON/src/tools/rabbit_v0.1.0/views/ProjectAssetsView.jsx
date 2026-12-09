@@ -688,6 +688,8 @@ export default function ProjectAssetsView() {
         <AssetStatusWarningModal
           asset={assets.find(a => a.id === warningAssetId)}
           onClose={() => setWarningAssetId(null)}
+          canItems={canItems}
+          itemsReason={itemsReason}
         />
       )}
 
@@ -1331,6 +1333,7 @@ function AssetGallery({ assets, phaseById, taskCountByAsset, cardShows = null, c
           thumbRevision={thumbRevision}
           onUpdate={(patch) => { if (canItems) return ctx.updateAsset(a.id, patch) }}
           readOnly={!canItems}
+          readOnlyReason={itemsReason}
           onDelete={() => { if (canWrite) ctx.deleteAsset(a.id) }}
           canDelete={canWrite}
           deleteReason={writeReason}
@@ -1348,11 +1351,14 @@ function AssetGallery({ assets, phaseById, taskCountByAsset, cardShows = null, c
 // words and tone from the one STATUS map; the 2px status-colour bar under
 // the picture said the same thing again and is gone), the name at 600 and
 // the task count in the mono.
-// 0151: `readOnly` (project.items.write refused) leaves the name its words
-// and mounts no picture tool on hover (the tool sits on the picture by the
-// sheet's own position, which a greyed wrapper would undo); Delete is drawn
-// always, greyed with `deleteReason` where `canDelete` is refused.
-function AssetCard({ asset, phaseLabel, taskCount, shows = null, warning, thumbRevision, onUpdate, onDelete, onWarningClick, onDetailClick, onThumbChanged, readOnly = false, canDelete = false, deleteReason = null }) {
+// 0151: `readOnly` (project.items.write refused) leaves the name its words,
+// and the picture tool on hover is greyed with `readOnlyReason` (the greyed
+// wrapper takes the tool's place on the picture, rb-asset-card-thumb-gate);
+// Delete is drawn always, greyed with `deleteReason` where `canDelete` is
+// refused. The picture tool points the row at a picture on this computer
+// (thumbnail_image) and makes its poster on this computer: no upload, so it
+// is the items gate's, a reviewer's too.
+function AssetCard({ asset, phaseLabel, taskCount, shows = null, warning, thumbRevision, onUpdate, onDelete, onWarningClick, onDetailClick, onThumbChanged, readOnly = false, readOnlyReason = null, canDelete = false, deleteReason = null }) {
   // VW1e: which of the card's own lines the view shows (finding 6's rule,
   // built for the Gallery); the picture block is the card and always stays.
   const show = (key) => !shows || shows.has(key)
@@ -1411,12 +1417,12 @@ function AssetCard({ asset, phaseLabel, taskCount, shows = null, warning, thumbR
               className="rb-asset-card-tool rb-asset-card-detail"
               title={`Open ${name}`}
               onClick={onDetailClick} />
-            {!readOnly && (
+            <GatedAction allowed={!readOnly} reason={readOnlyReason} className="rb-asset-card-thumb-gate">
               <IconButton size="sm" Icon={ImagePlus}
                 className="rb-asset-card-tool rb-asset-card-thumb"
                 title={hasThumbnail ? `Change thumbnail for ${name}` : `Set thumbnail for ${name}`}
                 onClick={handleSetThumbnail} />
-            )}
+            </GatedAction>
           </>
         )}
         {/* On the paper, so the badge's tint reads the same over a picture. */}

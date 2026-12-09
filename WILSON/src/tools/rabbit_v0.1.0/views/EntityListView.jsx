@@ -667,9 +667,11 @@ export default function EntityListView({ entity }) {
         />
       )}
 
-      {/* ── Create popup ── (R1: a seat that cannot create never has it) */}
+      {/* ── Create popup ── (R1: a seat that cannot create never has it;
+          0151: its Add files is the entity gate's) */}
       {showCreatePopup && canItems && (
-        <CreateEntityPopup entity={entity} ctx={ctx} count={items.length} onClose={() => setShowCreatePopup(false)} />
+        <CreateEntityPopup entity={entity} ctx={ctx} count={items.length} onClose={() => setShowCreatePopup(false)}
+          canAddFiles={canWrite} addFilesReason={writeReason} />
       )}
 
       {/* ── Delete confirmation ── */}
@@ -1503,7 +1505,12 @@ function ConfirmDialog({ title, message, onConfirm, onCancel, returnTo = null })
 // store the browser's picker cannot give a path (Electron 32 took
 // `File.path` away), so there the button opens the desktop's picker and
 // keeps the paths; the rows are the same either way.
-function CreateEntityPopup({ entity, ctx, count, onClose }) {
+// 0151 (build 6): the popup opens on the items gate (a reviewer creates a
+// level or an experience), but a file is the project's (the files rows, the
+// bucket and the folder all ask can_write_project), so Add files is the
+// entity gate's: `canAddFiles` / `addFilesReason`, greyed with the sentence
+// where it is refused, and nothing picked is uploaded. Defaults closed.
+function CreateEntityPopup({ entity, ctx, count, onClose, canAddFiles = false, addFilesReason = null }) {
   const [name, setName] = useState(`${entity.Noun} ${count + 1}`)
   const [status, setStatus] = useState('not_started')
   const [description, setDescription] = useState('')
@@ -1541,7 +1548,7 @@ function CreateEntityPopup({ entity, ctx, count, onClose }) {
       return
     }
     let failed = []
-    if (row?.id && files.length > 0) {
+    if (row?.id && files.length > 0 && canAddFiles) {
       try {
         ({ failed } = await addFilesToEntity({ ctx, entityType: entity.type, entity: row, picked: files, onProgress: setAdding }))
       } catch (err) { failed = [err?.message || String(err)] }
@@ -1559,11 +1566,13 @@ function CreateEntityPopup({ entity, ctx, count, onClose }) {
   }
 
   function handleFileSelect(e) {
+    if (!canAddFiles) return
     const newFiles = Array.from(e.target.files || []).map(f => ({ name: f.name, file: f }))
     setFiles(prev => [...prev, ...newFiles])
     e.target.value = ''
   }
   async function pickFiles() {
+    if (!canAddFiles) return
     if (!managed) { fileInputRef.current?.click(); return }
     const api = window.electronAPI?.rabbit
     if (!api?.pickFiles) { setFileNote('On this storage files are picked through the desktop app.'); return }
@@ -1618,9 +1627,11 @@ function CreateEntityPopup({ entity, ctx, count, onClose }) {
         <div className="ui-field">
           <span className="ui-field-label">Files</span>
           {!managed && <input ref={fileInputRef} type="file" multiple onChange={handleFileSelect} className="hidden" />}
-          <Button size="sm" Icon={Upload} className="rb-ent-files-add" onClick={pickFiles} title={`Added to the ${entity.noun}'s own folder once it is created`}>
-            Add files
-          </Button>
+          <GatedAction allowed={canAddFiles} reason={addFilesReason}>
+            <Button size="sm" Icon={Upload} className="rb-ent-files-add" onClick={pickFiles} title={`Added to the ${entity.noun}'s own folder once it is created`}>
+              Add files
+            </Button>
+          </GatedAction>
           {(fileNote || adding) && (
             <span className="rb-ent-files-note">
               {adding ? `Adding ${adding.index} of ${adding.total} file${adding.total === 1 ? '' : 's'}; this closes when they are all added.` : fileNote}

@@ -75,6 +75,9 @@ function page({ role = 'user', userId = 'u-sam', ...over } = {}) {
 
 const rowOf = (title) => screen.getByRole('button', { name: `Select "${title}"` }).closest('tr')
 const cell = (title, name) => within(rowOf(title)).getByRole('combobox', { name })
+const heads = () => [...document.querySelectorAll('table.rb-task-table > thead > tr > th')].map((th) => th.textContent.trim())
+/** A row's item cell, under its column's head ('Asset', 'Scene'…). */
+const itemCell = (title, head) => rowOf(title).children[heads().indexOf(head)].firstElementChild
 const greyed = (el) => el.closest('[aria-disabled="true"]')
 const groupBy = (value) => fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value } })
 const band = (label) => [...document.querySelectorAll('tr.rb-task-group-row')].find((r) => r.querySelector('.rb-task-group-label')?.textContent === label)
@@ -113,6 +116,23 @@ describe('a reviewer: their own task is theirs to change, another person\'s is n
     expect(ctx.updateTask).not.toHaveBeenCalled()
     // Its title is still words.
     expect(within(rowOf(THEIRS)).queryByRole('button', { name: THEIRS })).toBeNull()
+  })
+
+  // 0151: a task's items are the entity gate's even on a reviewer's own task
+  // (task_items' rules, and fn_tasks_sync_items behind asset_id, scene_id and
+  // shot_id, ask can_write_project). The cell is words, and says why.
+  it('their own row\'s items: the cell is words, not a picker, and says why on hover', () => {
+    page()
+    const items = itemCell(MINE, 'Asset')
+    expect(items.tagName).toBe('SPAN')
+    expect(items.getAttribute('title')).toBe(`No asset. ${REVIEWER_ENTITY}`)
+  })
+
+  it('CONTROL: a member seat\'s item cell is the picker, its names alone on hover', () => {
+    page({ myProjectRole: 'member' })
+    const items = itemCell(MINE, 'Asset')
+    expect(items.tagName).toBe('BUTTON')
+    expect(items.getAttribute('title')).toBe('No asset')
   })
 
   it('creating stays the entity gate\'s: New is greyed with the entity sentence', () => {

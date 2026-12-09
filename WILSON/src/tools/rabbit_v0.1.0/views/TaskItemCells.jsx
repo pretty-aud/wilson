@@ -185,8 +185,11 @@ function useDraft(store, key) {
  *   open        whether this cell's picker is open
  *   onOpen      (task, kind, element) — a seat that may write, items kept
  *   onOpenWindow  the task's window (where the backend keeps no items)
+ *   reason      why a seat that may not write cannot change them (build 6:
+ *               a task's items are the entity gate's, even on a reviewer's
+ *               own task): said after the names on hover
  */
-export function TaskItemCell({ task, kind, lookup, sort, canWrite = true, available = true, draftStore = null, open = false, onOpen, onOpenWindow }) {
+export function TaskItemCell({ task, kind, lookup, sort, canWrite = true, available = true, draftStore = null, open = false, onOpen, onOpenWindow, reason = null }) {
   const draft = useDraft(draftStore, cellKey(task.id, kind))
   const live = draft ?? lookup.idsOf(task, kind)
   const ids = useMemo(() => sortIdsForDisplay(kind, live, sort, lookup), [kind, live, sort, lookup])
@@ -207,7 +210,7 @@ export function TaskItemCell({ task, kind, lookup, sort, canWrite = true, availa
   }
   if (!canWrite) {
     return (
-      <span className="rb-task-cell-text rb-task-items" data-empty={empty} data-static="true" title={said}>
+      <span className="rb-task-cell-text rb-task-items" data-empty={empty} data-static="true" title={reason ? `${said}. ${reason}` : said}>
         <span aria-hidden="true" className="rb-task-items-shown">{body}</span>
         <span className="sr-only">{said}</span>
       </span>

@@ -84,6 +84,10 @@ const PRIORITY_LABELS = { low: 'Low', medium: 'Medium', high: 'High', urgent: 'U
 function fmt(s) { return (s || '').replace(/_/g, ' ') }
 // How a read-out link is changed where the window cannot (the Dashboard's).
 const RELINK_WORDS = 'Open the project in R.A.B.B.I.T. to re-link this task'
+// Build 6 (0151): a task's fields only the entity gate writes, even on a
+// reviewer's own task — its assignee, and the Placement pickers' fields (its
+// items before 0096).
+const ENTITY_ONLY_FIELDS = ['assignee_id', 'asset_id', 'scene_id', 'shot_id', 'level_id', 'experience_id']
 
 // ═════════════════════════════════════════════════════
 // MAIN EXPORT
@@ -275,10 +279,14 @@ export default function TaskDetailPopup({ taskId, ctx, onClose }) {
   // Build 6: refused here as well as greyed below. Every field of the window
   // commits through this funnel, and it had no gate at all: a reviewer could
   // change another person's task and read the database's refusal in its own
-  // words. Handing the task to someone else is the entity gate's.
+  // words. Handing the task to someone else is the entity gate's, and so are
+  // the Placement pickers' fields (0151): the database turns a task's
+  // asset_id, scene_id and shot_id into its items (fn_tasks_sync_items, 0096),
+  // and only can_write_project writes those, so a reviewer's own task is
+  // refused them as its assignee is.
   function handleUpdate(patch) {
     if (!canEditTask) return undefined
-    if (Object.prototype.hasOwnProperty.call(patch, 'assignee_id') && !canWrite) return undefined
+    if (!canWrite && ENTITY_ONLY_FIELDS.some(k => Object.prototype.hasOwnProperty.call(patch, k))) return undefined
     return guard.update({ ids: task.id, patch, write: () => ctx?.updateTask?.(task.id, patch) })
   }
   // MO3: a text's links are read again once its save has landed, since the server makes them with the write; the
