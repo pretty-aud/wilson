@@ -50,6 +50,12 @@ describe('the pet sends through the assistant\'s road when the switch is on', ()
     expect(blank).toContain('assistantRef.current.reset();')
   })
 
+  it('the pet shows the person\'s due reminders on the assistant\'s road only', () => {
+    expect(APP).toContain('const reminders = useDueReminders({ enabled: ASSISTANT_CHAT && !!authed, userId: perms?.userId || null });')
+    expect(APP).toContain('dueReminders={reminders.due}')
+    expect(APP).toContain('onReminderDone={reminders.done}')
+  })
+
   it('the assistant\'s links are followed before the pet\'s own', () => {
     expect(APP).toMatch(/if \(followAssistantLink\(parts, \{ navigateTo \}\)\) \{ setCompanionOpen\(false\); return; \}/)
   })

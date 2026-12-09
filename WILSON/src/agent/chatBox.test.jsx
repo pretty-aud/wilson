@@ -28,7 +28,7 @@ function road(over = {}) {
   }
 }
 
-function panel({ assistant = road(), messages = [], input = '', agentMode = false, onSendChat = vi.fn() } = {}) {
+function panel({ assistant = road(), messages = [], input = '', agentMode = false, onSendChat = vi.fn(), dueReminders = [], onReminderDone = vi.fn() } = {}) {
   render(
     <PetCompanion
       petData={pet} companionOpen onCompanionToggle={() => {}}
@@ -36,9 +36,10 @@ function panel({ assistant = road(), messages = [], input = '', agentMode = fals
       chatLoading={false} chatThinking={false} feedbackJustRated={false}
       onThumbRating={() => {}} onFeed={() => {}} onPetAction={() => {}}
       isDarkPage assistant={assistant} agentMode={agentMode}
+      dueReminders={dueReminders} onReminderDone={onReminderDone}
     />,
   )
-  return { assistant, onSendChat, panelEl: document.querySelector('[data-chat-panel]') }
+  return { assistant, onSendChat, onReminderDone, panelEl: document.querySelector('[data-chat-panel]') }
 }
 
 const filesDrag = (files) => ({ dataTransfer: { types: ['Files'], files, dropEffect: 'none' } })
@@ -139,6 +140,21 @@ describe('chips and Send', () => {
     const names = screen.getByRole('list', { name: 'Attached files' })
     expect(within(names).getByText('brief.pdf')).toBeTruthy()
     expect(within(names).getByText('board.png')).toBeTruthy()
+  })
+})
+
+describe('a due reminder', () => {
+  it('shows in the panel with Done', () => {
+    const { onReminderDone } = panel({ dueReminders: [{ id: 'r1', body: 'Call Sam about Zenith', due_at: 'x' }] })
+    const box = screen.getByLabelText('Due reminders')
+    expect(within(box).getByText('Reminder: Call Sam about Zenith')).toBeTruthy()
+    fireEvent.click(within(box).getByRole('button', { name: 'Done' }))
+    expect(onReminderDone).toHaveBeenCalledWith('r1')
+  })
+
+  it('not in O.T.T.E.R.\'s agent mode', () => {
+    panel({ agentMode: true, dueReminders: [{ id: 'r1', body: 'x', due_at: 'y' }] })
+    expect(screen.queryByLabelText('Due reminders')).toBeNull()
   })
 })
 

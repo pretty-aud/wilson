@@ -1,0 +1,99 @@
+/** @vitest-environment jsdom */
+// The pet's due reminders: the person's own, due and not done, unless their
+// Slack is linked; Done writes done_at; a person who left takes theirs along;
+// a store without the table shows nothing. Against a fake client.
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { renderHook, act, waitFor, cleanup } from '@testing-library/react'
+
+vi.mock('../cloud/auth/supabaseClient', () => ({ supabase: {} }))
+
+import { useDueReminders } from './useDueReminders'
+
+afterEach(cleanup)
+
+const NOW = Date.parse('2026-12-09T12:00:00Z')
+
+function fakeClient({ rows = [], linked = [], linkError = null, readError = null, holdRead = false } = {}) {
+  const calls = { reads: [], updates: [] }
+  let release
+  const read = {
+    _q: {},
+    select(cols) { this._q.cols = cols; return this },
+    is(c, v) { this._q.is = [c, v]; return this },
+    lte(c, v) { this._q.lte = [c, v]; return this },
+    order(c, o) { this._q.order = [c, o]; return this },
+    limit(n) {
+      this._q.limit = n
+      calls.reads.push({ ...this._q })
+      const answer = { data: readError ? null : rows, error: readError }
+      return holdRead ? new Promise((r) => { release = () => r(answer) }) : Promise.resolve(answer)
+    },
+  }
+  const client = {
+    rpc: vi.fn(async () => ({ data: linkError ? null : linked, error: linkError })),
+    from: vi.fn((t) => {
+      expect(t).toBe('reminders')
+      return {
+        select: (c) => { read._q = {}; return read.select(c) },
+        update: (patch) => ({ eq: async (col, id) => { calls.updates.push({ patch, col, id }); return { error: null } } }),
+      }
+    }),
+  }
+  return { client, calls, release: () => release?.() }
+}
+
+describe('due reminders in the pet', () => {
+  it('reads the person\'s due, undone reminders, at most five, oldest first', async () => {
+    const f = fakeClient({ rows: [{ id: 'r1', body: 'Call Sam about Zenith', due_at: '2026-12-09T11:00:00Z' }] })
+    const { result } = renderHook(() => useDueReminders({ enabled: true, userId: 'u', client: f.client, now: () => NOW }))
+    await waitFor(() => expect(result.current.due).toHaveLength(1))
+    expect(f.calls.reads[0]).toEqual({ cols: 'id, body, due_at', is: ['done_at', null], lte: ['due_at', '2026-12-09T12:00:00.000Z'], order: ['due_at', { ascending: true }], limit: 5 })
+  })
+
+  it('shows none while the person\'s Slack is linked: those come by direct message', async () => {
+    const f = fakeClient({ rows: [{ id: 'r1', body: 'x', due_at: 'y' }], linked: [{ state: 'linked' }] })
+    const { result } = renderHook(() => useDueReminders({ enabled: true, userId: 'u', client: f.client, now: () => NOW }))
+    await waitFor(() => expect(f.client.rpc).toHaveBeenCalledWith('slack_identity_mine'))
+    expect(result.current.due).toEqual([])
+    expect(f.calls.reads).toHaveLength(0)
+  })
+
+  it('a link only proposed, or no Slack function yet, still shows them', async () => {
+    const f = fakeClient({ rows: [{ id: 'r1', body: 'x', due_at: 'y' }], linkError: { code: 'PGRST202' } })
+    const { result } = renderHook(() => useDueReminders({ enabled: true, userId: 'u', client: f.client, now: () => NOW }))
+    await waitFor(() => expect(result.current.due).toHaveLength(1))
+  })
+
+  it('a store without the table shows nothing', async () => {
+    const f = fakeClient({ readError: { code: '42P01', message: 'relation "reminders" does not exist' } })
+    const { result } = renderHook(() => useDueReminders({ enabled: true, userId: 'u', client: f.client, now: () => NOW }))
+    await waitFor(() => expect(f.calls.reads).toHaveLength(1))
+    expect(result.current.due).toEqual([])
+  })
+
+  it('Done takes it off at once and writes done_at on that reminder', async () => {
+    const f = fakeClient({ rows: [{ id: 'r1', body: 'a', due_at: 'x' }, { id: 'r2', body: 'b', due_at: 'x' }] })
+    const { result } = renderHook(() => useDueReminders({ enabled: true, userId: 'u', client: f.client, now: () => NOW }))
+    await waitFor(() => expect(result.current.due).toHaveLength(2))
+    await act(() => result.current.done('r1'))
+    expect(result.current.due.map((r) => r.id)).toEqual(['r2'])
+    expect(f.calls.updates).toEqual([{ patch: { done_at: '2026-12-09T12:00:00.000Z' }, col: 'id', id: 'r1' }])
+  })
+
+  it('a read that lands after the person signed out is dropped', async () => {
+    const f = fakeClient({ rows: [{ id: 'r1', body: 'theirs', due_at: 'x' }], holdRead: true })
+    const { result, rerender } = renderHook((p) => useDueReminders({ client: f.client, now: () => NOW, ...p }), { initialProps: { enabled: true, userId: 'u1' } })
+    await waitFor(() => expect(f.calls.reads).toHaveLength(1))
+    rerender({ enabled: false, userId: null })
+    await act(async () => { f.release() })
+    expect(result.current.due).toEqual([])
+  })
+
+  it('signed out or off the cloud: nothing is read', async () => {
+    const f = fakeClient({ rows: [{ id: 'r1', body: 'x', due_at: 'y' }] })
+    const { result } = renderHook(() => useDueReminders({ enabled: false, userId: 'u', client: f.client, now: () => NOW }))
+    await act(async () => {})
+    expect(f.client.rpc).not.toHaveBeenCalled()
+    expect(result.current.due).toEqual([])
+  })
+})

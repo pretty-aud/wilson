@@ -59,6 +59,9 @@ export default function PetCompanion({
   // Open D.O.G. Null on the old talk-only road. O.T.T.E.R.'s agent mode never
   // uses it: its lesson editor keeps its approve-first view.
   assistant = null,
+  // The person's own due reminders (build 8's useDueReminders), with Done.
+  dueReminders = [],
+  onReminderDone,
 }) {
   const chatEndRef = useRef(null)
   const [dragging, setDragging] = useState(false)
@@ -199,6 +202,16 @@ export default function PetCompanion({
               <div className="flex items-start gap-2 px-3 py-2.5 rounded-sm border text-xs font-mono" style={{ background: isDarkPage ? '#451a03' : '#fef3c7', borderColor: isDarkPage ? '#92400e' : '#f59e0b', color: isDarkPage ? '#fbbf24' : '#92400e' }}>
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                 <span>Sign in to your workspace to {agentMode ? 'use the agent' : `chat with ${name}`}.</span>
+              </div>
+            )}
+            {!isEgg && !agentMode && dueReminders.length > 0 && (
+              <div className="space-y-1" aria-live="polite" aria-label="Due reminders">
+                {dueReminders.map((r) => (
+                  <div key={r.id} className="flex items-start gap-2 px-2 py-1.5 border rounded-control text-caption" style={{ borderColor: accent, color: accent }}>
+                    <span className="flex-1">Reminder: {r.body}</span>
+                    <button type="button" onClick={() => onReminderDone?.(r.id)} className="underline underline-offset-2 hover:opacity-70">Done</button>
+                  </div>
+                ))}
               </div>
             )}
             {!isEgg && activeMessages.length === 0 && !aiUnavailable && (

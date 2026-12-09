@@ -98,6 +98,7 @@ import { reportAppEvent } from './cloud/errorCodes'
 import { RabbitProvider, useRabbit } from './tools/rabbit_v0.1.0/state/RabbitProvider'
 import { ASSISTANT_CHAT } from './agent/assistantSwitch'
 import { useAssistantChat } from './agent/useAssistantChat'
+import { useDueReminders } from './agent/useDueReminders'
 import { handOffToDog, filesForDog } from './agent/dogHandOff'
 import { followAssistantLink, OPEN_ITEM, openItemFromEvent } from './agent/chatLinks'
 // Post-overhaul S3c, step 7 (D12): an unsaved edit asks before every exit.
@@ -2895,6 +2896,21 @@ function PetHost({
   });
   const assistantRef = useRef(assistant);
   assistantRef.current = assistant;
+  // A person's own due reminders, shown by the pet until their Slack is linked
+  // (on the assistant's road: the assistant is what sets them).
+  const reminders = useDueReminders({ enabled: ASSISTANT_CHAT && !!authed, userId: perms?.userId || null });
+  const dueCount = reminders.due.length;
+  const dueSeenRef = useRef(0);
+  useEffect(() => {
+    if (dueCount > dueSeenRef.current) {
+      setAttentionJump(true);
+      const t = setTimeout(() => setAttentionJump(false), 500);
+      dueSeenRef.current = dueCount;
+      return () => clearTimeout(t);
+    }
+    dueSeenRef.current = dueCount;
+    return undefined;
+  }, [dueCount]);
   // App's loads, its stale-copy refresh and its sign-out set the pet through
   // this. 🚨 F4, review round 1 (A-3; OUTSTANDING F4-04): WHEN APP BLANKS THE
   // PET, THE PERSON IS LEAVING (a sign-out, or another account signed in over
@@ -3666,6 +3682,8 @@ function PetHost({
         chatLoading={ASSISTANT_CHAT ? assistant.busy : chatLoading}
         chatThinking={ASSISTANT_CHAT ? assistant.busy : chatThinking}
         assistant={assistantView}
+        dueReminders={reminders.due}
+        onReminderDone={reminders.done}
         feedbackJustRated={feedbackJustRated}
         thumbFlash={thumbFlash}
         onThumbRating={handleThumbRating}
