@@ -11,7 +11,8 @@
 // =============================================================================
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { CellSelect, Drawer, Field, Input, StatusBadge, Stat, useInlineText } from '../../ui'
+import { X } from 'lucide-react'
+import { CellSelect, Drawer, Field, IconButton, Input, StatusBadge, Stat, useInlineText } from '../../ui'
 import { usePermissions } from '../../permissions/usePermissions'
 import { useWorkspaceMembers } from '../../components/TeamMembers/useWorkspaceMembers'
 import { formatMoney } from '../../tools/rabbit_v0.1.0/components/CurrencyDisplay'
@@ -86,7 +87,8 @@ export function ClientPanel({ clientId, focusName = false, onClose }) {
       onClose={onClose}
       title={client ? <ClientName client={client} focusName={focusName} onSave={(v) => save('name', v)} /> : (state.status === 'loading' ? 'Loading…' : 'Client')}
       label={client ? `Client ${client.name}` : 'Client'}
-      width="xl"
+      width="xxl"
+      actions={<IconButton size="sm" Icon={X} title="Close" onClick={onClose} />}
     >
       {state.status === 'failed' ? (
         <p className="pipe-field-error" role="alert">This client could not be read: {state.error}</p>

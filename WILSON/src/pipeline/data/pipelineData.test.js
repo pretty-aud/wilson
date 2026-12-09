@@ -7,14 +7,23 @@
 // =============================================================================
 
 import { describe, it, expect } from 'vitest'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createPipelineData, CLIENT_SELECT, DEAL_SELECT, DUPLICATE_NEW_CLIENT_WORDS, DUPLICATE_CLIENT_WORDS, MONEY_METHODS, PIPELINE_DATA_METHODS } from './pipelineData'
 import { PIPELINE_UNAVAILABLE_WORDS, REFUSED_WORDS, NOT_ALLOWED_WORDS, SIGNED_OUT_WORDS } from './errors'
 import { createFakePipelineData } from './fakePipelineData'
 
+// What the database answers an upsert on a deal, every time: 0143 grants
+// UPDATE on the three figures only, and PostgREST's upsert also sets
+// project_id. So a deal saved in these tests proves no upsert was sent.
+const DEAL_UPSERT_REFUSED = { data: null, error: { code: '42501', message: 'permission denied for table project_deals' } }
+const refusesDealUpsert = (q) => q.table === 'project_deals' && q.ops.some(o => o[0] === 'upsert')
+
 /** A client that records every query and answers each with `answer(query)`. */
 function recording(answer = () => ({ data: [], error: null })) {
   const log = []
-  const thenable = (q) => ({ then: (res, rej) => Promise.resolve(answer(q, log)).then(res, rej) })
+  const thenable = (q) => ({ then: (res, rej) => Promise.resolve(refusesDealUpsert(q) ? DEAL_UPSERT_REFUSED : answer(q, log)).then(res, rej) })
   const client = {
     from(table) {
       const q = { table, ops: [] }
@@ -55,12 +64,85 @@ describe('what a request sends', () => {
     expect(log).toEqual([])
   })
 
-  it('the deal: an upsert on the project, with only the deal\'s numbers', async () => {
+  // The database grants UPDATE on the three figures only. PostgREST's upsert
+  // also sets project_id (ON CONFLICT ... DO UPDATE SET project_id = ...), so
+  // an upsert is refused every time: the deal is updated, or else inserted.
+  it('the deal: the figures updated on the project\'s row, and nothing else sent', async () => {
     const { data, log } = recording(() => ({ data: [{ id: 'd1', project_id: 'p1', bid_budget: 80000 }], error: null }))
     await data.saveDeal('p1', { bid_budget: 80000 })
+    expect(log).toHaveLength(1)
     expect(log[0].table).toBe('project_deals')
-    expect(op(log[0], 'upsert').slice(1)).toEqual([{ project_id: 'p1', bid_budget: 80000 }, { onConflict: 'project_id' }])
+    expect(op(log[0], 'update')[1]).toEqual({ bid_budget: 80000 })
+    expect(op(log[0], 'eq').slice(1)).toEqual(['project_id', 'p1'])
     expect(op(log[0], 'select')[1]).toBe(DEAL_SELECT)
+    expect(log.some(q => op(q, 'upsert'))).toBe(false)
+  })
+
+  it('a project with no deal row yet: the update changes nothing, so the row is inserted with its project', async () => {
+    const { data, log } = recording((q) => (op(q, 'insert') ? { data: [{ id: 'd1', project_id: 'p1', bid_budget: 80000 }], error: null } : { data: [], error: null }))
+    expect(await data.saveDeal('p1', { bid_budget: 80000 })).toMatchObject({ id: 'd1' })
+    expect(log.map(q => (op(q, 'update') ? 'update' : op(q, 'insert') ? 'insert' : '?'))).toEqual(['update', 'insert'])
+    expect(op(log[1], 'insert')[1]).toEqual({ project_id: 'p1', bid_budget: 80000 })
+    expect(log.some(q => op(q, 'upsert'))).toBe(false)
+  })
+
+  it('a row made meanwhile (the insert meets it): the figures are updated on it once more', async () => {
+    let updates = 0
+    const { data, log } = recording((q) => {
+      if (op(q, 'insert')) return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "project_deals_project_id_key"' } }
+      updates += 1
+      return { data: updates === 1 ? [] : [{ id: 'd0', project_id: 'p1', bid_budget: 80000 }], error: null }
+    })
+    expect(await data.saveDeal('p1', { bid_budget: 80000 })).toMatchObject({ id: 'd0' })
+    expect(log.map(q => (op(q, 'update') ? 'update' : 'insert'))).toEqual(['update', 'insert', 'update'])
+  })
+
+  it('a refused deal says so: the insert\'s refusal, or no row changed at all', async () => {
+    const refusedInsert = recording((q) => (op(q, 'insert') ? { data: null, error: { code: '42501', message: 'new row violates row-level security policy for table "project_deals"' } } : { data: [], error: null }))
+    await expect(refusedInsert.data.saveDeal('p1', { bid_budget: 1 })).rejects.toThrow(NOT_ALLOWED_WORDS)
+    const nothing = recording((q) => (op(q, 'insert') ? { data: null, error: { code: '23505', message: 'duplicate key' } } : { data: [], error: null }))
+    await expect(nothing.data.saveDeal('p1', { bid_budget: 1 })).rejects.toThrow(REFUSED_WORDS)
+  })
+
+  it('no file under src writes a deal with an upsert: the database refuses it every time', () => {
+    const src = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
+    const files = []
+    const walk = (dir) => {
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name)
+        if (statSync(path).isDirectory()) walk(path)
+        else if (/\.(jsx?|tsx?)$/.test(name) && !/\.test\./.test(name)) files.push(path)
+      }
+    }
+    walk(src)
+    expect(files.length).toBeGreaterThan(100)
+    const upserting = files.filter(path => {
+      const text = readFileSync(path, 'utf8')
+      return text.includes('project_deals') && /\.upsert\(/.test(text)
+    })
+    expect(upserting).toEqual([])
+  })
+
+  it('manager seats are counted as the Pipeline\'s gate counts them: this company, no personal space, nothing in the trash', async () => {
+    const { data, log } = recording(() => ({ data: [{ project_id: 'p1' }], error: null }))
+    expect(await data.listMyManagerSeats('u1', 'ws1')).toEqual(['p1'])
+    const q = log[0]
+    expect(q.table).toBe('project_members')
+    const filters = q.ops.filter(o => o[0] === 'eq' || o[0] === 'is').map(o => o.slice(0, 3))
+    expect(filters).toEqual([
+      ['eq', 'user_id', 'u1'], ['eq', 'project_role', 'manager'], ['eq', 'projects.workspace_id', 'ws1'],
+      ['is', 'projects.personal_owner_id', null], ['is', 'projects.deleted_at', null],
+    ])
+    expect(await data.listMyManagerSeats('u1', null)).toEqual([])
+    expect(log).toHaveLength(1)
+  })
+
+  it('a list longer than one answer is read whole, a page at a time, in one order', async () => {
+    const page = (from) => Array.from({ length: from === 0 ? 1000 : 3 }, (_, i) => ({ id: `p${from + i}`, client_id: 'c1' }))
+    const { data, log } = recording((q) => ({ data: page(op(q, 'range')[1]), error: null }))
+    expect(await data.countClientProjects()).toEqual({ c1: 1003 })
+    expect(log.map(q => op(q, 'range').slice(1))).toEqual([[0, 999], [1000, 1999]])
+    expect(log.every(q => op(q, 'order')[1] === 'id')).toBe(true)
   })
 
   it('a project\'s client and stage: one column each, on that project', async () => {

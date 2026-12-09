@@ -251,32 +251,32 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
           <p className="pipe-muted">No payments scheduled</p>
         ) : (
           <>
-            <div className="pipe-pay-grid" role="table" aria-label="Payments">
-              <div className="pipe-pay-row pipe-pay-head" role="row">
-                <span role="columnheader">{FIELD_LABEL.label}</span>
-                <span role="columnheader">{FIELD_LABEL.amount}</span>
-                <span role="columnheader">{FIELD_LABEL.due}</span>
-                <span role="columnheader">{FIELD_LABEL.invoiced_on}</span>
-                <span role="columnheader">{FIELD_LABEL.paid_on}</span>
-                <span role="columnheader"><span className="sr-only">Actions</span></span>
-              </div>
+            <ul className="pipe-pay-list" aria-label="Payments">
               {rows.map(row => {
                 const name = row.label || 'Payment'
                 return (
-                  <div key={row.id} className="pipe-pay-row" role="row">
-                    <span role="cell"><PaymentInput value={row.label} label={`Label of ${name}`} onSave={(v) => savePayment(row, 'label', v)} /></span>
-                    <span role="cell"><PaymentInput type="number" value={row.amount} label={`Amount of ${name}`} onSave={(v) => savePayment(row, 'amount', v)} /></span>
-                    <span role="cell" className="pipe-pay-due">
-                      <PaymentDate value={row.due} label={`Due date of ${name}`} onSave={(v) => savePayment(row, 'due', v)} />
+                  <li key={row.id} className="pipe-pay">
+                    <div className="pipe-pay-line">
+                      <PaymentInput value={row.label} label={`Label of ${name}`} onSave={(v) => savePayment(row, 'label', v)} />
+                      <PaymentInput type="number" value={row.amount} label={`Amount of ${name}`} onSave={(v) => savePayment(row, 'amount', v)} />
                       {paymentState(row, clock) === 'overdue' && <Badge className="pipe-overdue">Overdue</Badge>}
-                    </span>
-                    <span role="cell"><PaymentDate value={row.invoiced_on} label={`Invoice date of ${name}`} onSave={(v) => savePayment(row, 'invoiced_on', v)} /></span>
-                    <span role="cell"><PaymentDate value={row.paid_on} label={`Paid date of ${name}`} onSave={(v) => savePayment(row, 'paid_on', v)} /></span>
-                    <span role="cell"><IconButton size="sm" Icon={X} title={`Remove the payment ${name}`} onClick={() => removePayment(row)} /></span>
-                  </div>
+                      <IconButton size="sm" Icon={X} title={`Remove the payment ${name}`} onClick={() => removePayment(row)} />
+                    </div>
+                    <div className="pipe-pay-dates">
+                      <Field label={FIELD_LABEL.due}>
+                        <PaymentDate value={row.due} label={`Due date of ${name}`} onSave={(v) => savePayment(row, 'due', v)} />
+                      </Field>
+                      <Field label={FIELD_LABEL.invoiced_on}>
+                        <PaymentDate value={row.invoiced_on} label={`Invoice date of ${name}`} onSave={(v) => savePayment(row, 'invoiced_on', v)} />
+                      </Field>
+                      <Field label={FIELD_LABEL.paid_on}>
+                        <PaymentDate value={row.paid_on} label={`Paid date of ${name}`} onSave={(v) => savePayment(row, 'paid_on', v)} />
+                      </Field>
+                    </div>
+                  </li>
                 )
               })}
-            </div>
+            </ul>
             <div className="pipe-pay-bar" role="img"
               aria-label={`Paid ${money(totals.paid)}, invoiced ${money(totals.invoiced)}, scheduled ${money(totals.scheduled)}${bid != null ? `, of a bid budget of ${money(bid)}` : ''}`}>
               <span className="pipe-pay-bar-part" data-part="paid" style={{ width: `${bar.paid}%` }} />

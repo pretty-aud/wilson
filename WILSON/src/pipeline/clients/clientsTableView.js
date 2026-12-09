@@ -19,21 +19,26 @@ import { timezoneLabel } from './timezones'
 
 export const CLIENTS_TABLE = 'clients'
 
-/** The table's columns in order; the name takes the room the others leave. */
+/**
+ * The table's columns in order, each with its width: in the kit's fixed-layout
+ * table a column with none gets no room once the others fill the screen, so
+ * the name has its own, and the table scrolls sideways past the window with
+ * the name held in place.
+ */
 export function clientsTableColumns({ revenue = false } = {}) {
   const money = revenue ? [
     { key: 'revenue_total', label: 'Revenue total', width: '152px', numeric: true },
     { key: 'revenue_ytd', label: 'Revenue YTD', width: '152px', numeric: true },
   ] : []
   return [
-    { key: 'name', label: FIELD_LABEL.name },
+    { key: 'name', label: FIELD_LABEL.name, width: '240px' },
     { key: 'industry', label: FIELD_LABEL.industry, width: '168px' },
     { key: 'website', label: FIELD_LABEL.website, width: '200px' },
     { key: 'poc_name', label: FIELD_LABEL.poc_name, width: '168px' },
     { key: 'poc_email', label: FIELD_LABEL.poc_email, width: '208px' },
     { key: 'hq_location', label: FIELD_LABEL.hq_location, width: '168px' },
     { key: 'timezone', label: FIELD_LABEL.timezone, width: '216px' },
-    { key: 'projects', label: 'Projects', width: '96px', numeric: true },
+    { key: 'projects', label: 'Projects', width: '120px', numeric: true },
     ...money,
     { key: 'slack_channels', label: 'Slack channels', width: '168px' },
   ]

@@ -72,6 +72,19 @@ export function createPipelineData({ getClient }) {
     return list[0]
   }
 
+  // Every row, a page at a time: the server answers at most 1,000 rows to one
+  // request, and a list cut short would count and add up wrong. `makeQuery`
+  // builds the query afresh, ordered to the last key so pages never overlap.
+  const PAGE = 1000
+  async function everyRow(makeQuery, context) {
+    const out = []
+    for (let from = 0; ; from += PAGE) {
+      const page = await rows(makeQuery().range(from, from + PAGE - 1), context)
+      out.push(...page)
+      if (page.length < PAGE) return out
+    }
+  }
+
   async function rpc(name, args, context) {
     const client = await db()
     const { data, error } = await client.rpc(name, args)
@@ -125,14 +138,21 @@ export function createPipelineData({ getClient }) {
     },
 
     /**
-     * The projects this person holds the manager seat on (not money: which
-     * seats are theirs). Someone with none, and no admin, is in no project's
-     * money audience, so no money is asked for them at all.
+     * The projects of this company this person holds the manager seat on (not
+     * money: which seats are theirs), counted as the Pipeline's gate counts
+     * them: never a personal space (its owner's one seat is a manager's) nor a
+     * project in the trash. Someone with none, and no admin, is in no
+     * project's money audience, so no money is asked for them at all.
      */
-    async listMyManagerSeats(userId) {
-      if (!userId) return []
+    async listMyManagerSeats(userId, workspaceId) {
+      if (!userId || !workspaceId) return []
       const client = await db()
-      const list = await rows(client.from('project_members').select('project_id').eq('user_id', userId).eq('project_role', 'manager'))
+      const list = await rows(client.from('project_members')
+        .select('project_id, projects!inner(id)')
+        .eq('user_id', userId).eq('project_role', 'manager')
+        .eq('projects.workspace_id', workspaceId)
+        .is('projects.personal_owner_id', null)
+        .is('projects.deleted_at', null))
       return list.map(r => r.project_id).filter(Boolean)
     },
 
@@ -140,7 +160,7 @@ export function createPipelineData({ getClient }) {
 
     async listClients() {
       const client = await db()
-      return rows(client.from('clients').select(CLIENT_SELECT).order('name'))
+      return everyRow(() => client.from('clients').select(CLIENT_SELECT).order('name').order('id'))
     },
 
     /** A new client. `values.id` may be the caller's own uuid (Undo makes one again under its id). */
@@ -206,7 +226,7 @@ export function createPipelineData({ getClient }) {
     /** How many projects each client has that this person can open: `{ [clientId]: n }`. */
     async countClientProjects() {
       const client = await db()
-      const list = await rows(client.from('projects').select('id, client_id').not('client_id', 'is', null))
+      const list = await everyRow(() => client.from('projects').select('id, client_id').not('client_id', 'is', null).order('id'))
       const counts = {}
       for (const p of list) counts[p.client_id] = (counts[p.client_id] || 0) + 1
       return counts
@@ -244,14 +264,32 @@ export function createPipelineData({ getClient }) {
     /** The Pipeline: every deal this person may read whose project has a stage, with that project. */
     async listPipelineDeals() {
       const client = await db()
-      return rows(client.from('project_deals').select(PIPELINE_DEALS_SELECT).not('projects.sales_stage', 'is', null))
+      return everyRow(() => client.from('project_deals').select(PIPELINE_DEALS_SELECT).not('projects.sales_stage', 'is', null).order('id'))
     },
 
-    /** Change the typed numbers: made if the project has no deal row yet. */
+    /**
+     * Change the typed numbers; the row is made when the project has none.
+     * Never an upsert: the database grants UPDATE on the three figures only,
+     * and an upsert also sets project_id, so it is always refused. So: UPDATE
+     * the figures; no row changed, INSERT one; a row made meanwhile (a stage
+     * given, another window: 23505), UPDATE once more. A refusal is said.
+     */
     async saveDeal(projectId, patch) {
-      const row = { project_id: projectId, ...pickFields(patch, DEAL_FIELDS) }
+      const figures = pickFields(patch, DEAL_FIELDS)
       const client = await db()
-      return one(client.from('project_deals').upsert(row, { onConflict: 'project_id' }).select(DEAL_SELECT))
+      const update = () => rows(client.from('project_deals').update(figures).eq('project_id', projectId).select(DEAL_SELECT))
+      let list = await update()
+      if (list.length) return list[0]
+      const { data, error } = await client.from('project_deals').insert({ project_id: projectId, ...figures }).select(DEAL_SELECT)
+      if (!error) {
+        const made = Array.isArray(data) ? data : (data ? [data] : [])
+        if (made.length) return made[0]
+        throw refusedError()
+      }
+      if (error.code !== '23505') throw pipelineError(error)
+      list = await update()
+      if (list.length) return list[0]
+      throw refusedError()
     },
 
     // ── Payments (money) ─────────────────────────────────────────────────────

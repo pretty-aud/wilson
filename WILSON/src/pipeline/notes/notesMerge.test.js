@@ -39,13 +39,21 @@ describe('diffHunks', () => {
     ]
     for (const [a, b] of cases) expect(apply(a, b, diffHunks(a, b)), JSON.stringify([a, b])).toEqual(b)
   })
-  it('two unrelated long texts are one change, quickly, and still rebuild', () => {
+  it('two unrelated long texts are one change (past the bound, no search), and still rebuild', () => {
     const a = Array.from({ length: 3000 }, (_, i) => `Zenith line ${i}`)
     const b = Array.from({ length: 3000 }, (_, i) => `Billboard line ${i}`)
-    const t0 = Date.now()
     const hunks = diffHunks(a, b)
-    expect(Date.now() - t0).toBeLessThan(3000)
+    expect(hunks).toEqual([{ aStart: 0, aEnd: 3000, bStart: 0, bEnd: 3000 }])
     expect(apply(a, b, hunks)).toEqual(b)
+  })
+  it('a page written with \\r\\n reads as the same lines as one written with \\n', () => {
+    expect(splitLines('a\r\nb\rc\nd')).toEqual(['a', 'b', 'c', 'd'])
+    expect(merge3('x\r\ny', 'x\ny\nmine', 'x\r\ny2')).toBe('x\ny2\nmine')
+  })
+  it('strict: where both changed the same lines it gives up (null); elsewhere it merges', () => {
+    expect(merge3('Bid: 200', 'Bid: 100', 'Bid: 300', { strict: true })).toBeNull()
+    expect(merge3('a\nBid: 200', 'a\nBid: 100', 'a2\nBid: 200', { strict: true })).toBe('a2\nBid: 100')
+    expect(merge3('Bid: 200', 'Bid: 100', 'Bid: 300')).toBe('Bid: 300\nBid: 100')
   })
 })
 
