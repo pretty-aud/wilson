@@ -167,7 +167,7 @@ export function buildBrief(data: BriefData, due: Extract<BriefDue, { due: true }
     if (o.bids.length === 0) lines.push('- none')
     for (const b of o.bids.slice(0, LIST_MAX)) {
       const bid = !money ? '' : b.bid_budget !== null ? `: ${fmtMoney({ currency: b.currency, amount: b.bid_budget })}` : ': no bid budget'
-      const chance = b.award_chance !== null ? `, ${b.award_chance}%` : ''
+      const chance = money && b.award_chance !== null ? `, ${b.award_chance}%` : ''
       lines.push(`- ${plain(b.title) || 'Untitled project'} (${STAGE_LABELS[b.sales_stage!]})${bid}${chance}`)
     }
     lines.push(...more(o.bids.length))
