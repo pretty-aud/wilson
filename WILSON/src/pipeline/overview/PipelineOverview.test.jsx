@@ -419,6 +419,16 @@ describe('it reads only while shown, and again at a change', () => {
     expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(2)
   })
 
+  it('reads once when it comes back, even as the pane moves its counters at the same moment', async () => {
+    const view = show()
+    await screen.findByText('Active projects', { selector: '.ui-stat-label' })
+    view.update({ shown: false })
+    view.update({ shown: true, live: { project_deals: 1, project_payments: 1 } })
+    await waitFor(() => expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(2))
+    await new Promise((r) => setTimeout(r, 600))
+    expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(2)
+  })
+
   it('never lets an older read land over a newer one', async () => {
     const answers = []
     const data = {
@@ -450,7 +460,7 @@ describe('what a person can do from the Overview', () => {
   it('marks a reminder done at once, and Undo in the toast brings it back', async () => {
     const view = show({ toasts: true })
     const week = within(await screen.findByRole('region', { name: 'This week' }))
-    const row = week.getByText('Call Sam at Acme about the spot').closest('li')
+    const row = (await week.findByText('Call Sam at Acme about the spot')).closest('li')
     fireEvent.click(within(row).getByRole('button', { name: 'Done' }))
     await waitFor(() => expect(week.queryByText('Call Sam at Acme about the spot')).toBeNull())
     expect(view.reads.setReminderDone).toHaveBeenCalledWith('r-call', expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/))
@@ -472,7 +482,7 @@ describe('what a person can do from the Overview', () => {
     const week = within(await screen.findByRole('region', { name: 'This week' }))
     view.update({ live: { project_deals: 1 } })
     await waitFor(() => expect(answerOld).not.toBeNull(), { timeout: 2000 })
-    const row = week.getByText('Call Sam at Acme about the spot').closest('li')
+    const row = (await week.findByText('Call Sam at Acme about the spot')).closest('li')
     fireEvent.click(within(row).getByRole('button', { name: 'Done' }))
     await waitFor(() => expect(week.queryByText('Call Sam at Acme about the spot')).toBeNull())
     // The read that left before Done comes back with the reminder still open: it must not reopen it.
@@ -489,7 +499,7 @@ describe('what a person can do from the Overview', () => {
     })
     const view = show({ reads, toasts: true })
     const week = within(await screen.findByRole('region', { name: 'This week' }))
-    fireEvent.click(within(week.getByText('Call Sam at Acme about the spot').closest('li')).getByRole('button', { name: 'Done' }))
+    fireEvent.click(within((await week.findByText('Call Sam at Acme about the spot')).closest('li')).getByRole('button', { name: 'Done' }))
     await waitFor(() => expect(week.queryByText('Call Sam at Acme about the spot')).toBeNull())
     // A read after the write: the database no longer lists it.
     view.update({ live: { project_deals: 1 } })
@@ -502,7 +512,7 @@ describe('what a person can do from the Overview', () => {
   it('puts a reminder back and says why when the database refuses', async () => {
     show({ reads: fakeReads({ setReminderDone: new Error('The reminder could not be changed: it is gone, or it is not yours.') }) })
     const week = within(await screen.findByRole('region', { name: 'This week' }))
-    const row = week.getByText('Call Sam at Acme about the spot').closest('li')
+    const row = (await week.findByText('Call Sam at Acme about the spot')).closest('li')
     fireEvent.click(within(row).getByRole('button', { name: 'Done' }))
     expect(await week.findByRole('alert')).toBeTruthy()
     expect(week.getByText('The reminder could not be changed: it is gone, or it is not yours.')).toBeTruthy()

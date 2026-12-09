@@ -165,19 +165,26 @@ export function useOverviewData({ shown, reads = overviewReads }) {
     }
   }, [ready, userId, workspaceId, offline, data, isAdmin, reads])
 
-  // Read when the Overview comes on screen (and when who is asking changes).
-  useEffect(() => {
-    if (shown) load()
-  }, [shown, load])
-
   // A change while on screen: read again once the burst settles. A change
-  // while hidden is caught by the read above when the Overview comes back.
+  // while hidden is caught by the read below when the Overview comes back.
   // A project's own row changing is told by noteProjectRowChange (the
   // Overview's ProjectRowChanges follows the company's channel for it).
   const [projectsMoved, setProjectsMoved] = useState(0)
   const noteProjectRowChange = useCallback(() => setProjectsMoved((n) => n + 1), [])
   const liveKey = LIVE_TABLES.reduce((n, table) => n + (live[table] || 0), projectsMoved)
   const liveRef = useRef(liveKey)
+  const liveNowRef = useRef(liveKey)
+  useEffect(() => { liveNowRef.current = liveKey })
+
+  // Read when the Overview comes on screen (and when who is asking changes).
+  // The pane moves its counters as the page comes back; this read covers
+  // those changes, so they do not cause a second one.
+  useEffect(() => {
+    if (!shown) return
+    liveRef.current = liveNowRef.current
+    load()
+  }, [shown, load])
+
   useEffect(() => {
     if (liveRef.current === liveKey) return undefined
     liveRef.current = liveKey
