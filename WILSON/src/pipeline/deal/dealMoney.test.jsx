@@ -35,8 +35,9 @@ const world = () => createFakePipelineData({
 })
 const field = (name) => screen.getByRole('spinbutton', { name: new RegExp(name) })
 // A folder run shares the machine with other files: answers may take longer.
-const SLOW = { timeout: 3000 }
-const type = (input, value) => { fireEvent.change(input, { target: { value } }); fireEvent.blur(input) }
+const SLOW = { timeout: 5000 }
+// As a person types: into the field they are in (focus), then leave it.
+const type = (input, value) => { fireEvent.focus(input); fireEvent.change(input, { target: { value } }); fireEvent.blur(input) }
 
 describe('two figures refused while both are on their way', () => {
   it('each goes back to its own saved figure, and each refusal is said', async () => {
@@ -49,6 +50,8 @@ describe('two figures refused while both are on their way', () => {
     const held = fake.hold('saveDeal')
     type(field('Bid budget'), '90000')
     type(field('Actual budget'), '75000')
+    // Both saves are on their way before either answer comes back.
+    expect(fake.calls.filter((c) => c.method === 'saveDeal').map((c) => c.args[1])).toEqual([{ bid_budget: 90000 }, { actual_budget: 75000 }])
     await act(async () => { held.release() })
     await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2), SLOW)
     expect(field('Bid budget').value).toBe('80000')
