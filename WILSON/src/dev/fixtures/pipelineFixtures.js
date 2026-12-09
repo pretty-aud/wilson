@@ -33,7 +33,9 @@ import {
 
 // The database's own sentences (0141's guard; the trash function's refusal).
 const GUARD_WORDS = 'Only an admin of the company or this project\'s manager may change its client or stage.'
-const TRASH_WORDS = 'Only an admin of the company can move a client to the trash or bring it back.'
+const TRASH_WORDS = 'Only an admin of the company can put a client in the Trash.'
+const RESTORE_WORDS = 'Only an admin of the company can take a client out of the Trash.'
+const LINK_WORDS = 'That client cannot be linked to this project.'
 const RLS = (table) => ({ code: '42501', message: `new row violates row-level security policy for table "${table}"` })
 
 const DAY = 86_400_000
@@ -249,13 +251,13 @@ export function createPipelineFixtures({ store, userId, appRole, workspaceId, sa
     async trashClient(clientId) {
       if (!isAdmin) throw pipelineError({ code: '42501', message: TRASH_WORDS })
       const c = clientOf(clientId)
-      if (!c || c.deleted_at) return
+      if (!c || c.deleted_at) throw pipelineError({ code: '22023', message: 'That client is not in the company, or is already in the Trash.' })
       c.deleted_at = stamp()
       w.trashed.push({ id: c.id, name: c.name, deleted_at: c.deleted_at, deleted_by: userId })
       emit('clients', 'UPDATE', c)
     },
     async restoreClient(clientId) {
-      if (!isAdmin) throw pipelineError({ code: '42501', message: TRASH_WORDS })
+      if (!isAdmin) throw pipelineError({ code: '42501', message: RESTORE_WORDS })
       const c = clientOf(clientId)
       if (!c || !c.deleted_at) throw pipelineError({ code: '22023', message: 'That client is not in the company\'s Trash.' })
       if (takenName(c.name, c.id)) throw pipelineError({ code: '23505', message: 'duplicate key' }, { duplicate: 'A live client already has this name: rename one of them first.' })
@@ -266,30 +268,35 @@ export function createPipelineFixtures({ store, userId, appRole, workspaceId, sa
     async listTrashedClients() { return isAdmin ? copy(w.trashed) : [] },
     async clientsFromProjectNames() {
       if (!isAdmin) throw pipelineError({ code: '42501', message: 'Only an admin of the company can do this.' })
+      // 0141: exact spellings are linked (a client made for a new one); a name
+      // a live client has in another spelling is left to link by hand.
       let created = 0
       let linked = 0
+      const byHand = new Map()
       for (const p of liveProjects().filter((x) => !x.client_id && String(x.client_name ?? '').trim())) {
-        let c = w.clients.find((x) => !x.deleted_at && fold(x.name) === fold(p.client_name))
-        if (!c) { c = await api.createClient({ name: p.client_name }); created += 1; c = clientOf(c.id) }
+        const name = String(p.client_name).trim()
+        let c = w.clients.find((x) => !x.deleted_at && x.name === name)
+        if (!c && w.clients.some((x) => !x.deleted_at && fold(x.name) === fold(name))) { byHand.set(name, (byHand.get(name) || 0) + 1); continue }
+        if (!c) { c = clientOf((await api.createClient({ name })).id); created += 1 }
         p.client_id = c.id
-        p.client_name = c.name
         linked += 1
       }
-      return { created, linked, toLinkByHand: [] }
+      return { created, linked, toLinkByHand: [...byHand].map(([name, projects]) => ({ name, projects })) }
     },
 
     async getProjectSales(projectId) { const p = projectOf(projectId); return visibleProject(p) ? copy(sales(p)) : null },
-    async listClientProjects(clientId) {
-      return copy(projects().filter((p) => p.client_id === clientId).map(sales).sort((a, b) => fold(a.title).localeCompare(fold(b.title))))
+    async listClientProjects(clientId, onlyIds) {
+      const kept = (p) => !Array.isArray(onlyIds) || onlyIds.includes(p.id)
+      return copy(projects().filter((p) => p.client_id === clientId && kept(p)).map(sales).sort((a, b) => fold(a.title).localeCompare(fold(b.title))))
     },
     async listProjectStages() {
       const out = {}
       for (const p of projects()) out[p.id] = { sales_stage: p.sales_stage ?? null, client_id: p.client_id ?? null, client_name: p.client_name ?? null }
       return out
     },
-    async countClientProjects() {
+    async countClientProjects(onlyIds) {
       const counts = {}
-      for (const p of projects()) if (p.client_id) counts[p.client_id] = (counts[p.client_id] || 0) + 1
+      for (const p of projects()) if (p.client_id && (!Array.isArray(onlyIds) || onlyIds.includes(p.id))) counts[p.client_id] = (counts[p.client_id] || 0) + 1
       return counts
     },
     async setProjectClient(projectId, clientId) {
@@ -297,7 +304,8 @@ export function createPipelineFixtures({ store, userId, appRole, workspaceId, sa
       if (!visibleProject(p)) throw refusedError()
       if (!mayAccessProjectMoney(projectId)) throw pipelineError({ code: '42501', message: GUARD_WORDS })
       const c = clientId ? clientOf(clientId) : null
-      if (clientId && (!c || c.deleted_at)) throw pipelineError({ code: '23503', message: 'missing client' })
+      // 0141's guard: a client this person cannot see, or one in the Trash.
+      if (clientId && !maySeeClient(c)) throw pipelineError({ code: '42501', message: LINK_WORDS })
       p.client_id = c ? c.id : null
       if (c) p.client_name = c.name
       touch(projectId)
@@ -456,6 +464,7 @@ export function createPipelineFixtures({ store, userId, appRole, workspaceId, sa
     world: w,
     /** The rules, for the other builds' stand-ins: never written twice. */
     mayAccessProjectMoney,
+    maySeeClient: (clientId) => maySeeClient(clientOf(clientId)),
     canOpenPipeline,
     projects,
     /** A change on the pipeline topic (ids only), as the database broadcasts it. */

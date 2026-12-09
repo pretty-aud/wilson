@@ -258,3 +258,40 @@ describe('live outside the Pipeline (Resources > Projects, the Control panel)', 
   })
 })
 
+
+describe('who listens to the company\'s pipeline topic (the controller\'s round-1 point)', () => {
+  it('only the money audience: a person without money never asks to join (the database would refuse them)', async () => {
+    perms.current = BASIC
+    const { ProjectCommercialFields } = await import('./ProjectCommercialFields')
+    const outside = world()
+    render(<PipelineDataProvider value={outside}><ProjectCommercialFields projectId="p-acme" money={{ ready: true, allowed: false, failed: false }} /></PipelineDataProvider>)
+    await screen.findByRole('button', { name: /Stage/ }, SLOW).catch(() => null)
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    expect(outside.methodsCalled()).not.toContain('subscribePipeline')
+    cleanup()
+    perms.current = ADMIN
+    const inside = world()
+    render(<PipelineDataProvider value={inside}><ProjectCommercialFields projectId="p-acme" money={{ ready: true, allowed: true, failed: false }} /></PipelineDataProvider>)
+    await waitFor(() => expect(inside.methodsCalled()).toContain('subscribePipeline'), SLOW)
+  })
+})
+
+describe('the person\'s today, for a paid date', () => {
+  it('is the day in their own time zone, and today itself is taken', async () => {
+    const { todayIn } = await import('./DealMoney')
+    const at = new Date('2026-12-09T23:30:00Z')
+    expect(todayIn({ now: at, timeZone: 'Pacific/Auckland' })).toBe('2026-12-10')
+    expect(todayIn({ now: at, timeZone: 'America/Los_Angeles' })).toBe('2026-12-09')
+    perms.current = ADMIN
+    const fake = createFakePipelineData({
+      dealAccess: ['p-acme'], projects: [{ ...PROJECT }],
+      deals: [{ id: 'd1', project_id: 'p-acme', bid_budget: 80000, actual_budget: null, award_chance: null }],
+      payments: [{ id: 'pay1', project_id: 'p-acme', label: 'Deposit', amount: 20000, due: '2020-01-15', invoiced_on: null, paid_on: null, sort_order: 0 }],
+    })
+    render(<PipelineDataProvider value={fake}><DealMoney projectId="p-acme" stage="active" /></PipelineDataProvider>)
+    const paid = await screen.findByLabelText('Paid date of Deposit', {}, SLOW)
+    const today = paid.getAttribute('max')
+    type(paid, today)
+    await waitFor(() => expect(fake.world.payments[0].paid_on).toBe(today), SLOW)
+  })
+})

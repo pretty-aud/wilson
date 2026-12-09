@@ -104,6 +104,8 @@ describe('a panel closed while its projects\' money checks are on their way (rev
   it('asks for no deal once it has gone', async () => {
     perms.current = { ready: true, role: 'user', userId: 'u-sam', workspaceId: 'ws-1', can: () => false }
     const fake = world()
+    // The project's own manager: a non-admin sees only the projects they manage.
+    fake.world.managerSeats.push('p1')
     const held = fake.hold('canAccessProjectDeal')
     panel(fake)
     await screen.findByRole('button', { name: 'Spring launch' })
@@ -112,5 +114,39 @@ describe('a panel closed while its projects\' money checks are on their way (rev
     held.release()
     await new Promise(r => setTimeout(r, 50))
     expect(fake.methodsCalled()).not.toContain('listDealsFor')
+  })
+})
+
+describe('the client\'s projects, for a person who is not an admin (her answer)', () => {
+  const MANAGER = { ready: true, role: 'manager', userId: 'u-lee', workspaceId: 'ws-1', can: () => false }
+  const twoProjects = (managerSeats = ['p1']) => createFakePipelineData({
+    dealAccess: managerSeats, managerSeats,
+    clients: [{ id: 'c-acme', name: 'Acme', industry: 'Media' }],
+    projects: [
+      { id: 'p1', title: 'Spring launch', client_id: 'c-acme', sales_stage: 'active', budget_currency: 'USD' },
+      { id: 'p2', title: 'Storefront film', client_id: 'c-acme', sales_stage: 'bidding', budget_currency: 'USD' },
+    ],
+    deals: [{ id: 'd1', project_id: 'p1', bid_budget: 80000, actual_budget: null, award_chance: null }],
+  })
+
+  it('a manager with a plain seat on a second project of the same client sees only the one they manage', async () => {
+    perms.current = MANAGER
+    panel(twoProjects())
+    await screen.findByRole('button', { name: 'Spring launch' })
+    expect(screen.queryByRole('button', { name: 'Storefront film' })).toBeNull()
+  })
+
+  it('managing none of them: no project listed, said in plain words', async () => {
+    perms.current = MANAGER
+    panel(twoProjects([]))
+    await screen.findByText('No projects that you manage')
+    expect(screen.queryByRole('button', { name: 'Spring launch' })).toBeNull()
+  })
+
+  it('an admin sees every one', async () => {
+    perms.current = ADMIN
+    panel(twoProjects())
+    await screen.findByRole('button', { name: 'Storefront film' })
+    expect(screen.getByRole('button', { name: 'Spring launch' })).toBeTruthy()
   })
 })

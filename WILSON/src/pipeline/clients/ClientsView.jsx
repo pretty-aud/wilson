@@ -74,9 +74,12 @@ export default function ClientsView({ shown = true }) {
   const [reloads, setReloads] = useState(0)
   const liveClients = live.clients || 0
   useEffect(() => {
-    if (!shown) return undefined
+    if (!shown || !perms.ready) return undefined
     let alive = true
-    Promise.all([data.listClients(), data.countClientProjects()]).then(
+    // Her answer: a person who is not an admin counts, for each client, only
+    // the projects they manage; an admin counts every one.
+    const managed = isAdmin ? Promise.resolve(undefined) : data.listMyManagerSeats(perms.userId, perms.workspaceId)
+    managed.then((only) => Promise.all([data.listClients(), data.countClientProjects(only)])).then(
       ([rows, counts]) => { if (alive) setState({ status: 'ready', rows, counts, error: null }) },
       (err) => {
         if (!alive) return
@@ -85,7 +88,7 @@ export default function ClientsView({ shown = true }) {
       },
     )
     return () => { alive = false }
-  }, [data, shown, reloads, liveClients])
+  }, [data, shown, reloads, liveClients, perms.ready, isAdmin, perms.userId, perms.workspaceId])
   const rows = state.rows
   const reload = useCallback(() => setReloads(n => n + 1), [])
 

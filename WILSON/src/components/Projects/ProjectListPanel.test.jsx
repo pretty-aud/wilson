@@ -243,3 +243,13 @@ describe('the stage and the linked client, read-only (the assistant\'s track, bu
     expect(within(row).queryByText('Bidding')).toBeNull()
   })
 })
+
+describe('the client cell\'s own rule (the assistant\'s track, build 3)', () => {
+  it('lays the client and the stage badge out in one row with a gap, wrapping in a narrow column', () => {
+    const rule = css.match(/\.pj-client-cell \{([^}]*)\}/)
+    expect(rule, 'a .pj-client-cell rule').not.toBeNull()
+    expect(rule[1]).toMatch(/display: inline-flex/)
+    expect(rule[1]).toMatch(/flex-wrap: wrap/)
+    expect(rule[1]).toMatch(/gap: /)
+  })
+})

@@ -298,3 +298,34 @@ describe('the fake answers to the same names', () => {
     for (const m of MONEY_METHODS) expect(PIPELINE_DATA_METHODS).toContain(m)
   })
 })
+
+describe('one live channel per company (review round 1)', () => {
+  it('the same function subscribed twice holds two places: stopping one keeps the other', async () => {
+    const handlers = {}
+    const channel = { on: (type, { event }, fn) => { handlers[event] = fn; return channel }, subscribe: () => channel, unsubscribe: () => {} }
+    const client = { realtime: { setAuth: async () => {} }, channel: () => channel, removeChannel: () => {} }
+    const data = createPipelineData({ getClient: async () => client })
+    const heard = []
+    const hear = (e) => heard.push(e)
+    const stopOne = data.subscribePipeline('ws1', hear)
+    data.subscribePipeline('ws1', hear)
+    await new Promise((r) => setTimeout(r, 0))
+    stopOne()
+    handlers.INSERT({ payload: { table: 'clients', operation: 'INSERT', record: { id: 'c1' } } })
+    expect(heard).toHaveLength(1)
+  })
+})
+
+describe('a client\'s projects, kept to the ones given (her answer: a non-admin sees the projects they manage)', () => {
+  it('lists and counts only the given projects; none given, every one; an empty list asks nothing', async () => {
+    const { data, log } = recording(() => ({ data: [{ id: 'p1', client_id: 'c1', title: 'A' }, { id: 'p2', client_id: 'c1', title: 'B' }], error: null }))
+    expect(await data.countClientProjects(['p1'])).toEqual({ c1: 1 })
+    expect(await data.countClientProjects()).toEqual({ c1: 2 })
+    expect((await data.listClientProjects('c1', ['p2'])).map((p) => p.id)).toEqual(['p2'])
+    expect((await data.listClientProjects('c1')).map((p) => p.id)).toEqual(['p1', 'p2'])
+    const asked = log.length
+    expect(await data.countClientProjects([])).toEqual({})
+    expect(await data.listClientProjects('c1', [])).toEqual([])
+    expect(log.length).toBe(asked)
+  })
+})

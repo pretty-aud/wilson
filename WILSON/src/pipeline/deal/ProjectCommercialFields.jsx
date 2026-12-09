@@ -58,7 +58,10 @@ export function ProjectCommercialFields({ projectId, money, currency = 'USD', li
 
   // The Pipeline pane hands its numbers in; elsewhere (Resources > Projects,
   // the Control panel) the card listens for its own project.
-  const projectLive = useProjectLive(live ? null : projectId)
+  // Only the money audience may join the company's pipeline topic (its read
+  // rule is can_open_pipeline; the money audience is inside it): anyone else
+  // reads on open, and is never refused a join.
+  const projectLive = useProjectLive(live || !(money.ready && money.allowed) ? null : projectId)
   const counts = live || projectLive
 
   if (status === 'unavailable') return null

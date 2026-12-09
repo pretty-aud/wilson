@@ -165,3 +165,41 @@ describe('edits stay in memory and are said on the live signal', () => {
     expect((await member.listPipelineDeals()).length).toBe(0)
   })
 })
+
+describe('the database\'s own refusals (review round 1)', () => {
+  it('a client this person cannot see is not linked; the trash and its way back say the database\'s sentences', async () => {
+    const manager = as('manager')
+    await expect(manager.api.setProjectClient(P.acmeLaunch, C.zenith)).rejects.toThrow('That client cannot be linked to this project.')
+    expect(manager.fx.pipeline.maySeeClient(C.acme)).toBe(true)
+    expect(manager.fx.pipeline.maySeeClient(C.zenith)).toBe(false)
+    await expect(manager.api.restoreClient(C.zenith)).rejects.toThrow('Only an admin of the company can take a client out of the Trash.')
+    const admin = as().api
+    await admin.trashClient(C.zenith)
+    await expect(admin.trashClient(C.zenith)).rejects.toThrow('That client is not in the company, or is already in the Trash.')
+  })
+
+  it('the one-time button links exact spellings and leaves another spelling to link by hand', async () => {
+    const { api, store } = as()
+    store.projects.find((p) => p.id === P.studioReel).client_name = 'acme'
+    const lone = { ...store.projects.find((p) => p.id === P.studioReel), id: 'f1c70000-0003-4000-8000-000000000199', title: 'Night shoot', client_name: 'Acme Outdoor' }
+    store.projects.push(lone)
+    const answer = await api.clientsFromProjectNames()
+    expect(answer).toEqual({ created: 1, linked: 1, toLinkByHand: [{ name: 'acme', projects: 1 }] })
+    expect(store.projects.find((p) => p.id === lone.id).client_id).toBeTruthy()
+    expect(store.projects.find((p) => p.id === P.studioReel).client_id).toBeNull()
+  })
+})
+
+describe('each client\'s projects for a person who is not an admin (her answer)', () => {
+  it('the manager lists and counts only Acme\'s project they manage, though they can open the other', async () => {
+    const { api, fx } = as('manager')
+    const seats = await api.listMyManagerSeats(fx.permissions.userId, fx.permissions.workspaceId)
+    expect(seats).toContain(P.acmeLaunch)
+    expect(seats).not.toContain(P.acmeStorefront)
+    expect(await api.getProjectSales(P.acmeStorefront)).not.toBeNull()
+    expect((await api.listClientProjects(C.acme, seats)).map((p) => p.id)).toEqual([P.acmeLaunch])
+    expect((await api.countClientProjects(seats))[C.acme]).toBe(1)
+    // Asked without a list (what an admin asks): every one this person can open.
+    expect((await api.listClientProjects(C.acme)).map((p) => p.id).sort()).toEqual([P.acmeLaunch, P.acmeStorefront].sort())
+  })
+})

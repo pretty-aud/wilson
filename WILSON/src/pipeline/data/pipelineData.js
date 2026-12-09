@@ -50,6 +50,17 @@ const BAD_LINK = 'A link\'s address must start with http:// or https://.'
  * @param {object} deps
  * @param {() => Promise<object|null>} deps.getClient  the signed-in supabase client, or null when signed out
  */
+/**
+ * The rows whose project is one of `onlyIds`; every row when no list is given.
+ * A person who is not an admin sees, for each client, only the projects they
+ * manage (her answer): the views pass that person's manager seats.
+ */
+function keepOnly(list, onlyIds) {
+  if (!Array.isArray(onlyIds)) return list
+  const only = new Set(onlyIds)
+  return list.filter((p) => only.has(p.id))
+}
+
 export function createPipelineData({ getClient }) {
   async function db() {
     const client = await getClient()
@@ -276,10 +287,14 @@ export function createPipelineData({ getClient }) {
       return list[0] || null
     },
 
-    /** The projects linked to a client that this person can open. */
-    async listClientProjects(clientId) {
+    /**
+     * The projects linked to a client that this person can open; with
+     * `onlyIds`, only those of them (a non-admin's managed projects).
+     */
+    async listClientProjects(clientId, onlyIds) {
+      if (Array.isArray(onlyIds) && onlyIds.length === 0) return []
       const client = await db()
-      return rows(client.from('projects').select(PROJECT_SALES_SELECT).eq('client_id', clientId).order('title'))
+      return keepOnly(await rows(client.from('projects').select(PROJECT_SALES_SELECT).eq('client_id', clientId).order('title')), onlyIds)
     },
 
     /**
@@ -295,12 +310,16 @@ export function createPipelineData({ getClient }) {
       return out
     },
 
-    /** How many projects each client has that this person can open: `{ [clientId]: n }`. */
-    async countClientProjects() {
+    /**
+     * How many projects each client has that this person can open:
+     * `{ [clientId]: n }`; with `onlyIds`, counting only those of them.
+     */
+    async countClientProjects(onlyIds) {
+      if (Array.isArray(onlyIds) && onlyIds.length === 0) return {}
       const client = await db()
       const list = await everyRow(() => client.from('projects').select('id, client_id').not('client_id', 'is', null).order('id'))
       const counts = {}
-      for (const p of list) counts[p.client_id] = (counts[p.client_id] || 0) + 1
+      for (const p of keepOnly(list, onlyIds)) counts[p.client_id] = (counts[p.client_id] || 0) + 1
       return counts
     },
 
@@ -489,10 +508,12 @@ export function createPipelineData({ getClient }) {
         const shared = entry
         entry.close = openChannel(workspaceId, (event) => { for (const l of [...shared.listeners]) l(event) })
       }
-      entry.listeners.add(onEvent)
+      // Each subscription its own slot: one function subscribed twice is two.
+      const listener = (event) => onEvent(event)
+      entry.listeners.add(listener)
       const mine = entry
       return () => {
-        mine.listeners.delete(onEvent)
+        mine.listeners.delete(listener)
         if (mine.listeners.size === 0 && channels.get(workspaceId) === mine) {
           channels.delete(workspaceId)
           mine.close?.()

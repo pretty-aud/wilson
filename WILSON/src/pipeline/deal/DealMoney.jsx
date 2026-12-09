@@ -24,16 +24,19 @@ import { FIELD_HINT, FIELD_LABEL, isOpenBid } from '../data/fields'
 import { overBy, paymentState, paymentTotals } from '../../../supabase/functions/_shared/pipelineCompute.ts'
 import { useViewerClock } from '../viewerClock'
 import { paymentBar } from './paymentFigures'
-import { useRabbitFigures } from './rabbitFigures'
+import { RabbitFiguresReader } from './rabbitFigures'
 
 const toDraft = (v) => (v == null ? '' : String(v))
 
 export const PAID_AHEAD_WORDS = 'A payment is marked paid on the day it was paid: today or a day before.'
 
-/** The person's own today (YYYY-MM-DD), in their time zone. */
-function todayIn(clock) {
+/** The person's own today (YYYY-MM-DD), in their time zone, from its parts (no locale's layout). */
+export function todayIn(clock) {
   try {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: clock?.timeZone || undefined, year: 'numeric', month: '2-digit', day: '2-digit' }).format(clock?.now ?? new Date())
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: clock?.timeZone || undefined, year: 'numeric', month: '2-digit', day: '2-digit' })
+      .formatToParts(clock?.now ?? new Date())
+    const part = (type) => parts.find((p) => p.type === type)?.value
+    return `${part('year')}-${part('month')}-${part('day')}`
   } catch {
     return new Date().toISOString().slice(0, 10)
   }
@@ -126,7 +129,7 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, budgetPro
   const money = (v) => moneyText(v, currency)
   // R.A.B.B.I.T.'s bid total and actual cost (the Budget tab's Topsheet), read
   // once for this project; this card is drawn only for the money audience.
-  const rabbitFigures = useRabbitFigures({ projectId, project: budgetProject })
+  const [rabbitFigures, setRabbitFigures] = useState(null)
   const today = todayIn(clock)
 
   // The figures as the server last answered them: a refused edit goes back to
@@ -254,6 +257,7 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, budgetPro
 
   return (
     <div className="pipe-deal">
+      <RabbitFiguresReader projectId={projectId} project={budgetProject} onFigures={setRabbitFigures} />
       <div className="pipe-deal-numbers">
         <div className="pipe-deal-number">
           <NumberField label={FIELD_LABEL.bid_budget} hint={FIELD_HINT.bid_budget} value={bid}

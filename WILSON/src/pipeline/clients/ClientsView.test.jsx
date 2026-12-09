@@ -329,3 +329,29 @@ describe('the views store when the connection drops (review round 1)', () => {
     expect(result.current.lastViewOf('clients')).toBe('all')
   })
 })
+
+describe('each client\'s projects, for a person who is not an admin (her answer)', () => {
+  const SEATED = {
+    managerSeats: ['p1'],
+    projects: [
+      { id: 'p1', title: 'Spring launch', client_id: 'c-acme', client_name: 'Acme', sales_stage: 'active' },
+      { id: 'p2', title: 'Storefront film', client_id: 'c-acme', client_name: 'Acme', sales_stage: 'bidding' },
+    ],
+  }
+  const projectsCell = (tr) => {
+    const heads = screen.getAllByRole('columnheader').map((h) => h.textContent.trim())
+    return tr.querySelectorAll('td')[heads.findIndex((t) => t.startsWith('Projects'))]
+  }
+
+  it('a manager with a plain seat on a second project of the same client counts only the one they manage', async () => {
+    show(MANAGER, SEATED)
+    const acme = (await screen.findByRole('button', { name: 'Acme' })).closest('tr')
+    await waitFor(() => expect(projectsCell(acme).textContent).toBe('1'))
+  })
+
+  it('an admin counts every one', async () => {
+    show(ADMIN, SEATED)
+    const acme = (await screen.findByRole('button', { name: 'Acme' })).closest('tr')
+    await waitFor(() => expect(projectsCell(acme).textContent).toBe('2'))
+  })
+})
