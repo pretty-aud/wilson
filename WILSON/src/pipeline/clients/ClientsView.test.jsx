@@ -355,3 +355,35 @@ describe('each client\'s projects, for a person who is not an admin (her answer)
     await waitFor(() => expect(projectsCell(acme).textContent).toBe('2'))
   })
 })
+
+describe("each client's projects: the seats asked are the person's own (review round 2)", () => {
+  const SEATED2 = {
+    managerSeats: ['p1'],
+    projects: [
+      { id: 'p1', title: 'Spring launch', client_id: 'c-acme', client_name: 'Acme', sales_stage: 'active' },
+      { id: 'p2', title: 'Storefront film', client_id: 'c-acme', client_name: 'Acme', sales_stage: 'bidding' },
+    ],
+  }
+  const cellOf = (tr) => {
+    const heads = screen.getAllByRole('columnheader').map((h) => h.textContent.trim())
+    return tr.querySelectorAll('td')[heads.findIndex((t) => t.startsWith('Projects'))]
+  }
+
+  it("asks for this person's seats in this company", async () => {
+    const fake = show(MANAGER, SEATED2)
+    const acme = (await screen.findByRole('button', { name: 'Acme' })).closest('tr')
+    await waitFor(() => expect(cellOf(acme).textContent).toBe('1'))
+    const asked = fake.calls.filter((c) => c.method === 'listMyManagerSeats')
+    expect(asked.length).toBeGreaterThan(0)
+    expect(asked.every((c) => c.args[0] === 'u-lee' && c.args[1] === 'ws-1')).toBe(true)
+  })
+
+  it("a seats answer that is not a list counts no project, never every one", async () => {
+    perms.current = MANAGER
+    const fake = createFakePipelineData({ clients: CLIENTS, ...SEATED2 })
+    fake.listMyManagerSeats = async () => null
+    render(<PipelineDataProvider value={fake}><ClientsView shown /></PipelineDataProvider>)
+    const acme = (await screen.findByRole('button', { name: 'Acme' })).closest('tr')
+    await waitFor(() => expect(cellOf(acme).textContent).toBe('0'))
+  })
+})

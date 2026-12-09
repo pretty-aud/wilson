@@ -211,7 +211,9 @@ function ClientProjects({ clientId, clientName, isAdmin, permsReady, userId, wor
     ;(async () => {
       let projects
       try {
-        const only = isAdmin ? undefined : await data.listMyManagerSeats(userId, workspaceId)
+        // No list answered is no project managed, never every project.
+        const seats = isAdmin ? undefined : await data.listMyManagerSeats(userId, workspaceId)
+        const only = isAdmin ? undefined : Array.isArray(seats) ? seats : []
         projects = await data.listClientProjects(clientId, only)
       } catch (err) {
         if (alive) setState({ status: 'failed', projects: [], deals: {}, dealsError: null, error: wordsOf(err) })

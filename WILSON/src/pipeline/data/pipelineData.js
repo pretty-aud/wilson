@@ -115,6 +115,11 @@ export function createPipelineData({ getClient }) {
   const channels = new Map()
 
   // The company's private pipeline topic: ids only; answers its stop.
+  // A company's channel still leaving, by company: until the server has
+  // answered its leave, the realtime client hands back that same channel for
+  // the topic, and a leaving channel never joins again. A new one waits.
+  const leaving = new Map()
+
   function openChannel(workspaceId, onEvent) {
     let stopped = false
     let channel = null
@@ -128,6 +133,8 @@ export function createPipelineData({ getClient }) {
       if (!client || stopped || !workspaceId) return
       // A private channel is authorized with the person's token.
       try { await client.realtime.setAuth() } catch { /* the join says so */ }
+      // The company's last channel, if it is still leaving, is gone first.
+      await leaving.get(workspaceId)
       if (stopped) return
       channel = client.channel(`rabbit:pipeline:${workspaceId}`, { config: { private: true } })
       for (const op of ['INSERT', 'UPDATE', 'DELETE']) {
@@ -150,7 +157,10 @@ export function createPipelineData({ getClient }) {
       stopped = true
       if (channel) {
         try { channel.unsubscribe() } catch { /* already down */ }
-        try { client?.removeChannel?.(channel) } catch { /* already gone */ }
+        let gone
+        try { gone = Promise.resolve(client?.removeChannel?.(channel)).catch(() => {}) } catch { gone = Promise.resolve() }
+        leaving.set(workspaceId, gone)
+        gone.then(() => { if (leaving.get(workspaceId) === gone) leaving.delete(workspaceId) })
       }
     }
   }
@@ -217,12 +227,14 @@ export function createPipelineData({ getClient }) {
     async listMyManagerSeats(userId, workspaceId) {
       if (!userId || !workspaceId) return []
       const client = await db()
-      const list = await rows(client.from('project_members')
+      // Every page: the Clients view counts and lists a client's projects by these.
+      const list = await everyRow(() => client.from('project_members')
         .select('project_id, projects!inner(id)')
         .eq('user_id', userId).eq('project_role', 'manager')
         .eq('projects.workspace_id', workspaceId)
         .is('projects.personal_owner_id', null)
-        .is('projects.deleted_at', null))
+        .is('projects.deleted_at', null)
+        .order('project_id'))
       return list.map(r => r.project_id).filter(Boolean)
     },
 
@@ -506,7 +518,8 @@ export function createPipelineData({ getClient }) {
         entry = { listeners: new Set(), close: null }
         channels.set(workspaceId, entry)
         const shared = entry
-        entry.close = openChannel(workspaceId, (event) => { for (const l of [...shared.listeners]) l(event) })
+        // One listener's failure is its own: the others still hear the event.
+        entry.close = openChannel(workspaceId, (event) => { for (const l of [...shared.listeners]) { try { l(event) } catch { /* its own */ } } })
       }
       // Each subscription its own slot: one function subscribed twice is two.
       const listener = (event) => onEvent(event)

@@ -205,3 +205,18 @@ describe('the call sites ask the one money check', () => {
     expect(view).toMatch(/<ProjectCommercialFields projectId=\{project\.id\} money=\{money\}/)
   })
 })
+
+describe("the client's panel, a listed project whose own gate says no (review round 2)", () => {
+  it("reads no deal for it", async () => {
+    perms.current = MANAGER
+    rabbit.current = { adapterMode: 'supabase', createProject: vi.fn() }
+    const fake = world({ money: false })
+    fake.world.managerSeats.push('p-acme')
+    render(<PipelineDataProvider value={fake}><ClientPanel clientId="c-acme" onClose={() => {}} /></PipelineDataProvider>)
+    await screen.findByText('Billboard launch')
+    await settle()
+    expect(fake.methodsCalled()).toContain('canAccessProjectDeal')
+    expect(moneyCalls(fake)).toEqual([])
+    expect(screen.queryByText('$80,000')).toBeNull()
+  })
+})

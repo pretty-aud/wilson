@@ -270,21 +270,38 @@ export function createPipelineFixtures({ store, userId, appRole, workspaceId, sa
     },
     async listTrashedClients() { return isAdmin ? copy(w.trashed) : [] },
     async clientsFromProjectNames() {
-      if (!isAdmin) throw pipelineError({ code: '42501', message: 'Only an admin of the company can do this.' })
-      // 0141: exact spellings are linked (a client made for a new one); a name
-      // a live client has in another spelling is left to link by hand.
+      if (!isAdmin) throw pipelineError({ code: '42501', message: "Only an admin of the company can make client records from the projects' names." })
+      // 0141's clients_from_project_names: the company's live shared projects
+      // (never a private one) with a typed name and no client. Per name, any
+      // capitals, spaces trimmed: the live client of that name, else one made
+      // with the spelling most of them use (ties: the first in order; none for
+      // a name too long or with a control character). Then the projects whose
+      // typed name is exactly that client's are linked; every name still
+      // unlinked is listed to link by hand, in order.
+      const open = () => liveProjects().filter((p) => !p.is_private && !p.client_id && String(p.client_name ?? '').trim())
+      const inOrder = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+      const groups = new Map()
+      for (const p of open()) {
+        const spelling = String(p.client_name).trim()
+        const g = groups.get(spelling.toLowerCase()) || new Map()
+        g.set(spelling, (g.get(spelling) || 0) + 1)
+        groups.set(spelling.toLowerCase(), g)
+      }
       let created = 0
       let linked = 0
-      const byHand = new Map()
-      for (const p of liveProjects().filter((x) => !x.client_id && String(x.client_name ?? '').trim())) {
-        const name = String(p.client_name).trim()
-        let c = w.clients.find((x) => !x.deleted_at && x.name === name)
-        if (!c && w.clients.some((x) => !x.deleted_at && fold(x.name) === fold(name))) { byHand.set(name, (byHand.get(name) || 0) + 1); continue }
-        if (!c) { c = clientOf((await api.createClient({ name })).id); created += 1 }
-        p.client_id = c.id
-        linked += 1
+      for (const k of [...groups.keys()].sort(inOrder)) {
+        let c = w.clients.find((x) => !x.deleted_at && String(x.name).trim().toLowerCase() === k)
+        if (!c) {
+          const [spelling] = [...groups.get(k)].sort((a, b) => b[1] - a[1] || inOrder(a[0], b[0]))[0]
+          if (spelling.length > 200 || [...spelling].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) continue
+          c = clientOf((await api.createClient({ name: spelling })).id)
+          created += 1
+        }
+        for (const p of open()) if (p.client_name === c.name) { p.client_id = c.id; linked += 1 }
       }
-      return { created, linked, toLinkByHand: [...byHand].map(([name, projects]) => ({ name, projects })) }
+      const left = new Map()
+      for (const p of open()) left.set(p.client_name, (left.get(p.client_name) || 0) + 1)
+      return { created, linked, toLinkByHand: [...left].sort((a, b) => inOrder(a[0], b[0])).map(([name, projects]) => ({ name, projects })) }
     },
 
     async getProjectSales(projectId) { const p = projectOf(projectId); return visibleProject(p) ? copy(sales(p)) : null },

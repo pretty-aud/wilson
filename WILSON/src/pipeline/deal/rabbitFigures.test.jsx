@@ -26,7 +26,9 @@ const { buildDevFixtures } = await import('../../dev/fixtures/install')
 const { PROJECT } = await import('../../dev/fixtures/data/project')
 const { WORKSPACE_ID } = await import('../../dev/fixtures/data/workspace')
 const { PIPELINE_IDS } = await import('../../dev/fixtures/pipelineFixtures')
-const { loadRabbitFigures } = await import('./rabbitFigures')
+const { loadRabbitRows, rabbitFiguresFrom } = await import('./rabbitFigures')
+// The rows read, then priced: what the deal card does, in one call.
+const loadRabbitFigures = async (adapter, { projectId, project, members, rateCardEntries }) => rabbitFiguresFrom(await loadRabbitRows(adapter, projectId), { project, members, rateCardEntries })
 const { ProjectCommercialFields } = await import('./ProjectCommercialFields')
 const { PipelineDataProvider } = await import('../data/PipelineDataContext')
 const { formatMoney } = await import('../../tools/rabbit_v0.1.0/components/CurrencyDisplay')
@@ -172,17 +174,53 @@ describe('the team and the rate card are the Budget tab\'s own (review round 1)'
     await screen.findByText(`R.A.B.B.I.T. bid total ${formatMoney(priced.bid, 'USD')}`, {}, SLOW)
   })
 
-  it('nothing is read before the roster has come: no crew priced from an empty team', async () => {
+  it("no figure from a roster that has not answered (empty, as the cloud's is before its first read); drawn once it has, the rows read once", async () => {
     const w = await world()
     const members = roster.current.members
-    roster.current = { members: [], loading: true, error: null }
+    roster.current = { members: [], loading: false, error: null }
     const view = card(w.fx, SALT, { ready: true, allowed: true, failed: false })
     await screen.findByText('Bid budget', {}, SLOW)
+    await waitFor(() => expect(w.adapter.listBudgetLines).toHaveBeenCalledTimes(1), SLOW)
     await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
-    expect(w.adapter.listBudgetLines).not.toHaveBeenCalled()
+    expect(document.body.textContent.includes('R.A.B.B.I.T. bid total')).toBe(false)
     roster.current = { members, loading: false, error: null }
     view.rerender(<PipelineDataProvider value={w.fx.pipeline.api}><ProjectCommercialFields projectId={SALT} money={{ ready: true, allowed: true, failed: false }} /></PipelineDataProvider>)
     await screen.findByText(`R.A.B.B.I.T. bid total ${TOPSHEET_BID}`, {}, SLOW)
     expect(w.adapter.listBudgetLines).toHaveBeenCalledTimes(1)
+  })
+
+  it("a new rate on the card redraws the figure with no new read, as the Topsheet redraws", async () => {
+    const w = await world()
+    const member = (await w.adapter.listProjectMembers(SALT))[0]
+    w.fx.store.tasks.push({ id: 'task-probe', project_id: SALT, title: 'Probe', assigned_role_slug: 'probe-role', bid_days: 2, deleted_at: null, set_aside_at: null })
+    const project = (await w.adapter.loadProject(SALT)).project
+    const probe = [...w.entries, { id: 'rce-probe', member_id: member.user_id, role_slug: 'probe-role', wage: 500 }]
+    const unpriced = await loadRabbitFigures(w.adapter, { projectId: SALT, project, members: w.members, rateCardEntries: w.entries })
+    const priced = await loadRabbitFigures(w.adapter, { projectId: SALT, project, members: w.members, rateCardEntries: probe })
+    expect(priced.bid).toBeGreaterThan(unpriced.bid)
+    const reads = w.adapter.listBudgetLines.mock.calls.length
+    const view = card(w.fx, SALT, { ready: true, allowed: true, failed: false })
+    await screen.findByText(`R.A.B.B.I.T. bid total ${formatMoney(unpriced.bid, 'USD')}`, {}, SLOW)
+    rateCard.current = { entries: probe, settled: true, error: null }
+    view.rerender(<PipelineDataProvider value={w.fx.pipeline.api}><ProjectCommercialFields projectId={SALT} money={{ ready: true, allowed: true, failed: false }} /></PipelineDataProvider>)
+    await screen.findByText(`R.A.B.B.I.T. bid total ${formatMoney(priced.bid, 'USD')}`, {}, SLOW)
+    expect(w.adapter.listBudgetLines.mock.calls.length - reads).toBe(1)
+  })
+
+  it("on R.A.B.B.I.T.'s own server, not the cloud adapter, nothing is read", async () => {
+    const w = await world()
+    rabbit.current = { ...rabbit.current, adapterMode: 'local' }
+    card(w.fx, SALT, { ready: true, allowed: true, failed: false })
+    await screen.findByText('Bid budget', {}, SLOW)
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    expect(w.adapter.listBudgetLines).not.toHaveBeenCalled()
+    expect(document.body.textContent.includes('R.A.B.B.I.T. bid total')).toBe(false)
+  })
+
+  it("a rate card warning (a card this person may not make) does not stop the figure", async () => {
+    const w = await world()
+    rateCard.current = { ...rateCard.current, error: 'Only an admin of the company can make the Internal rate card.' }
+    card(w.fx, SALT, { ready: true, allowed: true, failed: false })
+    await screen.findByText(`R.A.B.B.I.T. bid total ${TOPSHEET_BID}`, {}, SLOW)
   })
 })

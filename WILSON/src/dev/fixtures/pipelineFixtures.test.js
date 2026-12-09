@@ -212,3 +212,28 @@ describe("the person's reminders, as the database lets them read them (0146)", (
     expect(bodies).toContain("Call Sam at Acme about the storefront bid")
   })
 })
+
+describe("the database's codes, and the one-time button's own rules (review round 2)", () => {
+  it("each refusal carries the database's code", async () => {
+    const manager = as("manager")
+    await expect(manager.api.setProjectClient(P.acmeLaunch, C.zenith)).rejects.toMatchObject({ code: "42501" })
+    await expect(manager.api.restoreClient(C.zenith)).rejects.toMatchObject({ code: "42501" })
+    await expect(manager.api.clientsFromProjectNames()).rejects.toMatchObject({ code: "42501", message: "Only an admin of the company can make client records from the projects' names." })
+    const admin = as().api
+    await admin.trashClient(C.zenith)
+    await expect(admin.trashClient(C.zenith)).rejects.toMatchObject({ code: "22023" })
+  })
+
+  it("the spelling most projects use, a private project left alone, another spacing left to link by hand", async () => {
+    const { api, store, fx } = as()
+    const base = store.projects.find((p) => p.id === P.studioReel)
+    const mk = (n, name, extra = {}) => ({ ...base, id: "f1c70000-0003-4000-8000-0000000002" + String(n).padStart(2, "0"), title: "Nova " + n, client_id: null, client_name: name, is_private: false, ...extra })
+    store.projects.push(mk(1, "Nova"), mk(2, "NOVA"), mk(3, "NOVA"), mk(4, "NOVA "), mk(5, "Nova", { is_private: true }))
+    const answer = await api.clientsFromProjectNames()
+    expect(answer.created).toBe(1)
+    expect(answer.linked).toBe(2)
+    expect(fx.pipeline.world.clients.some((c) => c.name === "NOVA" && !c.deleted_at)).toBe(true)
+    expect(answer.toLinkByHand).toEqual([{ name: "NOVA ", projects: 1 }, { name: "Nova", projects: 1 }])
+    expect(store.projects.find((p) => p.title === "Nova 5").client_id).toBeNull()
+  })
+})

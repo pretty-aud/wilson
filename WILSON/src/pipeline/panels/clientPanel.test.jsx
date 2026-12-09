@@ -150,3 +150,34 @@ describe('the client\'s projects, for a person who is not an admin (her answer)'
     expect(screen.getByRole('button', { name: 'Spring launch' })).toBeTruthy()
   })
 })
+
+describe("the client's projects: the seats asked are the person's own (review round 2)", () => {
+  const MANAGER2 = { ready: true, role: 'manager', userId: 'u-lee', workspaceId: 'ws-1', can: () => false }
+  const two = () => createFakePipelineData({
+    dealAccess: ['p1'], managerSeats: ['p1'],
+    clients: [{ id: 'c-acme', name: 'Acme', industry: 'Media' }],
+    projects: [
+      { id: 'p1', title: 'Spring launch', client_id: 'c-acme', sales_stage: 'active', budget_currency: 'USD' },
+      { id: 'p2', title: 'Storefront film', client_id: 'c-acme', sales_stage: 'bidding', budget_currency: 'USD' },
+    ],
+  })
+
+  it("asks for this person's seats in this company", async () => {
+    perms.current = MANAGER2
+    const fake = two()
+    panel(fake)
+    await screen.findByRole('button', { name: 'Spring launch' })
+    const asked = fake.calls.filter((c) => c.method === 'listMyManagerSeats')
+    expect(asked.length).toBeGreaterThan(0)
+    expect(asked.every((c) => c.args[0] === 'u-lee' && c.args[1] === 'ws-1')).toBe(true)
+  })
+
+  it("a seats answer that is not a list lists no project, never every one", async () => {
+    perms.current = MANAGER2
+    const fake = two()
+    fake.listMyManagerSeats = async () => null
+    panel(fake)
+    await screen.findByText('No projects that you manage')
+    expect(screen.queryByRole('button', { name: 'Spring launch' })).toBeNull()
+  })
+})

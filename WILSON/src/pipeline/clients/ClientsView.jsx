@@ -78,7 +78,8 @@ export default function ClientsView({ shown = true }) {
     let alive = true
     // Her answer: a person who is not an admin counts, for each client, only
     // the projects they manage; an admin counts every one.
-    const managed = isAdmin ? Promise.resolve(undefined) : data.listMyManagerSeats(perms.userId, perms.workspaceId)
+    // No list answered is no project managed, never every project.
+    const managed = isAdmin ? Promise.resolve(undefined) : data.listMyManagerSeats(perms.userId, perms.workspaceId).then((ids) => (Array.isArray(ids) ? ids : []))
     managed.then((only) => Promise.all([data.listClients(), data.countClientProjects(only)])).then(
       ([rows, counts]) => { if (alive) setState({ status: 'ready', rows, counts, error: null }) },
       (err) => {
