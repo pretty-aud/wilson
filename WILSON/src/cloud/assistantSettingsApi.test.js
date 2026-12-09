@@ -75,6 +75,12 @@ describe('reading the settings', () => {
     const r = await loadAssistantSettings('w-1')
     expect(r).toMatchObject({ ok: false, missing: true, words: NOT_ON_SERVER })
   })
+  it('🚨 a table without a newer column yet (42703) is also not on this server yet', async () => {
+    calls.answers.push({ data: null, error: { code: '42703', message: 'column workspace_assistant_settings.quiet_days does not exist' } })
+    const r = await loadAssistantSettings('w-1')
+    expect(r).toMatchObject({ ok: false, missing: true, words: NOT_ON_SERVER })
+    expect(settingsRefusalWords({ code: '42703', message: 'column x does not exist' })).toBe(NOT_ON_SERVER)
+  })
 })
 
 describe('saving the settings', () => {
