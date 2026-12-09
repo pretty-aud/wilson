@@ -20,6 +20,10 @@
 
 import { callEdgeFunction } from './edgeFunctions'
 import { supabase } from './auth/supabaseClient'
+import { devFixtures } from '../dev/devFixtures'
+
+// Dev fixtures (dev builds only): a connected, not live Slack in memory answers in place of the server.
+const fixtureSlack = () => (import.meta.env.DEV && devFixtures()?.assistantAdmin?.slack) || null
 
 const FN = 'slack-settings'
 const CEILING_MS = 30000
@@ -73,31 +77,43 @@ async function call(body) {
 
 /** WILSON's own record of the connection (never calls Slack, never a secret). */
 export function slackStatus() {
+  const fx = fixtureSlack()
+  if (fx) return fx.slackStatus()
   return call({ action: 'status' })
 }
 
 /** Send the two secrets; the server tests the token with Slack and keeps them. Hints come back, never a secret. */
 export function slackSaveSecrets({ botToken, signingSecret }) {
+  const fx = fixtureSlack()
+  if (fx) return fx.slackSaveSecrets({ botToken, signingSecret })
   return call({ action: 'set', botToken, signingSecret })
 }
 
 /** Test the saved token with Slack again. */
 export function slackTest() {
+  const fx = fixtureSlack()
+  if (fx) return fx.slackTest()
   return call({ action: 'test' })
 }
 
 /** The company's Slack switch. */
 export function slackEnable(on) {
+  const fx = fixtureSlack()
+  if (fx) return fx.slackEnable(on)
   return call({ action: 'enable', on: !!on })
 }
 
 /** Read Slack's people and channels again: { channels, proposed, linked, waiting, notMatched, cut }. */
 export function slackSync() {
+  const fx = fixtureSlack()
+  if (fx) return fx.slackSync()
   return call({ action: 'sync' })
 }
 
 /** Choose the leads channel (null for none): { leads }. */
 export function slackSetLeadsChannel(channelId) {
+  const fx = fixtureSlack()
+  if (fx) return fx.slackSetLeadsChannel(channelId)
   return call({ action: 'set_leads', channelId: channelId ?? null })
 }
 
@@ -106,21 +122,29 @@ export function slackSetLeadsChannel(channelId) {
  * 🚨 Never stored by the app (no storage, no module cache): Slack's names are read each time they are shown.
  */
 export function slackPeople() {
+  const fx = fixtureSlack()
+  if (fx) return fx.slackPeople()
   return call({ action: 'people' })
 }
 
 /** Link a Slack person to a WILSON account by hand; confirmed at once. */
 export function slackLink(slackUserId, userId) {
+  const fx = fixtureSlack()
+  if (fx) return fx.slackLink(slackUserId, userId)
   return call({ action: 'link', slackUserId, userId })
 }
 
 /** Remove a Slack person's link: { removed }. */
 export function slackUnlink(slackUserId) {
+  const fx = fixtureSlack()
+  if (fx) return fx.slackUnlink(slackUserId)
   return call({ action: 'unlink', slackUserId })
 }
 
 /** Disconnect (the contract's `clear`): the two secrets are deleted and the switch goes off; links are kept. */
 export function slackDisconnect() {
+  const fx = fixtureSlack()
+  if (fx) return fx.slackDisconnect()
   return call({ action: 'clear' })
 }
 
@@ -128,6 +152,8 @@ const MISSING = new Set(['42P01', 'PGRST205', 'PGRST202', '42883'])
 
 /** The channels WILSON is in: { ok: true, channels: [{ slack_channel_id, name, is_private }] } or { ok: false, words }. */
 export async function slackChannels() {
+  const fx = fixtureSlack()
+  if (fx) return fx.slackChannels()
   try {
     const { data, error } = await supabase
       .from('slack_channels')
@@ -146,6 +172,8 @@ export async function slackChannels() {
 
 /** The caller's own proposals: { ok: true, rows } (empty when none, or when this server has no Slack yet). */
 export async function slackIdentityMine() {
+  const fx = fixtureSlack()
+  if (fx) return fx.slackIdentityMine()
   try {
     const { data, error } = await supabase.rpc('slack_identity_mine')
     if (error) return MISSING.has(error.code) ? { ok: true, rows: [] } : { ok: false, words: 'Your Slack account could not be checked.' }
@@ -157,6 +185,8 @@ export async function slackIdentityMine() {
 
 /** Yes or no to one's own proposal: { ok: true, answer: 'linked' | 'declined' } or { ok: false, words }. */
 export async function slackIdentityAnswer(slackUserId, yes) {
+  const fx = fixtureSlack()
+  if (fx) return fx.slackIdentityAnswer(slackUserId, yes)
   try {
     const { data, error } = await supabase.rpc('slack_identity_answer', { p_slack_user_id: slackUserId, p_yes: !!yes })
     if (error) {
