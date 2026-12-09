@@ -36,10 +36,9 @@ const STAGE_OPTIONS = STAGES.map(s => ({ value: s, label: STAGE_LABEL[s], tone: 
  * @param {string} p.projectId
  * @param {{ ready: boolean, allowed: boolean }} p.money   useMoneyAccess's answer
  * @param {string} [p.currency]                           the project's budget currency
- * @param {{ bid?: number|null, actual?: number|null }|null} [p.rabbitFigures]
  * @param {object} [p.live]                               usePipelineLive()'s numbers, where the host has them
  */
-export function ProjectCommercialFields({ projectId, money, currency = 'USD', rabbitFigures = null, live = null }) {
+export function ProjectCommercialFields({ projectId, money, currency = 'USD', live = null }) {
   const data = usePipelineData()
   // A failed read can be read again (Try again); a message said about one
   // project is not left on the next.
@@ -97,7 +96,7 @@ export function ProjectCommercialFields({ projectId, money, currency = 'USD', ra
           projectId={projectId}
           currency={sales?.budget_currency || currency}
           stage={stage}
-          rabbitFigures={rabbitFigures}
+          budgetProject={sales}
           refreshKey={own('project_deals') + own('project_payments')}
           title={sales?.title || null}
         />

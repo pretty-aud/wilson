@@ -34,7 +34,9 @@ export const LINK_SELECT = 'id, label, url, sort_order'
 export const DEAL_SELECT = 'id, project_id, bid_budget, actual_budget, award_chance'
 export const PAYMENT_SELECT = 'id, project_id, label, amount, due, invoiced_on, paid_on, sort_order'
 export const VIEW_SELECT = 'id, table_key, name, position, config, revision, revised_by, created_at, created_by, updated_at, updated_by'
-export const PROJECT_SALES_SELECT = 'id, title, status, client_id, client_name, sales_stage, budget_currency, start_date, end_date, updated_at'
+// The budget settings (margin, contingency, agency fee) are read by everyone
+// who can open the project; R.A.B.B.I.T.'s figures beside a deal need them.
+export const PROJECT_SALES_SELECT = 'id, title, status, client_id, client_name, sales_stage, budget_currency, start_date, end_date, updated_at, budget_margin_pct, budget_contingency_pct, budget_agency_enabled, budget_agency_pct'
 // The Pipeline: the deals this person may read, each with its project (a
 // project in the pipeline has a stage).
 export const PIPELINE_DEALS_SELECT = 'id, project_id, bid_budget, actual_budget, award_chance, projects!inner(id, title, status, sales_stage, client_id, client_name, budget_currency, start_date, end_date, project_type, created_at)'

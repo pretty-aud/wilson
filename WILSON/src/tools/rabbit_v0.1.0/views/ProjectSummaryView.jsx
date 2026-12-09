@@ -50,7 +50,6 @@ import { ProjectCommercialFields } from '../../../pipeline/deal/ProjectCommercia
 import { useMoneyAccess } from '../../../pipeline/deal/useMoneyAccess'
 import { useProjectStages } from '../../../pipeline/deal/useProjectStages'
 import { StageBadge } from '../../../pipeline/ui/StageBadge'
-import { readVersion, selectedVersionOf } from '../state/budgetVersionModel'
 // ProjectFilesTable, RelinkDialog and FileAuditDrawer left this view with the
 // two file sections (post-overhaul S4a, E1): the Files tab draws them now.
 
@@ -730,10 +729,6 @@ export function ProjectSettingsPanel({ project, ctx, teamMembers = [], canSeeMon
   // (the existing rule; useMoneyAccess); "Budget variables" keeps its own check.
   const cloud = ctx?.adapterMode === 'supabase'
   const money = useMoneyAccess({ projectId: cloud ? project?.id ?? null : null })
-  // R.A.B.B.I.T.'s own bid total beside the typed Bid budget: the chosen bid version's.
-  const chosenVersion = selectedVersionOf(ctx?.budgetVersions)
-  const chosenRead = chosenVersion ? readVersion(chosenVersion) : null
-  const rabbitFigures = chosenRead ? { bid: chosenRead.overall ?? chosenRead.beforeAgency ?? null, actual: null } : null
 
   // When the project type changes, auto-apply database toggle
   // defaults from the system settings templates.
@@ -854,7 +849,7 @@ export function ProjectSettingsPanel({ project, ctx, teamMembers = [], canSeeMon
       {/* ── The client's side: stage, deal, links (src/pipeline/deal/) ── */}
       {cloud && (
         <SettingsSection title="Pipeline" icon={Layers}>
-          <ProjectCommercialFields projectId={project.id} money={money} currency={project.budget_currency || 'USD'} rabbitFigures={rabbitFigures} />
+          <ProjectCommercialFields projectId={project.id} money={money} currency={project.budget_currency || 'USD'} />
         </SettingsSection>
       )}
 

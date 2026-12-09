@@ -24,6 +24,7 @@ import { FIELD_HINT, FIELD_LABEL, isOpenBid } from '../data/fields'
 import { overBy, paymentState, paymentTotals } from '../../../supabase/functions/_shared/pipelineCompute.ts'
 import { useViewerClock } from '../viewerClock'
 import { paymentBar } from './paymentFigures'
+import { useRabbitFigures } from './rabbitFigures'
 
 const toDraft = (v) => (v == null ? '' : String(v))
 
@@ -111,11 +112,11 @@ function PaymentInput({ value, onSave, type = 'text', label }) {
  * @param {string} p.projectId
  * @param {string} p.currency                   the project's own (budget_currency)
  * @param {string|null} p.stage                 its stage: the award chance shows while the bid is open
- * @param {{ bid?: number|null, actual?: number|null }|null} [p.rabbitFigures]  R.A.B.B.I.T.'s own, when known
+ * @param {object|null} [p.budgetProject]       the project's row with its budget settings, for R.A.B.B.I.T.'s figures
  * @param {number} [p.refreshKey]               a live change of the deal or the payments moved it
  * @param {string|null} [p.title]               the project's title, for a refusal said after the panel closed
  */
-export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFigures = null, refreshKey = 0, title = null }) {
+export function DealMoney({ projectId, currency = 'USD', stage = null, budgetProject = null, refreshKey = 0, title = null }) {
   const data = usePipelineData()
   const toast = useOptionalToast()
   // Overdue and the totals are the calculations file's, on the person's own day.
@@ -123,6 +124,9 @@ export function DealMoney({ projectId, currency = 'USD', stage = null, rabbitFig
   const [deal, setDeal] = useState({ status: 'loading', row: null, error: null })
   const [pays, setPays] = useState({ status: 'loading', rows: [], error: null })
   const money = (v) => moneyText(v, currency)
+  // R.A.B.B.I.T.'s bid total and actual cost (the Budget tab's Topsheet), read
+  // once for this project; this card is drawn only for the money audience.
+  const rabbitFigures = useRabbitFigures({ projectId, project: budgetProject })
   const today = todayIn(clock)
 
   // The figures as the server last answered them: a refused edit goes back to

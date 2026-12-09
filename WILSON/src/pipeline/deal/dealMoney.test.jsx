@@ -35,7 +35,7 @@ const world = () => createFakePipelineData({
 })
 const field = (name) => screen.getByRole('spinbutton', { name: new RegExp(name) })
 // A folder run shares the machine with other files: answers may take longer.
-const SLOW = { timeout: 3000 }
+const SLOW = { timeout: 5000 }
 const type = (input, value) => { fireEvent.change(input, { target: { value } }); fireEvent.blur(input) }
 
 describe('two figures refused while both are on their way', () => {

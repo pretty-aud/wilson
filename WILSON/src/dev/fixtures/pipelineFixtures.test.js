@@ -68,6 +68,8 @@ describe('the seed shows the rules (admin, the default)', () => {
     expect((await api.listWorkspaceViews('clients')).map((v) => v.name)).toEqual(['By industry'])
     const { reminders, nextSteps } = fx.pipeline.world
     expect(reminders.filter((r) => r.done_at)).toHaveLength(1)
+    // 0146: a reminder is about a project or a client, never both.
+    expect(reminders.every((r) => (r.project_id == null) !== (r.client_id == null))).toBe(true)
     expect(reminders.every((r) => Math.abs(Date.parse(r.due_at) - Date.now()) < 7 * 86_400_000)).toBe(true)
     expect(nextSteps.map((n) => n.project_id)).toEqual([SALT])
     const quiet = store.projects.filter((p) => p.last_change_at && Date.now() - Date.parse(p.last_change_at) >= 20 * 86_400_000)

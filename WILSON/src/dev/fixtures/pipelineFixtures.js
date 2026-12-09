@@ -149,10 +149,11 @@ export function pipelineDataset({ userId, saltHoursId, workspaceId, madeBy = use
       config: { sorts: [{ field: 'industry', dir: 'asc' }], filters: [], fields: [], leading: [], group: null },
       revision: 1, revised_by: userId, created_at: ago(20), created_by: userId, updated_at: ago(20), updated_by: userId,
     }],
+    // A reminder is about a project or a client, never both (0146's reminders_one_subject_chk).
     reminders: [
-      { id: pid('0106', 1), workspace_id: workspaceId, user_id: userId, body: 'Call Sam at Acme about the storefront bid', due_at: ago(-1), done_at: null, project_id: P.acmeStorefront, client_id: C.acme, created_at: ago(3) },
-      { id: pid('0106', 2), workspace_id: workspaceId, user_id: userId, body: 'Send Zenith the final invoice', due_at: ago(-3), done_at: null, project_id: P.zenithDocumentary, client_id: C.zenith, created_at: ago(5) },
-      { id: pid('0106', 3), workspace_id: workspaceId, user_id: userId, body: 'Check the Billboard teaser brief with Lee', due_at: ago(1), done_at: ago(1), project_id: P.billboardTeaser, client_id: C.billboard, created_at: ago(6) },
+      { id: pid('0106', 1), workspace_id: workspaceId, user_id: userId, body: 'Call Sam at Acme about the storefront bid', due_at: ago(-1), done_at: null, project_id: P.acmeStorefront, client_id: null, created_at: ago(3) },
+      { id: pid('0106', 2), workspace_id: workspaceId, user_id: userId, body: 'Send Zenith the final invoice', due_at: ago(-3), done_at: null, project_id: null, client_id: C.zenith, created_at: ago(5) },
+      { id: pid('0106', 3), workspace_id: workspaceId, user_id: userId, body: 'Check the Billboard teaser brief with Lee', due_at: ago(1), done_at: ago(1), project_id: P.billboardTeaser, client_id: null, created_at: ago(6) },
     ],
     nextSteps: [{
       project_id: saltHoursId, workspace_id: workspaceId, written_at: ago(2),
@@ -191,7 +192,7 @@ export function createPipelineFixtures({ store, userId, appRole, workspaceId, sa
   const maySeeClient = (c) => !!c && !c.deleted_at && (isAdmin || c.created_by === userId || clientManagedByMe(c.id))
   const mayWriteClient = (c) => maySeeClient(c) && (isAdmin || isCompanyManager || c.created_by === userId || clientManagedByMe(c.id))
   const clientOf = (id) => w.clients.find((c) => c.id === id) || null
-  const sales = (p) => ({ id: p.id, title: p.title, status: p.status, client_id: p.client_id ?? null, client_name: p.client_name ?? null, sales_stage: p.sales_stage ?? null, budget_currency: p.budget_currency || 'USD', start_date: p.start_date ?? null, end_date: p.end_date ?? null, updated_at: p.updated_at ?? null })
+  const sales = (p) => ({ id: p.id, title: p.title, status: p.status, client_id: p.client_id ?? null, client_name: p.client_name ?? null, sales_stage: p.sales_stage ?? null, budget_currency: p.budget_currency || 'USD', start_date: p.start_date ?? null, end_date: p.end_date ?? null, updated_at: p.updated_at ?? null, budget_margin_pct: p.budget_margin_pct ?? null, budget_contingency_pct: p.budget_contingency_pct ?? null, budget_agency_enabled: p.budget_agency_enabled ?? null, budget_agency_pct: p.budget_agency_pct ?? null })
   const linkList = (kind) => (kind === 'client' ? { list: w.clientLinks, parent: 'client_id' } : kind === 'project' ? { list: w.projectLinks, parent: 'project_id' } : null)
   const mayReadParent = (kind, id) => (kind === 'client' ? maySeeClient(clientOf(id)) : visibleProject(projectOf(id)))
   const mayWriteParent = (kind, id) => (kind === 'client' ? mayWriteClient(clientOf(id)) : mayAccessProjectMoney(id))
