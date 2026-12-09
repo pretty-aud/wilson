@@ -173,17 +173,33 @@ describe('the headline figures', () => {
   })
 
   it('never lets award chance change a figure', () => {
+    const steps = pipelineOverview(INPUT, CLOCK).nextSteps.map((s) => [s.text, s.amount])
     for (const chance of [0, 1, 50, 100, null]) {
       const deals = DEALS.map((d) => ({ ...d, award_chance: chance }))
       const o = pipelineOverview({ ...INPUT, deals }, CLOCK)
       expect(o.headline).toEqual(headline)
       expect(o.bids.map((r) => r.bid_budget)).toEqual([80000, null, 50000])
+      expect(o.nextSteps.filter((s) => s.kind !== 'fill').map((s) => [s.text, s.amount])).toEqual(steps.filter((s) => !s[0].startsWith('Add')))
+      expect(clientFigures(deals, CLOCK)).toEqual(clientFigures(DEALS, CLOCK))
+      expect(pieBreakdown(deals, { split: 'stage', period: 'year' }, CLOCK).money).toEqual(pieBreakdown(DEALS, { split: 'stage', period: 'year' }, CLOCK).money)
     }
   })
 
   it('counts the bid budgets of Active and Delivered projects as revenue, and this year only those that start this year', () => {
     expect(headline.revenueTotal).toEqual(money(['USD', 150000], ['EUR', 40000]))
     expect(headline.revenueThisYear).toEqual(money(['USD', 120000], ['EUR', 40000]))
+  })
+
+  it('counts a project starting later this year in revenue this year, and an awarded project with no start date in no year', () => {
+    const deals = [
+      ...DEALS,
+      deal('later', { title: 'Billboard winter show', sales_stage: 'active', start_date: '2026-12-28' }, { bid_budget: 9000 }),
+      deal('undated', { title: 'Acme undated job', sales_stage: 'delivered', client_id: 'acme', created_at: '2026-06-01T12:00:00Z' }, { bid_budget: 7000 }),
+    ]
+    const o = pipelineOverview({ deals }, CLOCK)
+    expect(o.headline.revenueThisYear).toEqual(money(['USD', 129000], ['EUR', 40000]))
+    expect(o.headline.revenueTotal).toEqual(money(['USD', 166000], ['EUR', 40000]))
+    expect(clientFigures(deals, CLOCK).acme).toMatchObject({ revenueTotal: money(['USD', 37000]), revenueThisYear: [] })
   })
 
   it('adds the payments of every project in the pipeline, a cancelled one included', () => {
@@ -193,9 +209,22 @@ describe('the headline figures', () => {
   })
 
   it('counts as outstanding what was invoiced and is not yet paid, never invoiced minus paid', () => {
-    expect(headline.outstanding).toEqual(money(['USD', 45000], ['EUR', 2000]))
     // Invoiced minus paid would say 42,000 dollars: the 3,000 paid before any invoice would be taken off.
-    expect(90000 - 48000).not.toBe(headline.outstanding[0].amount)
+    expect(headline.outstanding).toEqual(money(['USD', 45000], ['EUR', 2000]))
+  })
+
+  it('counts an invoice or a payment from its date on: one still to come is not done yet', () => {
+    const payments = [
+      pay('tour', 'Paid next spring', 900, { due: '2026-11-15', invoiced_on: '2026-11-01', paid_on: '2027-03-01' }),
+      pay('tour', 'To be invoiced next week', 500, { due: '2027-01-15', invoiced_on: '2026-12-16' }),
+    ]
+    const o = pipelineOverview({ deals: DEALS, payments }, CLOCK)
+    expect(o.headline.paid).toEqual([])
+    expect(o.headline.outstanding).toEqual(money(['USD', 900]))
+    expect(o.headline.invoiced).toEqual(money(['USD', 900]))
+    expect([o.headline.overdue, o.headline.overdueCount]).toEqual([money(['USD', 900]), 1])
+    expect(payments.map((p) => paymentState(p, CLOCK))).toEqual(['overdue', 'scheduled'])
+    expect(paymentState(payments[0], { now: '2027-03-01T15:00:00Z', timeZone: NY })).toBe('paid')
   })
 
   it('never lets outstanding go below zero, even when everything was paid without an invoice', () => {
@@ -220,21 +249,32 @@ describe('the headline figures', () => {
     expect(pipelineOverview(INPUT, CLOCK).rows.map((r) => r.project_id)).not.toContain('idea')
   })
 
-  it('leaves out a project in the Trash and a payment whose project is not among the rows', () => {
+  it('leaves out a project in the Trash, and a payment whose project is not among the rows', () => {
     const trashed = deal('trashed', { title: 'Acme old pitch', sales_stage: 'bidding', deleted_at: '2026-11-01T00:00:00Z' }, { bid_budget: 70000 })
     const o = pipelineOverview({ ...INPUT, deals: [...DEALS, trashed], payments: [...PAYMENTS, pay('trashed', 'Deposit', 7000, { invoiced_on: '2026-10-01' })] }, CLOCK)
     expect(o.headline).toEqual(headline)
-    expect(PAYMENTS.some((p) => p.project_id === 'elsewhere')).toBe(true)
+    const withoutOrphan = pipelineOverview({ ...INPUT, payments: PAYMENTS.filter((p) => p.project_id !== 'elsewhere') }, CLOCK)
+    expect(withoutOrphan.headline).toEqual(headline)
+  })
+
+  it('counts a payment or a reminder repeated under its id once', () => {
+    const twice = pipelineOverview({ ...INPUT, payments: [...PAYMENTS, ...PAYMENTS], reminders: [...REMINDERS, ...REMINDERS] }, CLOCK)
+    expect(twice.headline).toEqual(headline)
+    expect(twice.week).toEqual(pipelineOverview(INPUT, CLOCK).week)
+    expect(twice.nextSteps).toEqual(pipelineOverview(INPUT, CLOCK).nextSteps)
   })
 
   it('never adds two currencies together', () => {
-    for (const figure of ['bidPipeline', 'revenueTotal', 'scheduled', 'invoiced', 'paid', 'outstanding', 'overdue']) {
-      const currencies = headline[figure].map((t) => t.currency)
-      expect(new Set(currencies).size).toBe(currencies.length)
-    }
     const euros = pipelineOverview({ ...INPUT, deals: DEALS.filter((d) => d.projects.budget_currency === 'EUR') }, CLOCK)
     expect(euros.headline.bidPipeline).toEqual(money(['EUR', 50000]))
     expect(euros.headline.outstanding).toEqual(money(['EUR', 2000]))
+    // Each item of the lists carries its own project's currency.
+    const o = pipelineOverview(INPUT, CLOCK)
+    expect(o.week.filter((i) => i.kind === 'payment').map((i) => [i.title, i.currency])).toContainEqual(['Zenith teaser', 'EUR'])
+    expect(o.nextSteps.find((s) => s.title === 'Zenith teaser')).toMatchObject({ currency: 'EUR', amount: 2000 })
+    // A client with work in two currencies keeps two revenue totals.
+    const mixed = [...DEALS, deal('acme-eu', { title: 'Acme Paris launch', sales_stage: 'active', client_id: 'acme', budget_currency: 'EUR', start_date: '2026-02-01' }, { bid_budget: 25000 })]
+    expect(clientFigures(mixed, CLOCK).acme).toMatchObject({ revenueTotal: money(['USD', 30000], ['EUR', 25000]), revenueThisYear: money(['EUR', 25000]) })
   })
 
   it('lists the currency most projects use first, then by code', () => {
@@ -310,9 +350,53 @@ describe("today, this week and this year are the asker's, in the time zone hande
     expect(() => pipelineOverview(INPUT, { now: NOW, timeZone: 'Mars/Olympus' })).toThrow(RangeError)
     expect(() => pipelineOverview(INPUT, { now: 'not a time', timeZone: NY })).toThrow(/not a time/)
     expect(() => pipelineOverview(INPUT)).toThrow(/clock/)
+    expect(() => pipelineOverview(INPUT, { timeZone: NY })).toThrow(/not a time/)
     expect(() => clientFigures(DEALS, { now: NOW })).toThrow(/time zone is required/)
     expect(() => pieBreakdown(DEALS, { split: 'stage', period: 'year' }, { now: NOW })).toThrow(/time zone is required/)
     expect(() => paymentTotals([], { now: NOW })).toThrow(/time zone is required/)
+    expect(() => paymentState(pay('tour', 'Paid', 1, { paid_on: '2026-01-01' }), undefined)).toThrow(/clock/)
+  })
+
+  it('takes no time of day without its zone, which the machine would read in its own', () => {
+    expect(() => pipelineOverview(INPUT, { now: '2026-12-09T15:00:00', timeZone: NY })).toThrow(/not a time/)
+    expect(() => pipelineOverview(INPUT, { now: 9e15, timeZone: NY })).toThrow(/not a time/)
+    const reminders = [
+      { id: 'no-zone', body: 'No zone', due_at: '2026-12-10T14:00:00' },
+      { id: 'utc', body: 'With its zone', due_at: '2026-12-10T14:00:00Z' },
+      { id: 'offset', body: 'With an offset', due_at: '2026-12-10 09:00:00.5-05' },
+      { id: 'far', body: 'Out of range', due_at: 9e15 },
+    ]
+    expect(pipelineOverview({ deals: [], reminders }, CLOCK).week.map((i) => i.text)).toEqual(['With an offset', 'With its zone'])
+    const late = [deal('late', { title: 'Acme late job', sales_stage: 'active', created_at: '2026-12-31T22:00:00' }, { bid_budget: 1 })]
+    expect(pieBreakdown(late, { split: 'stage', period: 'year' }, CLOCK)).toMatchObject({ count: 0, outside: 1 })
+    const quiet = pipelineOverview({ deals: DEALS, lastChanges: [{ project_id: 'spot', last_change_at: '2026-11-01T12:00:00' }] }, CLOCK)
+    expect(quiet.quiet.items).toEqual([])
+  })
+
+  it('works out today, this week and this year in the zone handed in, for every list and figure', () => {
+    // 22:00 on 9 December in New York is already 10 December in UTC.
+    const night = '2026-12-10T03:00:00Z'
+    const payments = [pay('tour', 'Due on the 9th', 1000, { due: '2026-12-09' })]
+    const ny = pipelineOverview({ deals: DEALS, payments }, { now: night, timeZone: NY })
+    const utc = pipelineOverview({ deals: DEALS, payments }, { now: night, timeZone: 'UTC' })
+    expect(ny.week.find((i) => i.kind === 'payment')).toMatchObject({ overdue: false })
+    expect(utc.week.find((i) => i.kind === 'payment')).toMatchObject({ overdue: true })
+    expect(ny.nextSteps.find((s) => s.text === 'Invoice Due on the 9th')).toMatchObject({ kind: 'invoice', overdue: false })
+    expect(utc.nextSteps.find((s) => s.text === 'Invoice Due on the 9th')).toMatchObject({ kind: 'late', overdue: true })
+    // 03:00 UTC on 1 January 2027 is still 2026 in New York.
+    const newYear = '2027-01-01T03:00:00Z'
+    expect(clientFigures(DEALS, { now: newYear, timeZone: NY }).billboard.revenueThisYear).toEqual(money(['USD', 120000]))
+    expect(clientFigures(DEALS, { now: newYear, timeZone: 'UTC' }).billboard.revenueThisYear).toEqual([])
+    expect(pieBreakdown(DEALS, { split: 'stage', period: 'year' }, { now: newYear, timeZone: NY }).from).toBe('2026-01-01')
+    expect(pieBreakdown(DEALS, { split: 'stage', period: 'year' }, { now: newYear, timeZone: 'UTC' }).from).toBe('2027-01-01')
+  })
+
+  it('reads lists that are not lists as empty, and throws for none of them', () => {
+    const o = pipelineOverview({ deals: {}, payments: 'x', reminders: 5, lastChanges: { a: 1 } }, CLOCK)
+    expect([o.rows, o.week, o.nextSteps, o.quiet.items]).toEqual([[], [], [], []])
+    expect(clientFigures('x', CLOCK)).toEqual({})
+    expect(pieBreakdown(7, { split: 'stage', period: 'year' }, CLOCK).count).toBe(0)
+    expect(paymentTotals({}, CLOCK).scheduled).toBe(0)
   })
 
   it('accepts now as a Date, a number or a string', () => {
@@ -330,6 +414,8 @@ describe('this week', () => {
     expect([o.today, o.weekEnd]).toEqual(['2026-12-09', '2026-12-13'])
     expect(o.week.map((i) => [i.date, i.kind, i.text, i.overdue, i.amount, i.currency])).toEqual([
       ['2026-02-28', 'payment', 'Acme catalogue: Final invoice, second half due', true, 5000, 'USD'],
+      // Cancelled, but the kill fee is still owed: counted on the tile, listed here.
+      ['2026-09-30', 'payment', 'Zenith teaser: Kill fee due', true, 2000, 'EUR'],
       ['2026-11-30', 'payment', 'Billboard tour: Midpoint due', true, 40000, 'USD'],
       ['2026-12-01', 'reminder', 'Send Zenith the treatment', true, null, null],
       ['2026-12-10', 'start', 'Zenith launch film starts', false, null, null],
@@ -347,11 +433,27 @@ describe('this week', () => {
     expect(o.week.find((i) => i.text === 'Billboard tour: Midpoint due')).toMatchObject({ project_id: 'tour', client_id: 'billboard', payment_id: 'pay-2' })
   })
 
-  it('leaves out what is done, paid, undated, past its start or end, cancelled, or not in the pipeline', () => {
+  it('leaves out what is done, paid, undated, past its start or end, or not in the pipeline', () => {
     const texts = o.week.map((i) => i.text).join(' | ')
-    expect(texts).not.toMatch(/Book the studio|Deposit|Rush fee|Kill fee|Retainer|Not ours|Plan next week/)
+    expect(texts).not.toMatch(/Book the studio|Deposit|Rush fee|Retainer|Not ours|Plan next week/)
     const yesterday = pipelineOverview({ deals: [deal('y', { title: 'Zenith shoot', sales_stage: 'active', start_date: '2026-12-08', end_date: '2026-12-08' })] }, CLOCK)
     expect(yesterday.week).toEqual([])
+  })
+
+  it('lists a late payment never invoiced; of a cancelled project, only what is already late', () => {
+    const deals = [
+      ...DEALS,
+      deal('off', { title: 'Acme cancelled spot', sales_stage: 'cancelled', start_date: '2026-12-10', end_date: '2026-12-11' }),
+    ]
+    const payments = [
+      pay('tour', 'Late, never invoiced', 1000, { due: '2026-12-01' }),
+      pay('off', 'Late fee', 300, { due: '2026-11-01', invoiced_on: '2026-10-01' }),
+      pay('off', 'Milestone this week', 700, { due: '2026-12-11' }),
+    ]
+    const week = pipelineOverview({ deals, payments }, CLOCK).week.map((i) => [i.text, i.overdue])
+    expect(week).toContainEqual(['Billboard tour: Late, never invoiced due', true])
+    expect(week).toContainEqual(['Acme cancelled spot: Late fee due', true])
+    expect(week.map(([t]) => t).join(' | ')).not.toMatch(/Milestone this week|Acme cancelled spot (starts|ends)/)
   })
 
   it('reads a reminder in the time zone: 22:00 on Sunday in New York is already Monday in UTC', () => {
@@ -423,6 +525,7 @@ describe('next steps, worked out from the data', () => {
     const { nextSteps } = pipelineOverview(INPUT, CLOCK)
     expect(nextSteps.map((s) => [s.kind, s.title, s.text, s.amount, s.currency, s.date, s.overdue])).toEqual([
       ['late', 'Acme catalogue', 'Chase Final invoice, second half', 5000, 'USD', '2026-02-28', true],
+      ['late', 'Zenith teaser', 'Chase Kill fee', 2000, 'EUR', '2026-09-30', true],
       ['late', 'Billboard tour', 'Chase Midpoint', 40000, 'USD', '2026-11-30', true],
       ['invoice', 'Billboard tour', 'Invoice Final', 40000, 'USD', '2026-12-11', false],
       ['bill', 'Acme catalogue', 'Schedule the rest of the bid budget', 17000, 'USD', null, false],
@@ -471,10 +574,21 @@ describe('next steps, worked out from the data', () => {
     ])
   })
 
-  it('asks nothing of a cancelled project or one with no stage', () => {
-    const deals = [deal('a', { title: 'Acme off', sales_stage: 'cancelled' }), deal('b', { title: 'Acme maybe', sales_stage: null })]
-    const payments = [pay('a', 'Kill fee', 500, { due: '2026-12-01', invoiced_on: '2026-11-01' }), pay('b', 'Fee', 500, { due: '2026-12-01' })]
-    expect(pipelineOverview({ deals, payments }, CLOCK).nextSteps).toEqual([])
+  it('asks of a cancelled project only its late payments, of a delivered one no "Add", and nothing of one with no stage', () => {
+    const deals = [
+      deal('a', { title: 'Acme off', sales_stage: 'cancelled', start_date: '2026-11-01', end_date: '2026-11-30' }),
+      deal('b', { title: 'Acme maybe', sales_stage: null }),
+      deal('c', { title: 'Zenith done', sales_stage: 'delivered' }, { bid_budget: 500 }),
+    ]
+    const payments = [
+      pay('a', 'Kill fee', 500, { due: '2026-12-01', invoiced_on: '2026-11-01' }),
+      pay('a', 'Next milestone', 900, { due: '2026-12-15' }),
+      pay('b', 'Fee', 500, { due: '2026-12-01' }),
+      pay('c', 'All', 500, { paid_on: '2026-11-01' }),
+    ]
+    expect(pipelineOverview({ deals, payments }, CLOCK).nextSteps.map((s) => [s.kind, s.title, s.text])).toEqual([
+      ['late', 'Acme off', 'Chase Kill fee'],
+    ])
   })
 })
 
@@ -533,6 +647,9 @@ describe('the pie', () => {
       ['Animation', 1, false], ['Commercial', 3, false], ['Documentary', 1, false], ['Film', 1, false], ['Series', 2, false], ['Other', 3, true],
     ])
     expect(pie.slices.reduce((n, s) => n + s.count, 0)).toBe(pie.count)
+    // Eleven projects: 9.09% each. Rounded down they would add up to 99; the largest remainders take the last point.
+    expect(pie.slices.map((s) => s.percent)).toEqual([9, 28, 9, 9, 18, 27])
+    expect(pie.slices.reduce((n, s) => n + s.percent, 0)).toBe(100)
     expect(pie.slices.at(-1).money).toEqual(money(['USD', 3000]))
   })
 
@@ -579,6 +696,8 @@ describe('one payment, and one project', () => {
     expect(tour).toEqual({ scheduled: 120000, invoiced: 80000, paid: 40000, outstanding: 40000, notInvoiced: 40000, overdue: 40000, overdueCount: 1 })
     for (const t of [catalogue, tour]) expect(t.paid + t.outstanding + t.notInvoiced).toBe(t.scheduled)
     expect(paymentTotals(null, CLOCK)).toEqual({ scheduled: 0, invoiced: 0, paid: 0, outstanding: 0, notInvoiced: 0, overdue: 0, overdueCount: 0 })
+    // Two projects' payments may be in two currencies: refused, never added.
+    expect(() => paymentTotals([deposit, PAYMENTS.find((p) => p.project_id === 'promo')], CLOCK)).toThrow(/one project/)
   })
 
   it('says by how much the actual budget passes the bid budget, and nothing when it does not', () => {
