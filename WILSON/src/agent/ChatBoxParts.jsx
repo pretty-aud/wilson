@@ -13,6 +13,9 @@ import { CHAT_FILE_ACCEPT, chatFileSize, chatFileWords } from '../../supabase/fu
 // Nothing here imports the client of the server or the database: the panel
 // that draws these parts loads with the pet, on every page.
 
+/** What the "What changed?" button asks, after a reply the server cut off. */
+export const ASK_WHAT_CHANGED = 'What did you change in the reply that stopped?'
+
 /** "1 change saved." / "3 changes saved." */
 export function savedWords(n) {
   return `${n} ${n === 1 ? 'change' : 'changes'} saved.`
@@ -167,6 +170,11 @@ export function ReplyExtras({ msg, last, busy, onUndo, onReply, onContinue, onOp
             </button>
           </div>
         </div>
+      )}
+      {msg.checkChanges && last && (
+        <button type="button" disabled={busy} onClick={() => onReply(ASK_WHAT_CHANGED)} className="underline underline-offset-2 font-bold hover:opacity-70 disabled:opacity-40" style={linkStyle}>
+          What changed?
+        </button>
       )}
       {msg.more && last && (
         <button type="button" disabled={busy} onClick={() => onContinue()} className="underline underline-offset-2 font-bold hover:opacity-70 disabled:opacity-40" style={linkStyle}>

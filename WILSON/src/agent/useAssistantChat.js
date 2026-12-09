@@ -83,7 +83,7 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
   const files = useChatFiles({ userId, conversation, enabled: enabled && !blocked, deps: deps?.files })
 
   const patch = useCallback((id, p) => setMessages((list) => list.map((m) => (m.id === id ? { ...m, ...p } : m))), [setMessages])
-  const say = useCallback((content) => setMessages((list) => [...list, { id: newId(), role: 'assistant', content, local: true }]), [setMessages])
+  const say = useCallback((content, extra = {}) => setMessages((list) => [...list, { id: newId(), role: 'assistant', content, local: true, ...extra }]), [setMessages])
 
   const reloadWhatChanged = useCallback((projects, changes) => {
     const ctx = contextRef?.current || {}
@@ -138,7 +138,8 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
         patch(userMsg.id, { local: true })
         if (r.code === 'assistant_off' || r.code === 'not_a_member') setBlocked(r.message)
         if (r.code === 'file_not_found') sentRefsRef.current = []
-        say(r.message)
+        // A stream cut before its done line: the server stopped mid-turn, so it may have changed things.
+        say(r.message, r.code === 'broken' || r.code === 'timeout' ? { checkChanges: true } : {})
         return false
       }
       const d = r.done || {}

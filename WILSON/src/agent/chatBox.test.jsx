@@ -185,6 +185,12 @@ describe('under a reply', () => {
     expect(assistant.onOpenDog).toHaveBeenCalledWith(action)
   })
 
+  it('after a reply the server cut off, "What changed?" asks the assistant', () => {
+    const { assistant } = panel({ messages: [{ id: 'x', role: 'assistant', content: 'The server stopped before the reply finished, and some changes may have been made. Check what changed before asking again.', local: true, checkChanges: true }] })
+    fireEvent.click(screen.getByRole('button', { name: 'What changed?' }))
+    expect(assistant.onReply).toHaveBeenCalledWith('What did you change in the reply that stopped?')
+  })
+
   it('the thumbs are not on the assistant\'s road', () => {
     panel({ messages: [{ id: 'u', role: 'user', content: 'hi' }, reply({})] })
     expect(document.querySelectorAll('svg.lucide-thumbs-up').length).toBe(0)

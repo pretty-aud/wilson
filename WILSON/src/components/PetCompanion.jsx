@@ -164,7 +164,7 @@ export default function PetCompanion({
       if (!road.attachBlocked) road.files.add(pasted)
     },
   } : {}
-  const hasExtras = (m) => !!(m.turn || m.changes?.length || m.warnings?.length || m.pending || m.actions?.length || m.more || m.errorText || m.undoState || m.undoError)
+  const hasExtras = (m) => !!(m.turn || m.changes?.length || m.warnings?.length || m.pending || m.actions?.length || m.more || m.errorText || m.undoState || m.undoError || m.checkChanges)
   const canSend = road
     ? !road.files.busy && (!!activeInput?.trim() || road.files.ready)
     : !!activeInput?.trim()

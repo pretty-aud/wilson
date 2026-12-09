@@ -34,8 +34,8 @@ export const ASSISTANT_WORDS = Object.freeze({
   server_error: 'Something went wrong on the server. Nothing was changed.',
   session_stalled: 'Could not read your session. Check your connection and try again.',
   network: 'The assistant could not be reached. Check your connection and try again.',
-  timeout: 'The assistant did not answer in time. Check what changed before asking again.',
-  broken: 'The reply stopped before it finished. Some changes may have been made: check before asking again.',
+  timeout: 'The assistant did not answer in time, and some changes may have been made. Check what changed before asking again.',
+  broken: 'The server stopped before the reply finished, and some changes may have been made. Check what changed before asking again.',
   bad_answer: 'The assistant answered in a way WILSON could not read. Check what changed before asking again.',
 })
 

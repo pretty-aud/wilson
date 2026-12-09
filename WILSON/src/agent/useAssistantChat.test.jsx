@@ -203,6 +203,19 @@ describe('after the answer', () => {
   })
 })
 
+describe('a reply the server cut off', () => {
+  it('is never an empty reply: it says changes may have been made and offers to ask what changed', async () => {
+    const server = fakeServer()
+    server.queue.push({ ok: false, status: 200, code: 'broken', message: 'The server stopped before the reply finished, and some changes may have been made. Check what changed before asking again.' })
+    const { hook } = setup({ server })
+    await act(() => hook.result.current.send('rename every shot'))
+    const last = hook.result.current.messages.at(-1)
+    expect(last).toMatchObject({ role: 'assistant', local: true, checkChanges: true })
+    expect(last.content).toMatch(/some changes may have been made/)
+    expect(hook.result.current.busy).toBe(false)
+  })
+})
+
 describe('when the assistant cannot be used', () => {
   it('switched off: the server\'s sentence, and the paperclip greyed with it', async () => {
     const server = fakeServer()

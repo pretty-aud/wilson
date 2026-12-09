@@ -61,7 +61,7 @@ describe('a turn', () => {
   it('a reply that ends without its done line is said to have broken off, never taken as done', async () => {
     const r = await sendTurn({}, { call: answering(streamed([{ type: 'ping' }, { type: 'step', tool: 'x', ok: true }])) })
     expect(r).toMatchObject({ ok: false, code: 'broken' })
-    expect(r.message).toMatch(/check before asking again/)
+    expect(r.message).toBe('The server stopped before the reply finished, and some changes may have been made. Check what changed before asking again.')
   })
 
   it('a 2xx that is not a stream of lines is not a reply', async () => {
