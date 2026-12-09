@@ -23,6 +23,9 @@ import { sendTurn, undoTurn } from '../../agent/assistantClient'
 import { uploadChatFile, deleteChatFiles, pingChatFilesSweep, readChatFile, uploadFailedWords } from '../../agent/chatFiles'
 import { createFakePipelineData } from '../../pipeline/data/fakePipelineData'
 import { installDevFixtures } from '../devFixtures'
+import { buildDevFixtures } from './install'
+import { PROJECT } from './data/project'
+import { WORKSPACE_ID } from './data/workspace'
 import { BEFORE_TURN, TOOL_REFUSALS, WHO_CAN } from '../../../supabase/functions/_shared/assistant/refusals.ts'
 import { CHAT_FILE_LIMITS, chatFileWords } from '../../../supabase/functions/_shared/chatFileLimits.ts'
 
@@ -247,6 +250,66 @@ describe('the seams: with the fixtures on, the canned assistant answers and the 
     const off = await sendTurn(turnBody('hello'))
     expect(off).toMatchObject({ ok: false, code: 'network' })
     expect(edge.calls.map((c) => c[0])).toEqual(['assistant-chat'])
+  })
+
+  it('over the fixtures as installed: the admin\'s change reaches the Pipeline\'s stand-in, its live signal fires, and Undo puts it back', async () => {
+    const built = buildDevFixtures({})
+    vi.stubEnv('VITE_DEV_FIXTURES', '1')
+    installDevFixtures(built)
+    const api = built.pipeline.api
+    const events = []
+    const stop = api.subscribePipeline(WORKSPACE_ID, (e) => events.push(e))
+    const before = (await api.getProjectSales(PROJECT.id)).sales_stage
+    const chanceBefore = (await api.getDeal(PROJECT.id))?.award_chance ?? null
+    const to = nextStage(before)
+    expect(to).not.toBe(null)
+    const hello = await sendTurn(turnBody('hello'))
+    expect(hello.done.text).toContain(`[[nav:project:${PROJECT.id}|Salt Hours]] to `)
+    const r = await sendTurn(turnBody('move Salt Hours to the next stage and set the award chance to 61%'))
+    expect(r.done.changes).toHaveLength(2)
+    expect((await api.getProjectSales(PROJECT.id)).sales_stage).toBe(to)
+    expect((await api.getDeal(PROJECT.id)).award_chance).toBe(61)
+    // The deal's change is on the Pipeline's topic, as the database broadcasts it (a project's stage is not).
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(events.some((e) => e.table === 'project_deals' && e.projectId === PROJECT.id)).toBe(true)
+    expect((await undoTurn(r.done.turn)).data.text).toBe('Took back 2 changes.')
+    expect((await api.getProjectSales(PROJECT.id)).sales_stage).toBe(before)
+    expect((await api.getDeal(PROJECT.id)).award_chance).toBe(chanceBefore)
+    stop()
+    expect(edge.calls).toEqual([])
+  })
+
+  it('over the fixtures as installed: the manager changes the project they manage, and is refused by role on another', async () => {
+    const built = buildDevFixtures({ variant: 'manager' })
+    vi.stubEnv('VITE_DEV_FIXTURES', '1')
+    installDevFixtures(built)
+    const api = built.pipeline.api
+    const launch = built.store.projects.find((p) => p.title === 'Acme spring launch')
+    const launchBefore = (await api.getProjectSales(launch.id)).sales_stage
+    const saltBefore = (await api.getProjectSales(PROJECT.id)).sales_stage
+    const mine = await sendTurn(turnBody('move Acme spring launch to the next stage'))
+    expect(mine.done.changes).toHaveLength(1)
+    expect((await api.getProjectSales(launch.id)).sales_stage).toBe(nextStage(launchBefore))
+    const theirs = await sendTurn(turnBody('move Salt Hours to the next stage'))
+    expect(theirs.done.changes).toEqual([])
+    expect(theirs.done.text).toContain(`${TOOL_REFUSALS.not_allowed} ${WHO_CAN.money}`)
+    expect((await api.getProjectSales(PROJECT.id)).sales_stage).toBe(saltBefore)
+  })
+
+  it('over the fixtures as installed: a basic user is refused by role on the stage and on the award chance, and nothing changes', async () => {
+    const built = buildDevFixtures({ variant: 'member' })
+    vi.stubEnv('VITE_DEV_FIXTURES', '1')
+    installDevFixtures(built)
+    const api = built.pipeline.api
+    const saltBefore = (await api.getProjectSales(PROJECT.id)).sales_stage
+    for (const ask of ['move Salt Hours to the next stage', 'set the award chance of Salt Hours to 60%']) {
+      const r = await sendTurn(turnBody(ask))
+      expect(r.done.changes, ask).toEqual([])
+      expect(r.done.undo, ask).toBe(null)
+      expect(r.done.refusals, ask).toEqual([{ code: 'not_allowed', kind: 'projects', id: PROJECT.id }])
+    }
+    expect((await api.getProjectSales(PROJECT.id)).sales_stage).toBe(saltBefore)
+    expect(edge.calls).toEqual([])
   })
 
   it('the road\'s switch is on with the fixtures, and off without them (a dev build, no VITE_ASSISTANT_CHAT)', async () => {
