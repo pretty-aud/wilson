@@ -34,20 +34,6 @@ function client(answer = () => ({ data: [], error: null })) {
 const ids = (n) => Array.from({ length: n }, (_, i) => `p${i}`)
 
 describe("the Overview's own reads", () => {
-  it('asks the roster whether the person holds a manager seat on a project that is not a personal space, and nothing for no one', async () => {
-    const c = client(() => ({ data: [{ project_id: 'tour' }], error: null }))
-    const reads = createOverviewReads(c.getClient)
-    expect(await reads.managesAnyProject('u-lee')).toBe(true)
-    expect(c.requests).toEqual([{
-      table: 'project_members',
-      steps: [['select', 'project_id, projects!inner(id)'], ['eq', 'user_id', 'u-lee'], ['eq', 'project_role', 'manager'], ['is', 'projects.personal_owner_id', null], ['limit', 1]],
-    }])
-    expect(await createOverviewReads(client(() => ({ data: [], error: null })).getClient).managesAnyProject('u-lee')).toBe(false)
-    const none = client()
-    expect(await createOverviewReads(none.getClient).managesAnyProject(null)).toBe(false)
-    expect(none.requests).toEqual([])
-  })
-
   it(`asks project_last_activity for at most ${LAST_ACTIVITY_BATCH} projects a call, each project once`, async () => {
     const c = client((r) => ({ data: r.args.p_projects.map((id) => ({ project_id: id, last_change_at: '2026-12-01T00:00:00Z' })), error: null }))
     const rows = await createOverviewReads(c.getClient).lastActivity([...ids(1201), 'p0', 'p1', null])

@@ -101,14 +101,14 @@ const LAST_CHANGES = [
   { project_id: 'video', last_change_at: '2026-12-01T12:00:00Z' },
 ]
 
-function world({ money = PROJECTS.map((p) => p.id), deals = DEALS } = {}) {
-  return createFakePipelineData({ dealAccess: money, projects: PROJECTS, deals, payments: PAYMENTS })
+function world({ money = PROJECTS.map((p) => p.id), deals = DEALS, seats = money } = {}) {
+  return createFakePipelineData({ dealAccess: money, managerSeats: seats, projects: PROJECTS, deals, payments: PAYMENTS })
 }
 
 /** A fake of the Overview's own reads: answers per method (a value, a function, or an Error to throw), and every call recorded. */
 function fakeReads(over = {}) {
   const answers = {
-    managesAnyProject: true, myOpenReminders: REMINDERS, quietDays: 14, latestBrief: null,
+    myOpenReminders: REMINDERS, quietDays: 14, latestBrief: null,
     lastActivity: LAST_CHANGES, nextStepsFor: [], setReminderDone: (id, at) => ({ id, done_at: at }), saveQuietDays: (ws, days) => days,
     ...over,
   }
@@ -202,12 +202,13 @@ describe('the figures are the shared calculations\', for the same rows', () => {
 describe('no money request outside the money audience', () => {
   for (const [who, person] of [['a company manager who manages nothing', MANAGER], ['a basic user who manages nothing', BASIC]]) {
     it(`${who} is asked for no deal, payment, last change, next step or brief`, async () => {
-      const { fake, reads } = show({ who: person, reads: fakeReads({ managesAnyProject: false }) })
+      const { fake, reads } = show({ who: person, fake: world({ money: [], seats: [] }) })
       await screen.findByText('No projects of yours in the Pipeline')
       await settle()
       expect(moneyCalls(fake)).toEqual([])
       expect(ownMoneyCalls(reads)).toEqual([])
-      expect(reads.calls).toEqual(['managesAnyProject'])
+      expect(reads.calls).toEqual([])
+      expect(fake.calls.map((c) => c.method)).toEqual(['listMyManagerSeats'])
       expect(screen.queryByText(/\$|€/)).toBeNull()
     })
   }
@@ -224,7 +225,7 @@ describe('no money request outside the money audience', () => {
   it('an admin is not asked whether they manage anything, and is the only one asked for the brief', async () => {
     const admin = show({ reads: fakeReads({ latestBrief: { at: '2026-12-09T14:00:00Z', text: '# Pipeline\nTwo bids are waiting on Acme.' } }) })
     await screen.findByText('Active projects', { selector: '.ui-stat-label' })
-    expect(admin.reads.calls).not.toContain('managesAnyProject')
+    expect(admin.fake.calls.map((c) => c.method)).not.toContain('listMyManagerSeats')
     expect(admin.reads.calls).toContain('latestBrief')
     expect(screen.queryByText('You see the projects you manage.')).toBeNull()
     cleanup()
@@ -330,11 +331,10 @@ describe('loading, empty, error, and not on this server yet', () => {
   })
 
   it('drops the "no projects" sentence when a later read for the same person fails', async () => {
-    let manages = false
-    const fake = world()
-    const view = show({ who: MANAGER, fake, reads: fakeReads({ managesAnyProject: () => manages }) })
+    const fake = world({ seats: [] })
+    const view = show({ who: MANAGER, fake })
     await screen.findByText('No projects of yours in the Pipeline')
-    manages = true
+    fake.world.managerSeats.push('tour')
     fake.refuseNext('listPipelineDeals', { code: 'XX000', message: 'The deals could not be read.' })
     view.update({ live: { project_deals: 1 } })
     expect(await screen.findByText(/The deals could not be read\./, {}, { timeout: 2000 })).toBeTruthy()

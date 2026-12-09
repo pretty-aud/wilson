@@ -121,7 +121,8 @@ export function useOverviewData({ shown, reads = overviewReads }) {
     // Try again: the words of the last failure go while the new read runs.
     setState((s) => ({ ...s, phase: s.phase === 'ready' ? 'ready' : 'loading', error: null, absent: false }))
     try {
-      if (!isAdmin && !(await reads.managesAnyProject(userId))) {
+      // The manager seats the data module counts as the Pipeline's gate does (no personal space, no Trash).
+      if (!isAdmin && (await data.listMyManagerSeats(userId, workspaceId)).length === 0) {
         if (!stale()) setState((s) => ({ ...START, phase: 'ready', noMoney: true, version: s.version + 1 }))
         return
       }
