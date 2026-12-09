@@ -235,6 +235,7 @@ export function useTableView({ ctx, tableKey, description, canWrite = false, nam
     available,
     refusal,
     newer: read.newer,
+    words: description.viewWords || null,
   })
 
   return {
@@ -252,6 +253,9 @@ export function useTableView({ ctx, tableKey, description, canWrite = false, nam
     fromDraft,
     changedBy,
     bar,
+    // Who a saved view is for, in the questions: a table's own words
+    // (`description.viewWords.everyone`), else the project's.
+    everyone: description.viewWords?.everyone || null,
     canEdit: canWrite && available,
     update, choose, reset, save, saveAsNew, create, duplicate, rename, remove, reorder,
   }
