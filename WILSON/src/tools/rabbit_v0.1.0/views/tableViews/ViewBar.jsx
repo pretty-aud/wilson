@@ -144,7 +144,7 @@ function overQuestion(tv) {
       : `${by || 'Someone'} saved ${tv.name} after you began these changes.`
   return {
     title: `Save over the newer ${tv.name}?`,
-    body: <p className="rb-tv-ask">{lead} Saving puts yours in its place, for everyone on the project.</p>,
+    body: <p className="rb-tv-ask">{lead} Saving puts yours in its place, for {tv.everyone || 'everyone on the project'}.</p>,
     confirm: 'Save my changes',
   }
 }

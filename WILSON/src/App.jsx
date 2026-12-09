@@ -1965,7 +1965,12 @@ export default function App() {
   useEffect(() => {
     const toDashboard = () => { navigateToRef.current('dashboard'); };
     window.addEventListener('wilson:open-dashboard-note', toDashboard);
-    return () => window.removeEventListener('wilson:open-dashboard-note', toDashboard);
+    // The Pipeline tab (src/pipeline/openPipeline.js), asked for the same way.
+    window.addEventListener('wilson:open-pipeline', toDashboard);
+    return () => {
+      window.removeEventListener('wilson:open-dashboard-note', toDashboard);
+      window.removeEventListener('wilson:open-pipeline', toDashboard);
+    };
   }, []);
   useEffect(() => {
     if (!URL_ROUTING_ENABLED) return;
