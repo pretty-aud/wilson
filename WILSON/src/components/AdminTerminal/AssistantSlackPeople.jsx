@@ -106,8 +106,15 @@ export default function AssistantSlackPeople({ members, disabled = false, onBusy
 
   // Offered: active members not already linked, nor waiting on another Slack person (both end in already_linked).
   const active = (members || []).filter((m) => m.is_active)
+  // Built once per render, not once per row: a list can hold 2,000 people.
+  const linked = new Set()
+  const waitingOn = new Map()
+  for (const p of people || []) {
+    if (p.state === 'linked') linked.add(p.userId)
+    else if (p.state === 'waiting') waitingOn.set(p.userId, p.slackUserId)
+  }
   const optionsFor = (slackUserId) => active
-    .filter((m) => !(people || []).some((p) => p.userId === m.user_id && (p.state === 'linked' || (p.state === 'waiting' && p.slackUserId !== slackUserId))))
+    .filter((m) => !linked.has(m.user_id) && (!waitingOn.has(m.user_id) || waitingOn.get(m.user_id) === slackUserId))
     .map((m) => ({ value: m.user_id, label: m.display_name || m.username || 'A member' }))
 
   return (

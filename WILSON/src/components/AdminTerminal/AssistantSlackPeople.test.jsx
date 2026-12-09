@@ -282,6 +282,16 @@ describe('Disconnect', () => {
     }
   })
 
+  it('🚨 text typed into the secret fields does not survive a disconnect', async () => {
+    render(<AssistantSlackCards isActive members={MEMBERS} />)
+    fireEvent.change(await screen.findByLabelText('Bot token'), { target: { value: 'xoxb-FAKE-TYPED-made-up' } })
+    fireEvent.click(screen.getByRole('button', { name: /Disconnect Slack/ }))
+    fake.answers.status = notConnected()
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Disconnect' }))
+    await screen.findByText('Not connected.')
+    expect(screen.getByLabelText('Bot token').value).toBe('')
+  })
+
   it('🚨 a refused disconnect leaves the card as it was, with the sentence', async () => {
     fake.answers.clear = refusal(403, 'forbidden', 'A server sentence the screen does not use.')
     render(<AssistantSlackCards isActive members={MEMBERS} />)
