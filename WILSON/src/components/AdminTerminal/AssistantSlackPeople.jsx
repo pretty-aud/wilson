@@ -34,7 +34,9 @@ export function slackPersonState(p, members) {
   return 'Not linked.'
 }
 
-export default function AssistantSlackPeople({ members }) {
+// `disabled`: the card is busy (a save, a sync, a disconnect). `onBusy` tells the card while a read or a
+// change of this list is in flight, so Disconnect waits for it.
+export default function AssistantSlackPeople({ members, disabled = false, onBusy }) {
   const [open, setOpen] = useState(false)
   const [people, setPeople] = useState(null) // null: not read (or hidden)
   const [cut, setCut] = useState(false)
@@ -48,6 +50,13 @@ export default function AssistantSlackPeople({ members }) {
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   // Only the newest read may draw the list.
   const seq = useRef(0)
+  // Bumped when the list is hidden: a change that ends after it reads nothing back.
+  const shown = useRef(0)
+
+  const inFlight = reading || !!busy
+  useEffect(() => { onBusy?.(inFlight) }, [inFlight, onBusy])
+  useEffect(() => () => onBusy?.(false), [onBusy])
+  const locked = inFlight || disabled
 
   async function read() {
     const mine = ++seq.current
@@ -72,6 +81,7 @@ export default function AssistantSlackPeople({ members }) {
   }
   function hide() {
     seq.current += 1
+    shown.current += 1
     setOpen(false)
     setPeople(null)
     setCut(false)
@@ -82,31 +92,33 @@ export default function AssistantSlackPeople({ members }) {
 
   /** One change at a time; a refusal leaves the list as it was, with the sentence. */
   async function change(slackUserId, run) {
+    const view = shown.current
     setBusy(slackUserId)
     setWords(null)
     const r = await run()
     if (!mounted.current) return
     setBusy(null)
+    if (view !== shown.current) return
     if (!r.ok) { setWords(r.words); return }
     setChoice((c) => { const n = { ...c }; delete n[slackUserId]; return n })
     await read()
   }
 
+  // Offered: active members not already linked, nor waiting on another Slack person (both end in already_linked).
   const active = (members || []).filter((m) => m.is_active)
-  const linkedIds = new Set((people || []).filter((p) => p.state === 'linked').map((p) => p.userId))
-  const options = active
-    .filter((m) => !linkedIds.has(m.user_id))
+  const optionsFor = (slackUserId) => active
+    .filter((m) => !(people || []).some((p) => p.userId === m.user_id && (p.state === 'linked' || (p.state === 'waiting' && p.slackUserId !== slackUserId))))
     .map((m) => ({ value: m.user_id, label: m.display_name || m.username || 'A member' }))
 
   return (
     <div>
       <div className="at-confirm-strip">
         {!open ? (
-          <Button Icon={Users} onClick={show}>Show people</Button>
+          <Button Icon={Users} onClick={show} disabled={disabled}>Show people</Button>
         ) : (
           <>
-            <Button Icon={RefreshCw} onClick={read} disabled={reading || !!busy} loading={reading} loadingLabel="Reading…">Refresh</Button>
-            <Button onClick={hide}>Hide people</Button>
+            <Button Icon={RefreshCw} onClick={read} disabled={locked} loading={reading} loadingLabel="Reading…">Refresh</Button>
+            <Button onClick={hide} disabled={!!busy}>Hide people</Button>
           </>
         )}
       </div>
@@ -132,7 +144,7 @@ export default function AssistantSlackPeople({ members }) {
                   <Td>{slackPersonState(p, members)}</Td>
                   <Td>
                     {p.state === 'linked' ? (
-                      <Button size="sm" Icon={Unlink} onClick={() => setAsking(p)} disabled={!!busy} loading={busy === p.slackUserId} loadingLabel="Unlinking…">
+                      <Button size="sm" Icon={Unlink} onClick={() => setAsking(p)} disabled={locked} aria-label={`Unlink ${p.slackName || 'this person'}`} loading={busy === p.slackUserId} loadingLabel="Unlinking…">
                         Unlink
                       </Button>
                     ) : (
@@ -142,15 +154,16 @@ export default function AssistantSlackPeople({ members }) {
                           value={choice[p.slackUserId] ?? null}
                           onChange={(v) => setChoice((c) => ({ ...c, [p.slackUserId]: v }))}
                           placeholder="Choose a member"
-                          options={options}
-                          disabled={!!busy}
+                          options={optionsFor(p.slackUserId)}
+                          disabled={locked}
                           aria-label={`WILSON member for ${p.slackName || 'this Slack person'}`}
                         />
                         <Button
                           size="sm"
                           Icon={Link2}
                           onClick={() => change(p.slackUserId, () => slackLink(p.slackUserId, choice[p.slackUserId]))}
-                          disabled={!!busy || !choice[p.slackUserId]}
+                          disabled={locked || !choice[p.slackUserId]}
+                          aria-label={`Link ${p.slackName || 'this Slack person'}`}
                           loading={busy === p.slackUserId}
                           loadingLabel="Linking…"
                         >

@@ -143,7 +143,10 @@ describe('link by hand', () => {
     const pick = screen.getByLabelText('WILSON member for Kim')
     // Only active members who are not already linked are offered.
     const offered = within(pick).getAllByRole('option').map((o) => o.textContent)
-    expect(offered).toEqual(['Choose a member', 'Lee Zenith', 'Kim Billboard'])
+    expect(offered).toEqual(['Choose a member', 'Kim Billboard'])
+    // Lee's own row still offers Lee, who is waiting on that Slack person.
+    expect(within(screen.getByLabelText('WILSON member for Lee')).getAllByRole('option').map((o) => o.textContent))
+      .toEqual(['Choose a member', 'Lee Zenith', 'Kim Billboard'])
     fake.answers.link = { ok: true, status: 200, data: { ok: true } }
     fireEvent.change(pick, { target: { value: 'u-kim' } })
     const kimRow = screen.getByText('Kim').closest('tr')
@@ -156,21 +159,60 @@ describe('link by hand', () => {
   it('🚨 a refused link says the contract\'s sentence and leaves the list as it was', async () => {
     await openPeople()
     fake.answers.link = refusal(409, 'already_linked')
-    fireEvent.change(screen.getByLabelText('WILSON member for Kim'), { target: { value: 'u-lee' } })
+    fireEvent.change(screen.getByLabelText('WILSON member for Kim'), { target: { value: 'u-kim' } })
     const kimRow = screen.getByText('Kim').closest('tr')
     fireEvent.click(within(kimRow).getByRole('button', { name: /Link/ }))
     expect(await screen.findByText('That Slack person or that WILSON account is already linked. Unlink first.')).toBeTruthy()
     expect(screen.getByText('Linked to Sam Acme.')).toBeTruthy()
     expect(screen.getByText('Not linked.')).toBeTruthy()
-    expect(screen.getByLabelText('WILSON member for Kim').value).toBe('u-lee')
+    expect(screen.getByLabelText('WILSON member for Kim').value).toBe('u-kim')
     expect(actions().filter((a) => a === 'people')).toHaveLength(1)
+  })
+})
+
+describe('one thing at a time', () => {
+  const deferred = () => { let resolve; const p = new Promise((r) => { resolve = r }); return { p, resolve } }
+
+  it('🚨 Link waits for a Refresh in flight, so a refusal is never wiped by an older read', async () => {
+    await openPeople()
+    fireEvent.change(screen.getByLabelText('WILSON member for Kim'), { target: { value: 'u-kim' } })
+    const d = deferred()
+    fake.answers.people = () => d.p
+    fireEvent.click(screen.getByRole('button', { name: /Refresh/ }))
+    expect(screen.getByRole('button', { name: 'Link Kim' }).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: 'Unlink Sam' }).disabled).toBe(true)
+    d.resolve(peopleAnswer())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Link Kim' }).disabled).toBe(false))
+  })
+
+  it('🚨 while a link is in flight, Disconnect and Hide wait', async () => {
+    await openPeople()
+    fireEvent.change(screen.getByLabelText('WILSON member for Kim'), { target: { value: 'u-kim' } })
+    const d = deferred()
+    fake.answers.link = () => d.p
+    fireEvent.click(screen.getByRole('button', { name: 'Link Kim' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /Disconnect Slack/ }).disabled).toBe(true))
+    expect(screen.getByRole('button', { name: 'Hide people' }).disabled).toBe(true)
+    d.resolve({ ok: true, status: 200, data: { ok: true } })
+    await waitFor(() => expect(screen.getByRole('button', { name: /Disconnect Slack/ }).disabled).toBe(false))
+  })
+
+  it('🚨 while the card is busy (a sync), the people list waits', async () => {
+    await openPeople()
+    const d = deferred()
+    fake.answers.sync = () => d.p
+    fireEvent.click(screen.getByRole('button', { name: /Sync people and channels/ }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Unlink Sam' }).disabled).toBe(true))
+    expect(screen.getByRole('button', { name: /Refresh/ }).disabled).toBe(true)
+    d.resolve({ ok: true, status: 200, data: { ok: true, channels: 0 } })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Unlink Sam' }).disabled).toBe(false))
   })
 })
 
 describe('Unlink', () => {
   it('🚨 asks first; Cancel calls nothing', async () => {
     await openPeople()
-    fireEvent.click(screen.getByRole('button', { name: /^Unlink$/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Unlink Sam' }))
     expect(screen.getByText('Unlink Sam from Slack? WILSON will stop acting for them in Slack.')).toBeTruthy()
     expect(actions()).not.toContain('unlink')
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
@@ -181,7 +223,7 @@ describe('Unlink', () => {
   it('🚨 after the yes, unlinks that person and reads the list again', async () => {
     await openPeople()
     fake.answers.unlink = { ok: true, status: 200, data: { ok: true, removed: true } }
-    fireEvent.click(screen.getByRole('button', { name: /^Unlink$/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Unlink Sam' }))
     fake.answers.people = peopleAnswer([{ ...PEOPLE[0], state: 'not_linked', userId: null }, PEOPLE[1], PEOPLE[2]])
     const dialog = screen.getByRole('dialog')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Unlink' }))
@@ -192,7 +234,7 @@ describe('Unlink', () => {
   it('🚨 a refused unlink leaves the list as it was, with the sentence', async () => {
     await openPeople()
     fake.answers.unlink = refusal(403, 'mfa_required')
-    fireEvent.click(screen.getByRole('button', { name: /^Unlink$/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Unlink Sam' }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Unlink' }))
     expect(await screen.findByText(/fresh sign-in with your authenticator code/)).toBeTruthy()
     expect(screen.getByText('Linked to Sam Acme.')).toBeTruthy()
@@ -213,6 +255,8 @@ describe('Disconnect', () => {
   it('🚨 after the yes, the card is not connected and shows no fact of the old connection', async () => {
     await openPeople()
     fake.answers.clear = { ok: true, status: 200, data: { ok: true } }
+    // Disconnect waits until the people read has ended.
+    await waitFor(() => expect(screen.getByRole('button', { name: /Disconnect Slack/ }).disabled).toBe(false))
     fireEvent.click(screen.getByRole('button', { name: /Disconnect Slack/ }))
     fake.answers.status = notConnected()
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Disconnect' }))
@@ -231,6 +275,7 @@ describe('Disconnect', () => {
     fake.answers.status = { ok: false, status: 500, code: 'server_error', data: null, words: null }
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Disconnect' }))
     expect(await screen.findByRole('button', { name: /Try again/ })).toBeTruthy()
+    expect(screen.getByText('Slack is disconnected.')).toBeTruthy()
     const page = document.body.textContent
     for (const fact of ['Acme Studio', 'a1b2', '9f2c', 'Last synced', 'acme-leads', 'not admins', 'Disconnect Slack']) {
       expect(page).not.toContain(fact)

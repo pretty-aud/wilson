@@ -26,7 +26,7 @@ import Confirm from '../../ui/Confirm'
 import Card from '../../ui/Card'
 import Button from '../../ui/Button'
 import Banner from '../../ui/Banner'
-import Field, { FieldLabel } from '../../ui/Field'
+import Field from '../../ui/Field'
 import Input from '../../ui/Input'
 import Select from '../../ui/Select'
 import Switch from '../../ui/Switch'
@@ -78,14 +78,18 @@ export default function AssistantSlackCards({ isActive, members }) {
   const [channelsError, setChannelsError] = useState(null)
   const [leadsError, setLeadsError] = useState(null)
   const [askingDisconnect, setAskingDisconnect] = useState(false)
+  const [peopleBusy, setPeopleBusy] = useState(false)
 
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
 
+  // Only the newest channels read may write; Disconnect drops one in flight.
+  const channelsSeq = useRef(0)
   const loadChannels = useCallback(async () => {
+    const seq = ++channelsSeq.current
     setChannelsError(null)
     const r = await slackChannels()
-    if (!mounted.current) return
+    if (!mounted.current || seq !== channelsSeq.current) return
     if (r.ok) setChannels(r.channels)
     else { setChannels(null); setChannelsError(r.words) }
   }, [])
@@ -178,7 +182,11 @@ export default function AssistantSlackCards({ isActive, members }) {
     if (!mounted.current) return
     if (!r.ok) { setBusy(null); setResult({ ok: false, words: r.words }); return }
     statusSeq.current += 1
+    channelsSeq.current += 1
     setStatus(null)
+    setBotToken('')
+    setSigningSecret('')
+    setFieldsKey((k) => k + 1)
     setChannels(null)
     setChannelsError(null)
     setLeadsError(null)
@@ -321,9 +329,9 @@ export default function AssistantSlackCards({ isActive, members }) {
             {status.syncedAt && <p className="at-note">Last synced {when(status.syncedAt)}.</p>}
 
             {connected && (
-              <section aria-label="Slack people">
-                <FieldLabel>People</FieldLabel>
-                <AssistantSlackPeople members={members} />
+              <section aria-labelledby="at-slack-people">
+                <h4 id="at-slack-people" className="ui-field-label">People</h4>
+                <AssistantSlackPeople members={members} disabled={!!busy} onBusy={setPeopleBusy} />
               </section>
             )}
 
@@ -334,7 +342,7 @@ export default function AssistantSlackCards({ isActive, members }) {
                   variant="danger"
                   Icon={Unplug}
                   onClick={() => setAskingDisconnect(true)}
-                  disabled={!!busy}
+                  disabled={!!busy || peopleBusy}
                   loading={busy === 'clear'}
                   loadingLabel="Disconnecting…"
                 >
@@ -344,6 +352,8 @@ export default function AssistantSlackCards({ isActive, members }) {
             )}
           </>
         )}
+        {/* After a disconnect whose next read failed, the card still says it worked. */}
+        {!status && result?.ok && <Banner tone="success" Icon={Check}>{result.words}</Banner>}
         {askingDisconnect && (
           <Confirm
             title="Disconnect Slack"
