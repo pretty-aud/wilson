@@ -43,14 +43,15 @@ const opensPipeline = (p) => p.role === 'admin' || p.role === 'manager' || p.man
 const permsOf = (name) => ({ ready: true, role: PEOPLE[name].role, userId: `u-${name}`, workspaceId: 'ws-1', can: () => false })
 
 const TABS = [{ id: 'tasks', label: 'My tasks' }, { id: 'notes', label: 'Notes' }, { id: 'profile', label: 'Profile' }]
-function Dashboard() {
+function Dashboard({ pageActive = true }) {
   const [tab, setTab] = useState('tasks')
-  const pipeline = usePipelineTab({ tab, setTab, tabs: TABS })
+  const pipeline = usePipelineTab({ tab, setTab, tabs: TABS, pageActive })
   return (
     <>
       <Tabs label="Dashboard views" panelId="dash" items={pipeline.items} value={tab} onChange={setTab} />
       <p data-testid="tab">{tab}</p>
       {pipeline.opened && <p>pipeline pane mounted</p>}
+      <p data-testid="shown">{pipeline.shown ? 'shown' : 'hidden'}</p>
     </>
   )
 }
@@ -152,10 +153,83 @@ describe('the Dashboard page draws it through this hook', () => {
   it('DashboardPage calls usePipelineTab and draws its items and its pane', () => {
     const here = dirname(fileURLToPath(import.meta.url))
     const page = readFileSync(join(here, '../components/Dashboard/DashboardPage.jsx'), 'utf8')
-    expect(page).toMatch(/const pipeline = usePipelineTab\(\{ tab, setTab, tabs: TABS \}\)/)
+    expect(page).toMatch(/export default function DashboardPage\(\{ pageActive = true \} = \{\}\)/)
+    expect(page).toMatch(/const pipeline = usePipelineTab\(\{ tab, setTab, tabs: TABS, pageActive \}\)/)
     expect(page).toMatch(/items=\{pipeline\.items\}/)
     expect(page).toMatch(/\{pipeline\.opened && <PipelinePart shown=\{pipeline\.shown\} \/>\}/)
-    // The page itself still reads no R.A.B.B.I.T. state for this.
-    expect(page).not.toMatch(/useRabbit\(\)[\s\S]*usePipelineTab/)
+    // The page itself reads no R.A.B.B.I.T. state: its whole body, not only
+    // the lines before the hook (its presence strip, a leaf below it, does).
+    const start = page.indexOf('export default function DashboardPage')
+    const body = page.slice(start, page.indexOf('\n}\n', start))
+    expect(body).toMatch(/usePipelineTab/)
+    expect(body).not.toMatch(/useRabbit/)
+  })
+})
+
+describe('only while the Dashboard page is on screen (review round 1)', () => {
+  const page = (fake, pageActive) => <PipelineDataProvider value={fake}><Dashboard pageActive={pageActive} /></PipelineDataProvider>
+
+  it('a request made on another page waits for the Dashboard, and is honoured when it comes', async () => {
+    perms.current = permsOf('lee')
+    const fake = createFakePipelineData({ pipeline: true })
+    const view = render(page(fake, false))
+    await waitFor(() => expect(tabNames()).toContain('Pipeline'))
+    act(() => openPipeline({ clientId: 'c-acme' }))
+    await settle()
+    expect(screen.getByTestId('tab').textContent).toBe('tasks')
+    expect(screen.queryByText('pipeline pane mounted')).toBeNull()
+    view.rerender(page(fake, true))
+    await waitFor(() => expect(screen.getByTestId('tab').textContent).toBe('pipeline'))
+    expect(screen.getByTestId('shown').textContent).toBe('shown')
+  })
+
+  it('the Pipeline tab is not shown while the page is hidden, and is again when it comes back', async () => {
+    perms.current = permsOf('lee')
+    const fake = createFakePipelineData({ pipeline: true })
+    const view = render(page(fake, true))
+    await waitFor(() => expect(tabNames()).toContain('Pipeline'))
+    act(() => openPipeline({}))
+    await waitFor(() => expect(screen.getByTestId('shown').textContent).toBe('shown'))
+    view.rerender(page(fake, false))
+    expect(screen.getByTestId('shown').textContent).toBe('hidden')
+    view.rerender(page(fake, true))
+    expect(screen.getByTestId('shown').textContent).toBe('shown')
+  })
+
+  it('a request the shell dropped (it stayed on its page: Keep editing) is not honoured on a later visit', async () => {
+    perms.current = permsOf('lee')
+    const fake = createFakePipelineData({ pipeline: true })
+    const view = render(page(fake, false))
+    await waitFor(() => expect(tabNames()).toContain('Pipeline'))
+    act(() => openPipeline({ clientId: 'c-acme' }))
+    takePendingPipeline()
+    view.rerender(page(fake, true))
+    await settle()
+    expect(screen.getByTestId('tab').textContent).toBe('tasks')
+  })
+
+  it('a request made before the answer is honoured when a late yes comes', async () => {
+    perms.current = permsOf('lee')
+    const fake = createFakePipelineData({ pipeline: true })
+    const held = fake.hold('canOpenPipeline')
+    render(page(fake, true))
+    act(() => openPipeline({ projectId: 'p-1' }))
+    await settle()
+    expect(screen.getByTestId('tab').textContent).toBe('tasks')
+    held.release()
+    await waitFor(() => expect(screen.getByTestId('tab').textContent).toBe('pipeline'))
+  })
+
+  it('a question the connection dropped is no "no": the request waits, and the gate is asked again when the window comes back', async () => {
+    perms.current = permsOf('lee')
+    const fake = createFakePipelineData({ pipeline: true })
+    fake.refuseNext('canOpenPipeline', { code: '08006', message: 'connection failure' })
+    render(page(fake, true))
+    act(() => openPipeline({ clientId: 'c-acme' }))
+    await waitFor(() => expect(fake.methodsCalled()).toContain('canOpenPipeline'))
+    await settle()
+    expect(tabNames()).toEqual(['My tasks', 'Notes', 'Profile'])
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    await waitFor(() => expect(screen.getByTestId('tab').textContent).toBe('pipeline'))
   })
 })

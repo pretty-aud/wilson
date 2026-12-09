@@ -125,7 +125,7 @@ SELECT is(public.t147_err($$INSERT INTO public.project_personal_notes (project_i
 
 -- ── C. The door ─────────────────────────────────────────────────────────────
 SELECT public.t147_as('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'admin');
-SELECT is((SELECT body FROM public.personal_note_read_as_admin('b1470000-0000-0000-0000-000000000001', '14700000-0000-0000-0000-000000000003')),
+SELECT is((SELECT convert_from(body, 'UTF8') FROM public.personal_note_read_as_admin('b1470000-0000-0000-0000-000000000001', '14700000-0000-0000-0000-000000000003')),
   'Ask about the dock lights.' || E'\n\n' || 'And the crane.', 'C1 an admin reads the page through the door');
 RESET ROLE;
 SELECT is((SELECT count(*)::int || ':' || min(actor_user_id::text) || ':' || min(context ->> 'owner_user_id') || ':' || min(context ->> 'project_id')

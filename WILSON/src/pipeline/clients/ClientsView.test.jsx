@@ -76,10 +76,31 @@ describe('editing in place', () => {
 })
 
 describe('a name another client already has', () => {
-  it('New client: the database\'s refusal, in words, when the name is taken out of sight', async () => {
-    show(MANAGER, { unseenClientNames: ['Untitled client'] })
+  it('New client: a name taken out of sight (a company manager sees only their own clients) moves on to the next number', async () => {
+    const fake = show(MANAGER, { unseenClientNames: ['Untitled client', 'Untitled client 2'] })
+    fireEvent.click(await screen.findByRole('button', { name: 'New client' }))
+    await screen.findByRole('button', { name: 'Untitled client 3' })
+    expect(fake.calls.filter(c => c.method === 'createClient').map(c => c.args[0].name))
+      .toEqual(['Untitled client', 'Untitled client 2', 'Untitled client 3'])
+  })
+
+  it('New client: ten names taken in a row end in the database\'s refusal, in words', async () => {
+    const taken = ['Untitled client', ...Array.from({ length: 9 }, (_, i) => `Untitled client ${i + 2}`)]
+    const fake = show(MANAGER, { unseenClientNames: taken })
     fireEvent.click(await screen.findByRole('button', { name: 'New client' }))
     await screen.findByText(`The client was not added: ${DUPLICATE_NEW_CLIENT_WORDS}`)
+    expect(fake.calls.filter(c => c.method === 'createClient')).toHaveLength(10)
+  })
+
+  it('New client: a second click while the first is on its way adds nothing', async () => {
+    const fake = show(MANAGER, {})
+    const held = fake.hold('createClient')
+    const button = await screen.findByRole('button', { name: 'New client' })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    held.release()
+    await screen.findByRole('button', { name: 'Untitled client' })
+    expect(fake.calls.filter(c => c.method === 'createClient')).toHaveLength(1)
   })
 
   it('a new client gets a name no client on screen has', () => {
@@ -204,10 +225,12 @@ describe('revenue is money: the deals are asked for only for an admin or a proje
   })
 
   it('a project\'s manager: the client\'s revenue, and the foot row\'s sum', async () => {
-    show(BASIC, { ...DEALS_WORLD, dealAccess: ['p1'], managerSeats: ['p1'] })
+    const fake = show(BASIC, { ...DEALS_WORLD, dealAccess: ['p1'], managerSeats: ['p1'] })
     await screen.findByRole('button', { name: 'Revenue total' })
     // Revenue total and this year's, in its row and in the foot row.
     await waitFor(() => expect(screen.getAllByText('$80,000')).toHaveLength(4))
+    // The seats asked for are this person's, in this company.
+    expect(fake.calls.find(c => c.method === 'listMyManagerSeats').args).toEqual(['u-sam', 'ws-1'])
   })
 
   it('an admin is asked no seat question', async () => {
@@ -215,5 +238,94 @@ describe('revenue is money: the deals are asked for only for an admin or a proje
     await screen.findByRole('button', { name: 'Revenue total' })
     expect(fake.methodsCalled()).toContain('listPipelineDeals')
     expect(fake.methodsCalled()).not.toContain('listMyManagerSeats')
+  })
+})
+
+describe('review round 1: the pill, the trash and its Undo', () => {
+  it('Enter in a pill\'s search does nothing until something is typed; then it takes the first match', async () => {
+    const fake = show(MANAGER)
+    fireEvent.click(await screen.findByRole('button', { name: 'Industry of Acme: Media' }))
+    const search = await screen.findByRole('textbox', { name: 'Search industry of acme' })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    await settle()
+    expect(fake.calls.some(c => c.method === 'updateClient')).toBe(false)
+    fireEvent.change(search, { target: { value: 'ret' } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    await waitFor(() => expect(fake.calls.find(c => c.method === 'updateClient')?.args).toEqual(['c-acme', { industry: 'Retail' }]))
+  })
+
+  it('the trash asks first when the client has a project linked since the table was read', async () => {
+    perms.current = ADMIN
+    const fake = createFakePipelineData({ clients: CLIENTS, mayTrashClients: true })
+    render(<PipelineDataProvider value={fake}><ClientsView shown /></PipelineDataProvider>)
+    await screen.findByRole('button', { name: 'Acme' })
+    // Linked from a panel, or by a teammate: no live event for a project's client.
+    fake.world.projects.push({ id: 'p9', title: 'Late launch', client_id: 'c-acme' })
+    fireEvent.click(screen.getByRole('button', { name: 'Move Acme to the trash' }))
+    await screen.findByRole('button', { name: 'Move to trash' })
+    expect(fake.world.trashed).toEqual([])
+  })
+
+  it('after a trash, focus goes to the next client\'s name; Undo brings it back once, and its toast goes', async () => {
+    perms.current = ADMIN
+    const fake = createFakePipelineData({ clients: CLIENTS, mayTrashClients: true })
+    const { ToastProvider } = await import('../../ui')
+    render(<ToastProvider><PipelineDataProvider value={fake}><ClientsView shown /></PipelineDataProvider></ToastProvider>)
+    const bin = await screen.findByRole('button', { name: 'Move Acme to the trash' })
+    bin.focus()
+    fireEvent.click(bin)
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Acme' })).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Zenith' })))
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(fake.world.trashed).toEqual([]))
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    expect(fake.calls.filter(c => c.method === 'restoreClient')).toHaveLength(1)
+  })
+})
+
+describe('revenue is ranked within a currency, never across (review round 1)', () => {
+  it('by the first currency, then its amount; a client with none first', async () => {
+    const { clientsDescription } = await import('./clientsTableView')
+    const revenue = {
+      a: [{ currency: 'USD', amount: 900 }],
+      b: [{ currency: 'JPY', amount: 5000000 }],
+      c: [{ currency: 'USD', amount: 100 }],
+      d: [],
+    }
+    const rows = Object.keys(revenue).map(id => ({ id, name: id }))
+    const d = clientsDescription({ rows, revenueOf: (row) => ({ revenueTotal: revenue[row.id], revenueThisYear: [] }) })
+    const sorted = [...rows].sort((x, y) => d.compare('revenue_total', x, y)).map(r => r.id)
+    expect(sorted).toEqual(['d', 'b', 'c', 'a'])
+  })
+})
+
+describe('the views store when the connection drops (review round 1)', () => {
+  const wrapper = (fake) => ({ children }) => <PipelineDataProvider value={fake}>{children}</PipelineDataProvider>
+
+  it('a refresh that fails keeps the views read and saving them; the failure is said', async () => {
+    const fake = createFakePipelineData({ clients: CLIENTS, views: [{ id: 'v1', table_key: 'clients', name: 'Retail', position: 0, config: {}, revision: 1 }] })
+    const { result, rerender } = renderHook(({ refreshKey }) => useWorkspaceViews({ tableKey: 'clients', shown: true, refreshKey, workspaceId: 'ws-1', userId: 'u-dana' }), { wrapper: wrapper(fake), initialProps: { refreshKey: 0 } })
+    await waitFor(() => expect(result.current.tableViewsAvailable).toBe(true))
+    fake.refuseNext('listWorkspaceViews', { code: '08006', message: 'connection failure' })
+    rerender({ refreshKey: 1 })
+    await waitFor(() => expect(result.current.tableViewsError).toBeTruthy())
+    expect(result.current.tableViewsAvailable).toBe(true)
+    expect(result.current.viewsOf('clients').map(v => v.name)).toEqual(['Retail'])
+    // Saving still works.
+    await act(async () => { await result.current.addTableView({ tableKey: 'clients', name: 'Media', config: { sorts: [], filters: [], fields: [], leading: [], group: null } }) })
+    expect(fake.world.views.map(v => v.name).sort()).toEqual(['Media', 'Retail'])
+  })
+
+  it('a first read that does not answer holds the table two seconds at most; the views that land later are not applied by themselves', async () => {
+    localStorage.setItem('wilson.pipeline.lastView.ws-1.clients', 'v1')
+    const fake = createFakePipelineData({ clients: CLIENTS, views: [{ id: 'v1', table_key: 'clients', name: 'Retail', position: 0, config: {}, revision: 1 }] })
+    const held = fake.hold('listWorkspaceViews')
+    const { result } = renderHook(() => useWorkspaceViews({ tableKey: 'clients', shown: true, workspaceId: 'ws-1', userId: 'u-dana' }), { wrapper: wrapper(fake) })
+    expect(result.current.tableViewLast.status).toBe('loading')
+    await waitFor(() => expect(result.current.tableViewLast.status).toBe('ready'), { timeout: 3000 })
+    expect(result.current.lastViewOf('clients')).toBe('all')
+    await act(async () => { held.release() })
+    await waitFor(() => expect(result.current.viewsOf('clients')).toHaveLength(1))
+    expect(result.current.lastViewOf('clients')).toBe('all')
   })
 })

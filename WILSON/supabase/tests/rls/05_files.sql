@@ -21,6 +21,10 @@ SELECT plan(15);
 
 SELECT * FROM tests.rls_setup();
 
+-- 0151: a project with no team is closed to company users; seat who writes.
+INSERT INTO public.project_members (project_id, user_id, project_role) VALUES
+  ('aaaa1111-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'member');
+
 INSERT INTO public.files (id, project_id, name, storage_provider, storage_path) VALUES
   ('aaaa1111-0000-0000-0000-00000000ff01',
    'aaaa1111-0000-0000-0000-000000000001', 'a.txt', 'supabase', 'projects/a/a.txt'),

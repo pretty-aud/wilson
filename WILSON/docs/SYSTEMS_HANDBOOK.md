@@ -802,7 +802,7 @@ p WHERE p.id = <t>.project_id)` under the caller's `projects_select`
 (comments through `fn_comment_project_id`; task_templates `project_id IS NULL
 OR` the hop), and so do `project_members_select` and `task_templates_select`.
 Before 0107 only the WITH CHECKs of files and milestones carried it:
-`can_write_project` says yes to every admin and manager and to every member of
+`can_write_project` said yes to every admin and manager and (until 0151) to every member of
 an unstaffed project, so anyone holding a private project's id could write
 into it, and a blanket UPDATE or DELETE, which reads no column and so is
 judged by no SELECT policy, reached its rows. 0107's post-condition S2 and
@@ -953,6 +953,8 @@ must not reimplement their logic.
 | `current_workspace_id()` | INVOKER | Active workspace from the claim |
 | `current_app_role()` | INVOKER | App role from the claim (deliberately claim-based, to avoid RLS recursion) |
 | `has_active_membership(uuid)` | DEFINER | The live membership gate used by nearly every policy; since 0137 asked once per statement, `(SELECT has_active_membership(current_workspace_id()))`, in 186 of the 189 (§4.4) |
+| `can_write_production_items(uuid)` | DEFINER | 0150/0151: `can_write_project` plus the reviewer seat; the insert and update rules of assets, scenes, shots, levels and experiences, and the own-task arms of `tasks_update` and `task_links`; never NULL |
+| `is_own_item(text, uuid)` / `projects_without_team()` | INVOKER / DEFINER | 0150: "yours" (assigned to the caller; a task: its assignee) and the admins' list of projects with no seat |
 | `project_role_for` / `project_is_staffed` / `can_write_project` / `can_comment_project` / `can_manage_project_roster` | DEFINER | Project-level authority (0013); mirrored client-side by `projectRoleMatrix.js` |
 | `has_rate_card_grant(text)` | DEFINER | Live per-user rate-card view/edit grant (0020) |
 | `soft_delete_row` / `restore_soft_deleted` / `fn_trash_authz` | DEFINER | The only client path into and out of the trash |
@@ -1014,7 +1016,9 @@ Grouped by job, because the *category* is what a reader needs:
   never a private project's).
 - **Auto-staffing** — `fn_projects_auto_staff` seats the creator and producer as
   project managers on **client** creates only (`auth.uid() IS NULL` skips), so
-  fixtures and migrations keep 0013's unstaffed-open contract.
+  projects made by fixtures and migrations start with no team (since 0151 such a
+  project is changed by admins and company managers only: seat the people a
+  fixture needs).
 - **State machine** — `fn_otter_cr_review` (§13.2).
 
 Capture triggers share one contract: a catch-all `EXCEPTION WHEN OTHERS →
@@ -1463,7 +1467,9 @@ arm, as they always could. `rabbit_thumbnails_delete_own` has no such clause:
 | Job | UTC | Sweeps | Retention |
 |---|---|---|---|
 | `wilson-purge-file-moves` | 04:41 | `file_moves` (MO1, 0113) | 30 days |
+| `wilson-purge-clients` | 04:42 | Clients trashed by an admin (build 1, 0141); their projects keep the name as text | 30 days |
 | `wilson-purge-edit-history` | 04:43 | `edit_history` | 90 days |
+| `wilson-purge-assistant-pending` | 04:44 | Expired `assistant_pending` rows, the assistant's requests waiting for a yes (build 1, 0146) | at expiry |
 | `wilson-purge-moth-history` | 04:45 | `moth_history` (MO1, 0119) | 90 days |
 | `wilson-purge-soft-deleted` | 04:47 | Soft-deleted rows across 9 tables (projects, assets, tasks, phases, files, folders, comments, rate cards, milestones; folders since 0131), cascading each subtree. An office-server operation left past the retention is closed first, so it does not hold a row or a project for ever (0121) | 30 days |
 | `wilson-purge-network-share-ops` | 04:50 | Settled `network_share_ops` (MO1, 0117) | 90 days |
@@ -1474,6 +1480,12 @@ arm, as they always could. `rabbit_thumbnails_delete_own` has no such clause:
 
 Each is guarded so a missing `pg_cron` never fails the migration (CI's local
 stack has none).
+
+One more job is not a purge: `wilson-assistant-tick` (0170), at minute 0 of every
+hour, writes a single-use ticket and posts its id to the Edge Function
+`assistant-tick`. It is scheduled only where both `pg_cron` and `pg_net` are
+already installed (0170 installs neither), and it does nothing while the one-row
+table `assistant_tick_address` is empty.
 
 **Two streams deliberately have no purge job**, and this is a compliance
 position, not an oversight:
@@ -1496,6 +1508,9 @@ only matter if someone **replays a migration by hand**:
 
 | If you re-run… | You must then re-run… | Because |
 |---|---|---|
+| `0141`, `0143`, `0145` **or** `0146` | `0148` | **(build 1)** 0148 restates `fn_projects_sales_fields_guard` (0141), `fn_projects_stage_deal_row` (0143), `personal_note_read_as_admin` (0145, its result as bytea) and `fn_slack_channel_links_guard` and `fn_next_steps_items_ok` (0146). A replay of one of those files puts its body back: a linked project's typed name could stick again, a removed deal would not come back with the stage, the admin's door would return text again (a failing cast or path names the page), the Slack guard would be a definer on INSERT alone, or an empty next step would pass. 0148's pre-flight accepts each body as its earlier file's or its own (by md5), so it runs again and puts the fixes back. 0145 itself makes the door with CREATE OR REPLACE, which refuses once 0148 has changed its result type: drop the door first, or replay 0148 alone. |
+| `0108` | `0140`; and know that 0108 refuses once 0140 is in | **(build 1)** 0140 restates `edit_history_project_of` (0108's body word for word, plus one arm for the kinds that carry their own project_id). A replay of 0108 puts the resolver back without that arm: the new kinds' history rows answer no project, so admins alone read them. It narrows, never widens. 0140's pre-flight accepts the resolver as 0108's (`8dc788604c65acdf5263c72449c5d156`) or its own (`dfa33fd4477a26052d42dc997bf06b96`). 0108's own pre-flight counts fourteen tables on the recorder, so once 0140 has added six it refuses; and `edit_history_restamp()` (0108) knows the fourteen older kinds by name, so a run of it sets the new kinds' project to NULL (admins only). |
+| `0137`, by hand, once 0141 is in | (nothing: do not) | **(build 1)** 0137's pre-flight refuses a clause that calls `has_active_membership` outside its fixed list, and its post-condition counts exactly 186 sub-select policies. 0141 to 0146 add 51 such policies (and 0162 one), so a by-hand re-run of 0137 refuses. A replay that re-creates one of 0137's 186 policies is put right by writing that one policy back in 0137's form by hand; suite 139's two counts (238 and 241) say whether every policy is in the sub-select form. |
 | any file that re-creates one of the 186 policies 0137 restated, or the meter | `0137`, last, after the rows below | **(F7)** 0137 restates 186 policies with the membership call asked once per statement, and `workspace_petal_committed_bytes` with the meter's arms 1a and 1b. A replay that re-creates one of those policies puts the call back per row: the same answers, slower, until 0137 runs again. 0137's pre-flight accepts either form of each listed clause (its post-condition refuses, naming the policy, where a clause's text is not otherwise dev's: the rows below put the rest back first), and the meter as 0115's (`96b8fb43380056a2e9925fc28a09c458`) or its own (`67bd041258c73fecae5b4031357e42d2`). 🚨 **0115 refuses after 0137:** its pre-flight pins the meter and nine of the storage policies 0137 restated (`petal_bin_posters_*`, `rabbit_files_*` and `rabbit_thumbnails_*`: insert, update, delete_own), so MO1's row below for 0115 cannot be followed on a database where 0137 is applied. Putting 0115's bodies back to replay it is a reviewed statement of its own, rolled back first; none is written. |
 | `0130` **or** `0131` | `0138`, after the rows below that name either | **(MO5)** 0138 restates `board_create` (0130's body) and `moth_move_folders` (0131's) without the refusal of a thing's own folder (an asset's, a scene's, a shot's). A replay of either puts that refusal back; 0138's pre-flight accepts 0130's and 0131's bodies by md5, so it runs again and takes it out. Suite 140's section B is what shows the difference (a board made in an asset's folder). |
 | `0130` | `0134` **first**, then `0136` | **(MO4)** 0134 restates `boards_select` and `board_elements_select` from 0130's text with the projects hop (0107's rule, suite 110's S2). A replay of 0130 puts both back without it, and 0130's post-condition still passes (it counts two policies); suite 110 fails meanwhile. 0134's pre-flight accepts 0130's two policies or its own, by name and by their clauses. A replay of 0130 never takes 0132's sender away: it makes its do-nothing `board_announce` only where none is there. 0136 restates `board_read` from 0130's text with the board's `background` and `background_version`, pinned by md5: its pre-flight accepts 0130's (`7135d1c611e54603a14bfcb590305e1a`) or its own (`3042ffac01c8f09ba7c03607d2e25fc0`). A replay of 0130 puts `board_read` back without the two keys, so every window draws the dotted grid and offers no choice until 0136 runs again. **The order is 0134, then 0136:** 0136's pre-flight also asks for 0134's two reads, which the replay took back, and refuses until 0134 has run. |
@@ -5131,12 +5146,14 @@ and restore. Hard purge at 30 days.
 |---|---|
 | `manager` | Everything a member can, plus manage the project roster |
 | `member` | Create/edit/delete entities; comment |
-| `reviewer` | Reads and comments, no entity writes — and, since 0084, create and edit shot lists and edits (never scenes, shots, tasks or budgets) |
+| `reviewer` | Reads and comments; since 0084 creates and edits shot lists and edits; since 0151 creates and changes assets, scenes, shots, levels and experiences (`can_write_production_items`) and works on the tasks assigned to them and their links. Never deletes or trashes, never the project row, the roster, phases, milestones, budgets, files or folders |
 
-Gating order: app admin/manager bypass everything → an **unstaffed** project is
-open to every active member for entity and comment writes (but roster
-management always needs an app admin/manager, since the first seat has to come
-from somewhere) → once staffed, the seat rules apply. Because `fn_projects_auto_staff`
+Gating order: app admin/manager bypass everything → an **unstaffed** project (no
+seat at all) is open to every active member for comments only; since 0151 its
+other writes are the admins' and company managers' (roster management always
+needed an app admin/manager, since the first seat has to come from somewhere;
+admins find these projects in `projects_without_team()`, on the Projects page)
+→ once staffed, the seat rules apply. Because `fn_projects_auto_staff`
 seats the creator and producer on client creates, projects made in-app are
 staffed from birth — so plain members no longer get write access to **new**
 projects they are not seated on. That is the intent; legacy projects are
@@ -5155,7 +5172,10 @@ action.
 > `can_edit_shot_lists()` (`project.shotlist.write`) and the seat check in
 > `set_active_shot_list()` / `archive_shot_list()` / `archive_edit()`
 > (`project.shotlist.activate`: workspace admin OR project manager, no
-> workspace-manager leg, no unstaffed opening). Any change to one must
+> workspace-manager leg, no unstaffed opening) — and, since 0150/0151,
+> `can_write_production_items()` (`project.items.write`: `can_write_project`
+> plus the reviewer seat) and the own-task arm of `tasks_update` and the three
+> `task_links` write rules (`canWorkOnTask`). Any change to one must
 > ship with the matching change to the other. The migration's
 > `COMMENT ON FUNCTION` points back at the JavaScript file by name, closing the
 > loop from both ends.
@@ -6485,7 +6505,8 @@ of a session — this section is limits by design, that file is faults.
 - **Three policies still ask has_active_membership per row** of the 189 that call it (the 189 are on 65 tables; 283
   policies in all): `auth_events_insert`, which pins no company, and `workspace_members`' two read-side policies, which
   a sub-select would make recurse (§4.4). OUTSTANDING F7-01, F7-02.
-- **Other helpers run per row**: `can_write_project` in 70 policies on 21 tables, `can_access_project_money` in 34,
+- **Other helpers run per row**: `can_write_project` in 61 policies on 21 tables (0150 moved nine to
+  `can_write_production_items`, which 14 policies on 7 tables call; measured on dev 2026-12-09), `can_access_project_money` in 34,
   `current_app_role` in 32, `fn_try_uuid` in 26 (22 on `storage.objects`, 4 on `realtime.messages`: plpgsql with an
   EXCEPTION block, so a sub-transaction per row, the cost §12.10 took out of the meter), `can_edit_shot_lists` in 22,
   `rabbit_money_segment` in 19, `can_access_project_legal` in 14, `is_live_workspace_admin` in 12,
@@ -6982,7 +7003,7 @@ of a session — this section is limits by design, that file is faults.
   of the project's own workspace, or a `project_members` row with
   `project_role = 'manager'`. A workspace *manager* holding only a project
   `member` seat gets nothing. It deliberately has **no unstaffed-project
-  opening**, unlike `can_write_project()`. `BudgetView.jsx` still renders its
+  opening** (since 0151 neither has `can_write_project()`). `BudgetView.jsx` still renders its
   chrome for everyone — the data is empty and safe, the experience is not
   (`OUTSTANDING.md`).
 - **Margin and contingency are each applied to the BASE, never compounded**,
@@ -8316,6 +8337,8 @@ entry. `eventVocabulary.test.js` exempts exactly those three, by name.
 | `WIL-41xx` | Admin actions. `WIL-4101`–`4104` are written by `logAdminEvent` from an Edge Function; `WIL-4105`/`4106`/`4107` (privileges changed / membership created / membership removed) are written by the `trg_ws_members_audit` DEFINER trigger, which is what catches privilege changes made straight from the browser | `app_events` |
 | `WIL-4114` | **An admin opened someone's personal space in Files** (MO1, 0110). Written by a DEFINER, so it is evidence. |
 | `WIL-4115` | **An admin moved a former member's personal files into a project** (MO1, 0121). Names who, whose, where and how many by id, under the move's id. |
+| `WIL-4120` | **An admin opened someone else's notes page on a project** (build 1, 0145). Written by `personal_note_read_as_admin`, a DEFINER, before it reads, with no handler: no line, no page. Names who, whose page and which project by id; never a word of it. | `app_events` |
+| `WIL-4121` | **An admin changed the assistant's settings** (build 1, 0146). Written by `fn_assistant_settings_log`, a DEFINER, after each save that moves a field: the fields that moved (a first save: those that differ from the defaults) and whether the assistant is on; never another value. | `app_events` |
 | `WIL-4108` | **Nomination approved by its own proposer** (A4, migration 0069). Written by `otter_nomination_apply`, a DEFINER function owned by a BYPASSRLS role, in the SAME transaction as the promotion and allowed to raise — an unrecorded self-promotion rolls the promotion back with it. Self-approval is **allowed** (Audrey, 2026-09-07: a manager can already promote by hand); this is the record, not a refusal. `severity` is `warning`; `context` carries `nomination_id`, `course_id`, `course_slug`, `course_name`, `approver_app_role`, `superseded_course_id` | `app_events` |
 | `WIL-5001` / `WIL-5002` | Update check / download failure | `app_events` + Sentry |
 | `WIL-6001` / `WIL-6002` | AI request completed / failed, with model, tokens and `key_source` | `app_events` |

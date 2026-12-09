@@ -256,15 +256,15 @@ SELECT lives_ok(
             'aaaa1111-0000-0000-0000-000000000001', 'Reviewer cut', 1)$$,
   'a project REVIEWER can create a shot list (§2, D8 — the first thing a reviewer may write)');
 
--- 🚨 THE OTHER HALF OF D8. Scenes keep can_write_project (0040): a reviewer
--- may put an existing scene in a list but may not create one, because a
--- scene's columns are shared by every list (D3). If this ever lives, the new
--- gate has leaked into the scene policies.
+-- 🚨 THE OTHER HALF OF D8. Since 0151 a reviewer creates scenes through
+-- can_write_production_items, by her ruling; the lists gate must still not
+-- leak into the tables that keep can_write_project, such as milestones. If
+-- this ever lives, the new gate has leaked into the central rule.
 SELECT throws_ok(
-  $$INSERT INTO public.scenes (project_id, name, scene_number)
-    VALUES ('aaaa1111-0000-0000-0000-000000000001', 'reviewer scene', 99)$$,
-  '42501', 'new row violates row-level security policy for table "scenes"',
-  'the same reviewer still CANNOT create a scene — can_edit_shot_lists is wider than can_write_project for lists ONLY (D8)');
+  $$INSERT INTO public.milestones (project_id, workspace_id)
+    VALUES ('aaaa1111-0000-0000-0000-000000000001', '11111111-1111-1111-1111-111111111111')$$,
+  '42501', 'new row violates row-level security policy for table "milestones"',
+  'the same reviewer still CANNOT create a milestone — can_edit_shot_lists is wider than can_write_project for lists ONLY (D8)');
 
 SELECT is(
   (SELECT count(*)::int FROM public.shot_lists

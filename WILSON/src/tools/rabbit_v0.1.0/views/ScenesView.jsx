@@ -120,6 +120,11 @@ import { useEntityWindow } from './entity/useEntityWindow'
 // for an EMPTY shot thumbnail (never over one Audrey set), and the ordered
 // takes list in the shot detail popup. Local Server only (ctx.supportsBins).
 import { useProjectAccess } from '../state/useProjectAccess'
+// 0150 (build 6): "Assigned to" on a scene and a shot — who the picker
+// offers, everyone it can name, and the picker.
+import { useAssignablePeople } from '../state/useAssignablePeople'
+import { useRosterMembers } from '../../../components/TeamMembers/useRosterMembers'
+import AssigneeSelect from '../components/AssigneeSelect'
 import { useNavigateTarget } from '../state/rabbitNavigate'
 import { takesByShot, primaryOf } from '../bins/shotTakeSelectors'
 import { binPathLabel } from '../bins/binSelectors'
@@ -223,6 +228,11 @@ const nameAndWords = (r) => `${r.name || ''}\n${mentionPlainText(r.description |
 // One empty list for a backend with no takes: the same object every render,
 // so the Shots description (which counts takes) is not made anew each time.
 const NO_ROWS = Object.freeze([])
+// 0150 (build 6): the "Assigned to" picker's people by name, and the words
+// for nobody and for someone no list names (AssigneeSelect's own).
+const PERSON_ORDER = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+const UNASSIGNED = 'Unassigned'
+const OUTSIDER = 'Someone not on this project'
 
 // Post-overhaul S3c, step 3: while an edit is on screen its cut order IS the
 // view — the toolbar's sort, group, filter and view controls stand aside
@@ -353,11 +363,35 @@ export default function ScenesView({ pageActive = false } = {}) {
   // …and, since S3b, the shot-list seats (D8): managers, members AND
   // reviewers write lists; set active and archive are a project manager's
   // or a workspace admin's; on the Local Server (no roles) both are open.
-  const { canWrite: canWriteProject, writeReason, can: canOn, reasonFor } = useProjectAccess()
+  // 0151 (build 6), two gates for the scenes and shots themselves:
+  // `canItems` (project.items.write, the database's
+  // can_write_production_items) creates and changes them — New, every name,
+  // number, status, date, note, description, framing and "Assigned to" — and
+  // a reviewer has it; `canWriteProject` (project.entity.write) deletes them,
+  // and a reviewer does not. Both are closed to a company user on a project
+  // with no team, and open on the Local Server (no roles).
+  const { canWrite: canWriteProject, writeReason, canItems, itemsReason, can: canOn, reasonFor } = useProjectAccess()
   // BC2 (B6): the takes on a shot are bins data — the Bins gate.
   const canTakes = canOn('project.bins.write')
   const canListWrite = canOn('project.shotlist.write')
   const canListActivate = canOn('project.shotlist.activate')
+
+  // ── "Assigned to" (0150, build 6) ──
+  // One person or nobody on a scene or a shot, drawn only while the backend
+  // keeps it (a cloud without 0150 does not). The picker offers the people
+  // useAssignablePeople names (the project's team; the company while it has
+  // none; the Local Server's assignments), by name; someone still assigned
+  // who is not among them is named from the roster.
+  const assigneesOn = ctx?.assigneesAvailable !== false
+  const assignable = useAssignablePeople()
+  const people = useMemo(() => [...(assignable || [])].sort((a, b) => PERSON_ORDER.compare(a.name || '', b.name || '')), [assignable])
+  const allPeople = useRosterMembers().members || NO_ROWS
+  /** A person's name for a group's band: the roster's, else AssigneeSelect's word for someone no list names. */
+  const personName = useMemo(() => {
+    const names = new Map()
+    for (const p of [...allPeople, ...people]) if (p && p.id != null) names.set(String(p.id), p.name || 'Unnamed')
+    return (id) => names.get(String(id)) || OUTSIDER
+  }, [allPeople, people])
 
   // ── The two views (VW1e; her Q16, "Two lists"; step 0, finding 2) ──
   // Each table's own: its layout, filters, sorts, grouping and fields
@@ -379,13 +413,17 @@ export default function ScenesView({ pageActive = false } = {}) {
   }, [shots])
   // The empty sort's word (finding 14): the Sort select's own.
   const defaultOrderLabel = viewingList ? 'List order' : 'Default order'
+  // 0150: "Assigned to" is each table's field while the backend keeps it,
+  // its choices the picker's people (as the Tasks tab hands its members).
   const sceneDescription = useMemo(() => scenesDescription({
     defaultOrderLabel, takes: supportsTakes, framesOf: (sc) => framesByScene.get(sc.id) || 0,
-  }), [defaultOrderLabel, supportsTakes, framesByScene])
+    assignees: assigneesOn, members: people, allMembers: allPeople,
+  }), [defaultOrderLabel, supportsTakes, framesByScene, assigneesOn, people, allPeople])
   const shotDescription = useMemo(() => shotsDescription({
     defaultOrderLabel, takes: supportsTakes, scenes, framings: FRAMING_CHOICES, movements: MOVE_CHOICES,
     takesOf: (sh) => (takesByShotMap.get(sh.id) || []).length,
-  }), [defaultOrderLabel, supportsTakes, scenes, takesByShotMap])
+    assignees: assigneesOn, members: people, allMembers: allPeople,
+  }), [defaultOrderLabel, supportsTakes, scenes, takesByShotMap, assigneesOn, people, allPeople])
   // F10 (rabbit A3): the four tables' one hook (views/tableViews/
   // useTableScreen.jsx), here twice over one tab: one roster for who changed
   // a view (design §5.5), one toast, one question, one live region; and each
@@ -726,13 +764,16 @@ export default function ScenesView({ pageActive = false } = {}) {
   // Post-overhaul S3c, step 3: nor while an EDIT is on screen — a new row
   // would land in the list, out of sight of the cut; the cut has its own
   // verbs for that (a row's or a scene's edit actions).
-  const canAddRows = canWriteProject && viewed.mode !== 'archived' && !editOnScreen
-  const addReason = !canWriteProject ? undefined
+  // 0151: making a scene or a shot is the items gate's (a reviewer makes
+  // them), so its sentence is said here: the page's own (WriteReasonProvider)
+  // is the delete gate's.
+  const canAddRows = canItems && viewed.mode !== 'archived' && !editOnScreen
+  const addReason = !canItems ? itemsReason
     : editOnScreen ? EDIT_ADD_REASON
     : viewed.mode === 'archived' ? ARCHIVED_ADD_REASON : undefined
-  // S3b step 7: every funnel checks the entity gate too (the Tasks tab's
-  // Session 29 rule) — a greyed control is not the only way in (a key, a
-  // stale closure, a later caller).
+  // S3b step 7: every funnel checks its gate too (the Tasks tab's Session 29
+  // rule) — a greyed control is not the only way in (a key, a stale closure,
+  // a later caller).
   const handleNewScene = useCallback(async () => {
     if (!canAddRows) return
     const num = nextSceneNumber
@@ -796,7 +837,7 @@ export default function ScenesView({ pageActive = false } = {}) {
   useEffect(() => { setAddShotsAt(null) }, [viewed.id, editSession.mode, editSession.row?.id, canEditCut])
   const cutSearching = !!search.trim()
   const makeShotIn = useCallback(async (sceneId) => {
-    if (!canWriteProject || !canEditCut) throw new Error('This seat cannot add a shot to the list.')
+    if (!canItems || !canEditCut) throw new Error('This seat cannot add a shot to the list.')
     const scene = sceneById?.(sceneId)
     if (!scene) throw new Error('That scene is no longer in this project.')
     const nextNum = nextShotNumberForScene(sceneId)
@@ -808,7 +849,7 @@ export default function ScenesView({ pageActive = false } = {}) {
       type: 'other',
       frame_count: 0,
     }, { listId: editSession.list.id })
-  }, [ctx, canWriteProject, canEditCut, sceneById, nextShotNumberForScene, formatShotCode, editSession.list?.id])
+  }, [ctx, canItems, canEditCut, sceneById, nextShotNumberForScene, formatShotCode, editSession.list?.id])
   const newShotItem = useCallback((afterId, sceneId) => (its, shot) => (
     shot ? insertAfter(its, afterId, itemsForShots([shot], uuidv4, { sceneId })) : null
   ), [])
@@ -830,14 +871,16 @@ export default function ScenesView({ pageActive = false } = {}) {
       {
         label: 'New shot',
         Icon: Plus,
-        disabled: !canWriteProject || !scene,
-        hint: !canWriteProject ? 'members only' : !scene ? 'no scene' : undefined,
+        // 0151: making a shot is the items gate's — every seat has it (a
+        // reviewer too), so only someone with no seat is refused.
+        disabled: !canItems || !scene,
+        hint: !canItems ? 'no seat' : !scene ? 'no scene' : undefined,
         onClick: () => requestCut({ what: newShotWords(scene.name || 'Untitled scene'), writes: NEW_SHOT_WRITES, prepare: () => makeShotIn(sceneId), apply: newShotItem(id, sceneId), made: madeShot }),
       },
       { divider: true },
       { label: 'Remove from edit', Icon: ListMinus, danger: true, onClick: () => requestCut({ what: removeWords(r.name), apply: (its) => removeItem(its, id) }) },
     ]
-  }, [canEditCut, editSession.items, sceneById, cutSearching, requestCut, canWriteProject, makeShotIn, newShotItem, madeShot])
+  }, [canEditCut, editSession.items, sceneById, cutSearching, requestCut, canItems, makeShotIn, newShotItem, madeShot])
   const cutBandMenu = useCallback((band) => {
     if (!canEditCut) return []
     const all = editSession.items || []
@@ -862,14 +905,14 @@ export default function ScenesView({ pageActive = false } = {}) {
       {
         label: 'New shot',
         Icon: Plus,
-        disabled: !canWriteProject || !scene,
-        hint: !canWriteProject ? 'members only' : !scene ? 'no scene' : undefined,
+        disabled: !canItems || !scene,
+        hint: !canItems ? 'no seat' : !scene ? 'no scene' : undefined,
         onClick: () => requestCut({ what: newShotWords(band.label), writes: NEW_SHOT_WRITES, prepare: () => makeShotIn(band.sceneId), apply: newShotItem(lastId, band.sceneId), made: madeShot }),
       },
       { divider: true },
       { label: 'Remove scene from edit', Icon: ListMinus, danger: true, onClick: () => requestCut({ what: removeBlockWords(band.label), apply: onSpan((its, s, e) => removeBand(its, s, e)) }) },
     ]
-  }, [canEditCut, editSession.items, sceneById, cutSearching, requestCut, canWriteProject, makeShotIn, newShotItem, madeShot])
+  }, [canEditCut, editSession.items, sceneById, cutSearching, requestCut, canItems, makeShotIn, newShotItem, madeShot])
   // How many times each shot plays in the cut (the Add shots picker says so).
   const inCut = useMemo(() => {
     const m = new Map()
@@ -920,7 +963,7 @@ export default function ScenesView({ pageActive = false } = {}) {
   // membership and every task link back. Deleting each shot first (as this
   // did since before S3b, and step 1 widened to every list) split that into
   // one undo step per shot — past the history's ten, shots no undo could
-  // bring back.
+  // bring back. 0151: deleting stays the entity gate's (never a reviewer's).
   const handleDeleteScene = useCallback(async (id) => {
     if (!canWriteProject) { setConfirmDelete(null); return }
     try {
@@ -1078,24 +1121,31 @@ export default function ScenesView({ pageActive = false } = {}) {
   // labels, which humanizeStatus spells the same). Its colour accent is gone:
   // a status group carries the kit's StatusDot instead (R3-11). VW1e: with
   // *Hide empty groups* off (her Q15, Q-I) every option shows, in its list's
-  // order, after the groups the rows make.
+  // order, after the groups the rows make. 0150: a group by "Assigned to" is
+  // named for its person, and nobody's is Unassigned (the Tasks tab's word).
   const groups = useMemo(() => {
     if (!groupBy) return null
+    const byPerson = groupBy === 'assignee_id'
+    const labelOf = (key) => (byPerson
+      ? (key === '__empty__' ? UNASSIGNED : personName(key))
+      : (key === '__empty__' ? 'None' : humanizeStatus(key)))
     const map = {}
     for (const s of sorted) {
       // A scene with no status is Not started, as its dot, its filter and
       // its sort read it (code review round 1, R1-4).
       const key = (groupBy === 'status' ? (s.status || 'not_started') : s[groupBy]) || '__empty__'
-      if (!map[key]) map[key] = { key, label: key === '__empty__' ? 'None' : humanizeStatus(key), scenes: [] }
+      if (!map[key]) map[key] = { key, label: labelOf(key), scenes: [] }
       map[key].scenes.push(s)
     }
     if (!sceneHideEmpty) {
-      for (const key of (groupBy === 'status' ? SCENE_STATUSES : SCENE_TYPES)) {
-        if (!map[key]) map[key] = { key, label: humanizeStatus(key), scenes: [] }
+      // 0150: by "Assigned to", every person the picker offers, then nobody.
+      const every = groupBy === 'status' ? SCENE_STATUSES : byPerson ? [...people.map(p => String(p.id)), '__empty__'] : SCENE_TYPES
+      for (const key of every) {
+        if (!map[key]) map[key] = { key, label: labelOf(key), scenes: [] }
       }
     }
     return Object.values(map)
-  }, [sorted, groupBy, sceneHideEmpty])
+  }, [sorted, groupBy, sceneHideEmpty, people, personName])
 
   // ── Shot mode filtering + sorting (the Shots view's own: defect 3) ──
   const sceneMap = useMemo(() => {
@@ -1156,8 +1206,10 @@ export default function ScenesView({ pageActive = false } = {}) {
       }))
     }
 
-    // Group by field (status, type, time_of_day, framing, camera_movement)
+    // Group by field (status, type, time_of_day, framing, camera_movement,
+    // and 0150's assignee_id)
     const field = shotGroupBy
+    const byPerson = field === 'assignee_id'
     const buckets = {}
     for (const sh of sortedShots) {
       // A shot with no status is Not started (R1-4), never "Unset".
@@ -1165,32 +1217,37 @@ export default function ScenesView({ pageActive = false } = {}) {
       if (!buckets[val]) buckets[val] = []
       buckets[val].push(sh)
     }
-    // The field's own options, in their list's order.
+    // The field's own options, in their list's order (the picker's people
+    // by name, for "Assigned to").
     const every = field === 'status' ? SCENE_STATUSES : field === 'type' ? SCENE_TYPES
       : field === 'time_of_day' ? TIME_OF_DAY_OPTIONS
         : field === 'framing' ? FRAMING_OPTIONS.map(f => f.abbr)
-          : field === 'camera_movement' ? CAMERA_MOVEMENT_OPTIONS.map(c => c.abbr) : []
+          : field === 'camera_movement' ? CAMERA_MOVEMENT_OPTIONS.map(c => c.abbr)
+            : byPerson ? people.map(p => String(p.id)) : []
     // VW1e: with *Hide empty groups* off every option, and "Unset".
     if (!shotHideEmpty) {
       for (const v of [...every, ...(field === 'status' ? [] : ['__none__'])]) if (!buckets[v]) buckets[v] = []
     }
     // In the option list's order, as Scenes, Assets and Levels order theirs
     // (code review round 2, R2-6: they were A to Z, Not started among them);
-    // a value the list does not know after them, A to Z; "Unset" last.
+    // a value the list does not know after them, A to Z (someone no longer
+    // offered, by name); "Unset" last.
     const rank = (k) => { const i = every.indexOf(k); return i < 0 ? every.length : i }
+    const after = byPerson ? (a, b) => PERSON_ORDER.compare(personName(a), personName(b)) : (a, b) => a.localeCompare(b)
     const keys = Object.keys(buckets).sort((a, b) => {
       if (a === '__none__') return 1
       if (b === '__none__') return -1
-      return (rank(a) - rank(b)) || a.localeCompare(b)
+      return (rank(a) - rank(b)) || after(a, b)
     })
-    // Sentence case; a framing or movement code keeps its capitals.
+    // Sentence case; a framing or movement code keeps its capitals; a
+    // person is their name, and nobody is Unassigned (the Tasks tab's word).
     return keys.map(key => ({
       key,
-      label: key === '__none__' ? 'Unset' : humanizeStatus(key),
+      label: key === '__none__' ? (byPerson ? UNASSIGNED : 'Unset') : byPerson ? personName(key) : humanizeStatus(key),
       groupType: 'field',
       shots: buckets[key],
     }))
-  }, [sortedShots, sceneMap, shotGroupBy, shotHideEmpty, listOrder, scenes, tvShots.config, shotDescription]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sortedShots, sceneMap, shotGroupBy, shotHideEmpty, listOrder, scenes, tvShots.config, shotDescription, people, personName]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const totalFilteredShots = useMemo(() => shotGroups.reduce((n, g) => n + g.shots.length, 0), [shotGroups])
   // S3c step 3: how many of the cut's rows the search finds.
@@ -1234,13 +1291,14 @@ export default function ScenesView({ pageActive = false } = {}) {
     </span>
   )
 
-  // S3b step 7: the scene and shot verbs are a project's ENTITY writes
-  // (project.entity.write) — a reviewer now writes shot lists but still not
-  // the scenes and shots themselves, which the database refuses. The house
-  // treatment (Session 29, the Tasks and Assets tabs): a button greyed in
-  // GatedAction with the reason on hover (from this provider); a cell plain
-  // words, not a control; a select or field disabled; and every funnel
-  // checks the gate too.
+  // S3b step 7, as 0151 (build 6) splits it: CREATING and CHANGING a scene or
+  // a shot is the items gate's (project.items.write, `canItems` — a reviewer
+  // has it), DELETING one the entity gate's (project.entity.write,
+  // `canWriteProject` — a reviewer does not). The house treatment (Session
+  // 29, the Tasks and Assets tabs): a button greyed in GatedAction with the
+  // reason on hover — this provider's for a delete, `itemsReason` handed to
+  // each create and change; a cell plain words, not a control; a select or
+  // field disabled; and every funnel checks its gate too.
   return (
     <WriteReasonProvider reason={writeReason}>
     <div className="rb-scene-page">
@@ -1305,8 +1363,9 @@ export default function ScenesView({ pageActive = false } = {}) {
           <>
             {/* The create button for the content mode on show is the one
                 primary, as its orange fill was; the other is secondary.
-                S3b step 7: each greyed, with the reason, for a seat that
-                may not write scenes and shots (a reviewer). */}
+                S3b step 7: each greyed, with the reason, for someone who
+                may not make scenes and shots (0151: no seat on the team, or
+                a company user on a project with no team). */}
             <GatedAction allowed={canAddRows} reason={addReason}>
               <Button size="sm" variant={contentMode === 'scenes' ? 'primary' : 'secondary'} Icon={Plus} onClick={handleNewScene}>
                 New scene
@@ -1546,7 +1605,8 @@ export default function ScenesView({ pageActive = false } = {}) {
             bands={editSession.bands}
             fps={fps}
             ctx={ctx}
-            canWrite={canWriteProject}
+            // A shot's status and frames: changing a shot, the items gate's.
+            canWrite={canItems}
             statusOptions={STATUS_OPTIONS}
             search={search}
             menuFor={cutRowMenu}
@@ -1574,6 +1634,10 @@ export default function ScenesView({ pageActive = false } = {}) {
               onThumbChanged={() => setThumbRevision(r => r + 1)}
               rowMenu={rowListMenu}
               canWrite={canWriteProject}
+              canItems={canItems}
+              itemsReason={itemsReason}
+              people={people}
+              allPeople={allPeople}
               canAdd={canAddRows}
               addReason={addReason}
               nameTitle={inListsTitle}
@@ -1640,6 +1704,10 @@ export default function ScenesView({ pageActive = false } = {}) {
                       ctx={ctx}
                       rowMenu={rowListMenu}
                       canWrite={canWriteProject}
+                      canItems={canItems}
+                      itemsReason={itemsReason}
+                      people={people}
+                      allPeople={allPeople}
                       canAdd={canAddRows}
                       addReason={addReason}
                       nameTitle={inListsTitle}
@@ -1675,6 +1743,10 @@ export default function ScenesView({ pageActive = false } = {}) {
                 ctx={ctx}
                 rowMenu={rowListMenu}
                 canWrite={canWriteProject}
+                canItems={canItems}
+                itemsReason={itemsReason}
+                people={people}
+                allPeople={allPeople}
                 canAdd={canAddRows}
                 addReason={addReason}
                 nameTitle={inListsTitle}
@@ -1748,6 +1820,10 @@ export default function ScenesView({ pageActive = false } = {}) {
           sceneId={detailSceneId}
           ctx={ctx}
           canWrite={canWriteProject}
+          canItems={canItems}
+          itemsReason={itemsReason}
+          people={people}
+          allPeople={allPeople}
           canAdd={canAddRows}
           addReason={addReason}
           fps={fps}
@@ -1774,6 +1850,10 @@ export default function ScenesView({ pageActive = false } = {}) {
           shotId={detailShotId}
           ctx={ctx}
           canWrite={canWriteProject}
+          canItems={canItems}
+          itemsReason={itemsReason}
+          people={people}
+          allPeople={allPeople}
           takes={takesApi}
           fps={fps}
           projectMembers={projectMembers}
@@ -1956,11 +2036,15 @@ function deleteAsOneStep(ctx, ids, remove, what, pending) {
 // `leading` the leading columns it shows (her Q-J: the Shots arrow, the
 // picture, the number). The least widths and every span follow them (§4.10,
 // step 0 finding 8).
+// 0151 (build 6): two gates — `canItems` (and `itemsReason`) creates and
+// changes the scenes and their shots (a reviewer has it), `canWrite` deletes
+// them (a reviewer does not). 0150: `people` and `allPeople`, the "Assigned
+// to" cell's (AssigneeSelect's).
 const ALL_SCENE_LEAD = new Set(['expand', 'thumbnail', 'scene_number'])
 const scenesTableColumnsAll = scenesTableColumns({ takes: true })
 const ALL_SHOT_LEAD = new Set(['thumbnail', 'shot_number'])
 const shotsTableColumnsAll = shotsTableColumns({ takes: true })
-function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCENE_LEAD, shotsByScene, sceneTotals, assetCountByScene, taskCountByScene, fps, thumbSize, thumbRevision = 0, onThumbChanged, ctx, takes, canWrite = false, canAdd = false, addReason, rowMenu, nameTitle, onBulkRemove, describeDelete, onOpenDetail, onOpenShotDetail, onNewShot, onRequestDelete, bulkPending, drag = null }) {
+function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCENE_LEAD, shotsByScene, sceneTotals, assetCountByScene, taskCountByScene, fps, thumbSize, thumbRevision = 0, onThumbChanged, ctx, takes, canWrite = false, canItems = false, itemsReason = null, people = NO_ROWS, allPeople = NO_ROWS, canAdd = false, addReason, rowMenu, nameTitle, onBulkRemove, describeDelete, onOpenDetail, onOpenShotDetail, onNewShot, onRequestDelete, bulkPending, drag = null }) {
   const rowH = THUMB_SIZES[thumbSize]?.h || BASE_ROW_H
   const showExpand = leading.has('expand')
   const showThumb = leading.has('thumbnail')
@@ -1989,7 +2073,7 @@ function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCE
       return s
     })
   }
-  function bulkUpdateNestedShots(ids, patch) { if (!canWrite) return; for (const id of ids) ctx?.updateShot?.(id, patch); clearNestedSelection(ids) }
+  function bulkUpdateNestedShots(ids, patch) { if (!canItems) return; for (const id of ids) ctx?.updateShot?.(id, patch); clearNestedSelection(ids) }
   // Review round 1 (R1-01): a bulk delete is ONE undo step, not one per row:
   // the history keeps ten, and a selection can be larger.
   function bulkDeleteNestedShots(ids) {
@@ -2007,7 +2091,7 @@ function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCE
   function toggleOne(id) { setSelected(prev => { const s = new Set(prev); s.has(id) ? s.delete(id) : s.add(id); return s }) }
   function toggleAll() { allSelected ? setSelected(new Set()) : setSelected(new Set(allIds)) }
   function clearSelection() { setSelected(new Set()) }
-  function bulkUpdate(patch) { if (!canWrite) return; for (const id of selected) ctx?.updateScene?.(id, patch); clearSelection() }
+  function bulkUpdate(patch) { if (!canItems) return; for (const id of selected) ctx?.updateScene?.(id, patch); clearSelection() }
   // Each scene by S3a's deleteScene, which takes its every shot in every
   // list (R1-01) — the whole selection in ONE undo step.
   function bulkDelete() {
@@ -2063,7 +2147,7 @@ function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCE
         <div className="rb-scene-bulk">
           <span className="rb-scene-bulk-count">{selected.size} selected</span>
           <span className="rb-scene-divider" aria-hidden="true" />
-          <GatedAction allowed={canWrite} className="rb-scene-bulk-gate">
+          <GatedAction allowed={canItems} reason={itemsReason} className="rb-scene-bulk-gate">
             <SceneBulkSelect label="Status" options={SCENE_STATUSES} onPick={v => bulkUpdate({ status: v })} />
             <SceneBulkSelect label="Type" options={SCENE_TYPES} onPick={v => bulkUpdate({ type: v })} />
           </GatedAction>
@@ -2155,7 +2239,7 @@ function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCE
                       strong
                       label={`Name for ${name}`}
                       title={nameTitle?.(sc.id)}
-                      readOnly={!canWrite}
+                      readOnly={!canItems}
                       onCommit={v => ctx?.updateScene?.(sc.id, { name: v })}
                     />
                   </span>
@@ -2173,8 +2257,26 @@ function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCE
                     value={sc.status || 'not_started'}
                     onChange={v => ctx?.updateScene?.(sc.id, { status: v })}
                     options={STATUS_OPTIONS}
-                    disabled={!canWrite}
+                    disabled={!canItems}
                     aria-label={`Status for ${name}`}
+                  />
+                </span>
+              </Td>
+            ),
+            // 0150: who the scene is assigned to — AssigneeSelect in the kit
+            // cell select's box, so it reads as the row's other selects do.
+            assignee_id: (
+              <Td key="assignee_id" onClick={e => e.stopPropagation()}>
+                <span className="ui-cell-select">
+                  <AssigneeSelect
+                    value={sc.assignee_id || null}
+                    people={people}
+                    allPeople={allPeople}
+                    onChange={id => { if (canItems) ctx?.updateScene?.(sc.id, { assignee_id: id }) }}
+                    disabled={!canItems}
+                    reason={itemsReason}
+                    className=""
+                    label={`Assigned to for ${name}`}
                   />
                 </span>
               </Td>
@@ -2186,7 +2288,7 @@ function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCE
                   onChange={v => ctx?.updateScene?.(sc.id, { time_of_day: v })}
                   placeholder="—"
                   options={TIME_OPTIONS}
-                  disabled={!canWrite}
+                  disabled={!canItems}
                   aria-label={`Time of day for ${name}`}
                 />
               </Td>
@@ -2197,7 +2299,7 @@ function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCE
                   value={sc.type || 'interior'}
                   onChange={v => ctx?.updateScene?.(sc.id, { type: v })}
                   options={TYPE_OPTIONS}
-                  disabled={!canWrite}
+                  disabled={!canItems}
                   aria-label={`Type for ${name}`}
                 />
               </Td>
@@ -2209,7 +2311,7 @@ function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCE
                   placeholder="Add description…"
                   size="sm"
                   label={`Description for ${name}`}
-                  readOnly={!canWrite}
+                  readOnly={!canItems}
                   onCommit={v => ctx?.updateScene?.(sc.id, { description: v })}
                 />
               </Td>
@@ -2269,21 +2371,21 @@ function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCE
                 {/* Thumbnail */}
                 {showThumb && (
                   <Td className="rb-scene-thumb-cell">
-                    {/* S3b step 7: a picture, not a button, for a seat that may not write scenes. */}
-                    <div className="rb-scene-thumb" data-static={canWrite ? undefined : 'true'}
-                      onClick={canWrite ? e => {
+                    {/* S3b step 7: a picture, not a button, for a seat that may not change scenes. */}
+                    <div className="rb-scene-thumb" data-static={canItems ? undefined : 'true'}
+                      onClick={canItems ? e => {
                         e.stopPropagation()
-                        pickEntityThumbnail({ canWrite, entityType: 'scene', entityId: sc.id, update: p => ctx?.updateScene?.(sc.id, p), onChanged: onThumbChanged })
+                        pickEntityThumbnail({ canWrite: canItems, entityType: 'scene', entityId: sc.id, update: p => ctx?.updateScene?.(sc.id, p), onChanged: onThumbChanged })
                       } : undefined}>
                       {sc.thumbnail_image ? (
                         <>
                           <img className="rb-scene-thumb-img" src={`/api/rabbit/projects/${ctx?.project?.id}/scenes/${sc.id}/thumbnail?r=${thumbRevision}`} alt="" />
-                          {canWrite && <span className="rb-scene-thumb-over"><ImagePlus aria-hidden="true" /></span>}
+                          {canItems && <span className="rb-scene-thumb-over"><ImagePlus aria-hidden="true" /></span>}
                         </>
                       ) : (
                         <>
                           <Film className="rb-scene-thumb-mark" aria-hidden="true" />
-                          {canWrite && <ImagePlus className="rb-scene-thumb-add" aria-hidden="true" />}
+                          {canItems && <ImagePlus className="rb-scene-thumb-add" aria-hidden="true" />}
                         </>
                       )}
                     </div>
@@ -2329,7 +2431,7 @@ function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCE
                         return (
                           <div className="rb-scene-nest-bulk">
                             <span className="rb-scene-bulk-count">{selInScene.length} selected</span>
-                            <GatedAction allowed={canWrite} className="rb-scene-bulk-gate">
+                            <GatedAction allowed={canItems} reason={itemsReason} className="rb-scene-bulk-gate">
                               <SceneBulkSelect label="Status" options={SCENE_STATUSES} onPick={v => bulkUpdateNestedShots(selIds, { status: v })} />
                               <SceneBulkSelect label="Type" options={SCENE_TYPES} onPick={v => bulkUpdateNestedShots(selIds, { type: v })} />
                               <SceneBulkSelect label="Time of day" options={TIME_OF_DAY_OPTIONS} onPick={v => bulkUpdateNestedShots(selIds, { time_of_day: v })} />
@@ -2386,26 +2488,26 @@ function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCE
                                 {/* Thumbnail: with the scene's picture column */}
                                 {showThumb && (
                                   <Td className="rb-scene-thumb-cell">
-                                    <div className="rb-scene-thumb" data-nested="true" data-static={canWrite ? undefined : 'true'}
-                                      onClick={canWrite ? e => {
+                                    <div className="rb-scene-thumb" data-nested="true" data-static={canItems ? undefined : 'true'}
+                                      onClick={canItems ? e => {
                                         e.stopPropagation()
-                                        pickEntityThumbnail({ canWrite, entityType: 'shot', entityId: shot.id, update: p => ctx?.updateShot?.(shot.id, p), onChanged: onThumbChanged })
+                                        pickEntityThumbnail({ canWrite: canItems, entityType: 'shot', entityId: shot.id, update: p => ctx?.updateShot?.(shot.id, p), onChanged: onThumbChanged })
                                       } : undefined}>
                                       {shot.thumbnail_image ? (
                                         <>
                                           <img className="rb-scene-thumb-img" src={`/api/rabbit/projects/${ctx?.project?.id}/shots/${shot.id}/thumbnail?r=${thumbRevision}`} alt="" />
-                                          {canWrite && <span className="rb-scene-thumb-over"><ImagePlus aria-hidden="true" /></span>}
+                                          {canItems && <span className="rb-scene-thumb-over"><ImagePlus aria-hidden="true" /></span>}
                                         </>
                                       ) : takeFallback ? (
                                         <>
                                           {/* The primary take's poster stands in for an empty thumbnail (Q6); clicking still picks an image of her own. */}
                                           <BinPoster row={takeFallback} src={takes.thumbUrlFor?.(takeFallback.id)} width={thumbW(nestedThumbH)} height={nestedThumbH} radius={0} className="rb-scene-poster" />
-                                          {canWrite && <span className="rb-scene-thumb-over" title="From the primary take. Click to set a thumbnail of your own."><ImagePlus aria-hidden="true" /></span>}
+                                          {canItems && <span className="rb-scene-thumb-over" title="From the primary take. Click to set a thumbnail of your own."><ImagePlus aria-hidden="true" /></span>}
                                         </>
                                       ) : (
                                         <>
                                           <Clapperboard className="rb-scene-thumb-mark" aria-hidden="true" />
-                                          {canWrite && <ImagePlus className="rb-scene-thumb-add" aria-hidden="true" />}
+                                          {canItems && <ImagePlus className="rb-scene-thumb-add" aria-hidden="true" />}
                                         </>
                                       )}
                                     </div>
@@ -2432,7 +2534,7 @@ function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCE
                                     <InlineText value={shot.name || ''} placeholder="Untitled shot" size="sm" strong
                                       label={`Name for ${shotName}`}
                                       title={nameTitle?.(shot.id)}
-                                      readOnly={!canWrite}
+                                      readOnly={!canItems}
                                       onCommit={v => ctx?.updateShot?.(shot.id, { name: v })} />
                                   </RowTitle>
                                 </Td>
@@ -2452,7 +2554,7 @@ function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCE
                                         value={shot.status || 'not_started'}
                                         onChange={v => ctx?.updateShot?.(shot.id, { status: v })}
                                         options={STATUS_OPTIONS}
-                                        disabled={!canWrite}
+                                        disabled={!canItems}
                                         aria-label={`Status for ${shotName}`}
                                       />
                                     </span>
@@ -2461,13 +2563,13 @@ function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCE
                                 {nest.has('time_of_day') && (
                                   <Td className="rb-scene-time-cell">
                                     <CellSelect value={shot.time_of_day || null} onChange={v => ctx?.updateShot?.(shot.id, { time_of_day: v })}
-                                      placeholder="—" options={TIME_OPTIONS} disabled={!canWrite} aria-label={`Time of day for ${shotName}`} />
+                                      placeholder="—" options={TIME_OPTIONS} disabled={!canItems} aria-label={`Time of day for ${shotName}`} />
                                   </Td>
                                 )}
                                 {nest.has('type') && (
                                   <Td className="rb-scene-type-cell">
                                     <CellSelect value={shot.type || 'other'} onChange={v => ctx?.updateShot?.(shot.id, { type: v })}
-                                      options={TYPE_OPTIONS} disabled={!canWrite} aria-label={`Type for ${shotName}`} />
+                                      options={TYPE_OPTIONS} disabled={!canItems} aria-label={`Type for ${shotName}`} />
                                   </Td>
                                 )}
                                 {/* Framing: the code in the cell, the long names in the list */}
@@ -2476,21 +2578,21 @@ function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCE
                                     <span className="rb-scene-framing">
                                       <span className="rb-scene-framing-code" data-empty={shot.framing ? undefined : 'true'} aria-hidden="true">{shot.framing || '—'}</span>
                                       <CellSelect className="rb-scene-framing-select" value={shot.framing || null} onChange={v => ctx?.updateShot?.(shot.id, { framing: v })}
-                                        placeholder="—" options={FRAMING_CHOICES} disabled={!canWrite} aria-label={`Framing for ${shotName}`} />
+                                        placeholder="—" options={FRAMING_CHOICES} disabled={!canItems} aria-label={`Framing for ${shotName}`} />
                                     </span>
                                   </Td>
                                 )}
                                 {nest.has('camera_movement') && (
                                   <Td className="rb-scene-move-cell">
                                     <CellSelect value={shot.camera_movement || null} onChange={v => ctx?.updateShot?.(shot.id, { camera_movement: v })}
-                                      placeholder="—" options={MOVE_CHOICES} disabled={!canWrite} aria-label={`Camera movement for ${shotName}`} />
+                                      placeholder="—" options={MOVE_CHOICES} disabled={!canItems} aria-label={`Camera movement for ${shotName}`} />
                                   </Td>
                                 )}
                                 {nest.has('description') && (
                                   <Td className="rb-scene-desc-cell">
                                     <InlineText value={shot.description || ''} placeholder="Add description…" size="sm"
                                       label={`Description for ${shotName}`}
-                                      readOnly={!canWrite}
+                                      readOnly={!canItems}
                                       onCommit={v => ctx?.updateShot?.(shot.id, { description: v })} />
                                   </Td>
                                 )}
@@ -2505,7 +2607,7 @@ function SceneTable({ scenes, columns = scenesTableColumnsAll, leading = ALL_SCE
                                   <Td numeric className="rb-scene-frames-cell">
                                     <NumberField min={0} value={shot.frame_count ?? ''}
                                       onChange={e => { const n = parseInt(e.target.value, 10); ctx?.updateShot?.(shot.id, { frame_count: Number.isFinite(n) && n >= 0 ? n : 0 }) }}
-                                      disabled={!canWrite}
+                                      disabled={!canItems}
                                       aria-label={`Frames for ${shotName}`}
                                       className="rb-scene-frames"
                                       placeholder="0" />
@@ -2659,7 +2761,9 @@ function SceneGallery({ scenes, shotsByScene, sceneTotals, cardShows = null, gal
 // (Takes only while the backend keeps takes), `leading` the leading columns
 // it shows (her Q-J: the picture, the number); the least width and every
 // span follow them (§4.10).
-function ShotTable({ shotGroups, columns = shotsTableColumnsAll, leading = ALL_SHOT_LEAD, ctx, takes, fps, thumbSize, thumbRevision = 0, onThumbChanged, canWrite = false, canAdd = false, addReason, rowMenu, nameTitle, onBulkRemove, describeDelete, onOpenSceneDetail, onOpenShotDetail, onNewShot, onRequestDelete, bulkPending, drag = null }) {
+// 0151 (build 6): `canItems` creates and changes the shots, `canWrite`
+// deletes them — the scene table's two gates; 0150: `people`, `allPeople`.
+function ShotTable({ shotGroups, columns = shotsTableColumnsAll, leading = ALL_SHOT_LEAD, ctx, takes, fps, thumbSize, thumbRevision = 0, onThumbChanged, canWrite = false, canItems = false, itemsReason = null, people = NO_ROWS, allPeople = NO_ROWS, canAdd = false, addReason, rowMenu, nameTitle, onBulkRemove, describeDelete, onOpenSceneDetail, onOpenShotDetail, onNewShot, onRequestDelete, bulkPending, drag = null }) {
   const rowH = THUMB_SIZES[thumbSize]?.h || BASE_ROW_H
   const showThumb = leading.has('thumbnail')
   const showNum = leading.has('shot_number')
@@ -2679,7 +2783,7 @@ function ShotTable({ shotGroups, columns = shotsTableColumnsAll, leading = ALL_S
   function toggleOne(id) { setSelected(prev => { const s = new Set(prev); s.has(id) ? s.delete(id) : s.add(id); return s }) }
   function toggleAll() { allSelected ? setSelected(new Set()) : setSelected(new Set(allShotIds)) }
   function clearSelection() { setSelected(new Set()) }
-  function bulkUpdate(patch) { if (!canWrite) return; for (const id of selected) ctx?.updateShot?.(id, patch); clearSelection() }
+  function bulkUpdate(patch) { if (!canItems) return; for (const id of selected) ctx?.updateShot?.(id, patch); clearSelection() }
   // One undo step for the selection (R1-01).
   function bulkDelete() {
     if (!canWrite) return
@@ -2723,7 +2827,7 @@ function ShotTable({ shotGroups, columns = shotsTableColumnsAll, leading = ALL_S
         <div className="rb-scene-bulk">
           <span className="rb-scene-bulk-count">{selected.size} selected</span>
           <span className="rb-scene-divider" aria-hidden="true" />
-          <GatedAction allowed={canWrite} className="rb-scene-bulk-gate">
+          <GatedAction allowed={canItems} reason={itemsReason} className="rb-scene-bulk-gate">
             <SceneBulkSelect label="Status" options={SCENE_STATUSES} onPick={v => bulkUpdate({ status: v })} />
             <SceneBulkSelect label="Type" options={SCENE_TYPES} onPick={v => bulkUpdate({ type: v })} />
             <SceneBulkSelect label="Time of day" options={TIME_OF_DAY_OPTIONS} onPick={v => bulkUpdate({ time_of_day: v })} />
@@ -2884,26 +2988,26 @@ function ShotTable({ shotGroups, columns = shotsTableColumnsAll, leading = ALL_S
                     {/* Thumbnail, unless the view hides it (her Q-J) */}
                     {showThumb && (
                       <Td className="rb-scene-thumb-cell">
-                        <div className="rb-scene-thumb" data-static={canWrite ? undefined : 'true'}
-                          onClick={canWrite ? e => {
+                        <div className="rb-scene-thumb" data-static={canItems ? undefined : 'true'}
+                          onClick={canItems ? e => {
                             e.stopPropagation()
-                            pickEntityThumbnail({ canWrite, entityType: 'shot', entityId: shot.id, update: p => ctx?.updateShot?.(shot.id, p), onChanged: onThumbChanged })
+                            pickEntityThumbnail({ canWrite: canItems, entityType: 'shot', entityId: shot.id, update: p => ctx?.updateShot?.(shot.id, p), onChanged: onThumbChanged })
                           } : undefined}>
                           {shot.thumbnail_image ? (
                             <>
                               <img className="rb-scene-thumb-img" src={`/api/rabbit/projects/${ctx?.project?.id}/shots/${shot.id}/thumbnail?r=${thumbRevision}`} alt="" />
-                              {canWrite && <span className="rb-scene-thumb-over"><ImagePlus aria-hidden="true" /></span>}
+                              {canItems && <span className="rb-scene-thumb-over"><ImagePlus aria-hidden="true" /></span>}
                             </>
                           ) : takeFallback ? (
                             <>
                               {/* The primary take's poster stands in for an empty thumbnail (Q6); clicking still picks an image of her own. */}
                               <BinPoster row={takeFallback} src={takes.thumbUrlFor?.(takeFallback.id)} width={tw} height={rowH} radius={0} className="rb-scene-poster" />
-                              {canWrite && <span className="rb-scene-thumb-over" title="From the primary take. Click to set a thumbnail of your own."><ImagePlus aria-hidden="true" /></span>}
+                              {canItems && <span className="rb-scene-thumb-over" title="From the primary take. Click to set a thumbnail of your own."><ImagePlus aria-hidden="true" /></span>}
                             </>
                           ) : (
                             <>
                               <Clapperboard className="rb-scene-thumb-mark" aria-hidden="true" />
-                              {canWrite && <ImagePlus className="rb-scene-thumb-add" aria-hidden="true" />}
+                              {canItems && <ImagePlus className="rb-scene-thumb-add" aria-hidden="true" />}
                             </>
                           )}
                         </div>
@@ -2937,7 +3041,7 @@ function ShotTable({ shotGroups, columns = shotsTableColumnsAll, leading = ALL_S
                           strong
                           label={`Name for ${shotName}`}
                           title={nameTitle?.(shot.id)}
-                          readOnly={!canWrite}
+                          readOnly={!canItems}
                           onCommit={v => ctx?.updateShot?.(shot.id, { name: v })}
                         />
                       </RowTitle>
@@ -2963,8 +3067,25 @@ function ShotTable({ shotGroups, columns = shotsTableColumnsAll, leading = ALL_S
                                 value={shot.status || 'not_started'}
                                 onChange={v => ctx?.updateShot?.(shot.id, { status: v })}
                                 options={STATUS_OPTIONS}
-                                disabled={!canWrite}
+                                disabled={!canItems}
                                 aria-label={`Status for ${shotName}`}
+                              />
+                            </span>
+                          </Td>
+                        )
+                        // 0150: who the shot is assigned to (the scene row's cell)
+                        case 'assignee_id': return (
+                          <Td key="assignee_id">
+                            <span className="ui-cell-select">
+                              <AssigneeSelect
+                                value={shot.assignee_id || null}
+                                people={people}
+                                allPeople={allPeople}
+                                onChange={id => { if (canItems) ctx?.updateShot?.(shot.id, { assignee_id: id }) }}
+                                disabled={!canItems}
+                                reason={itemsReason}
+                                className=""
+                                label={`Assigned to for ${shotName}`}
                               />
                             </span>
                           </Td>
@@ -2976,7 +3097,7 @@ function ShotTable({ shotGroups, columns = shotsTableColumnsAll, leading = ALL_S
                               onChange={v => ctx?.updateShot?.(shot.id, { time_of_day: v })}
                               placeholder="—"
                               options={TIME_OPTIONS}
-                              disabled={!canWrite}
+                              disabled={!canItems}
                               aria-label={`Time of day for ${shotName}`}
                             />
                           </Td>
@@ -2987,7 +3108,7 @@ function ShotTable({ shotGroups, columns = shotsTableColumnsAll, leading = ALL_S
                               value={shot.type || 'other'}
                               onChange={v => ctx?.updateShot?.(shot.id, { type: v })}
                               options={TYPE_OPTIONS}
-                              disabled={!canWrite}
+                              disabled={!canItems}
                               aria-label={`Type for ${shotName}`}
                             />
                           </Td>
@@ -3003,7 +3124,7 @@ function ShotTable({ shotGroups, columns = shotsTableColumnsAll, leading = ALL_S
                                 onChange={v => ctx?.updateShot?.(shot.id, { framing: v })}
                                 placeholder="—"
                                 options={FRAMING_CHOICES}
-                                disabled={!canWrite}
+                                disabled={!canItems}
                                 aria-label={`Framing for ${shotName}`}
                               />
                             </span>
@@ -3016,7 +3137,7 @@ function ShotTable({ shotGroups, columns = shotsTableColumnsAll, leading = ALL_S
                               onChange={v => ctx?.updateShot?.(shot.id, { camera_movement: v })}
                               placeholder="—"
                               options={MOVE_CHOICES}
-                              disabled={!canWrite}
+                              disabled={!canItems}
                               aria-label={`Camera movement for ${shotName}`}
                             />
                           </Td>
@@ -3028,7 +3149,7 @@ function ShotTable({ shotGroups, columns = shotsTableColumnsAll, leading = ALL_S
                               placeholder="Add description…"
                               size="sm"
                               label={`Description for ${shotName}`}
-                              readOnly={!canWrite}
+                              readOnly={!canItems}
                               onCommit={v => ctx?.updateShot?.(shot.id, { description: v })}
                             />
                           </Td>
@@ -3049,7 +3170,7 @@ function ShotTable({ shotGroups, columns = shotsTableColumnsAll, leading = ALL_S
                                 const n = parseInt(e.target.value, 10)
                                 ctx?.updateShot?.(shot.id, { frame_count: Number.isFinite(n) && n >= 0 ? n : 0 })
                               }}
-                              disabled={!canWrite}
+                              disabled={!canItems}
                               aria-label={`Frames for ${shotName}`}
                               className="rb-scene-frames"
                               placeholder="0"
@@ -3062,7 +3183,7 @@ function ShotTable({ shotGroups, columns = shotsTableColumnsAll, leading = ALL_S
                               type="date"
                               value={shot.start_date || ''}
                               onChange={e => ctx?.updateShot?.(shot.id, { start_date: e.target.value || null })}
-                              disabled={!canWrite}
+                              disabled={!canItems}
                               aria-label={`Start date for ${shotName}`}
                               className="ui-input rb-scene-date"
                               data-size="sm"
@@ -3076,7 +3197,7 @@ function ShotTable({ shotGroups, columns = shotsTableColumnsAll, leading = ALL_S
                               type="date"
                               value={shot.end_date || ''}
                               onChange={e => ctx?.updateShot?.(shot.id, { end_date: e.target.value || null })}
-                              disabled={!canWrite}
+                              disabled={!canItems}
                               aria-label={`End date for ${shotName}`}
                               className="ui-input rb-scene-date"
                               data-size="sm"
@@ -3301,12 +3422,16 @@ function ShotGallery({ shotGroups, cardShows = null, gallerySize, fps, ctx, take
 // the Assets tab's own AssetDetailPopup, over this popup on the modal stack,
 // as a task opens in TaskDetailPopup; one Escape closes it and this stays.
 //
-// S3b step 7: `canWrite` (project.entity.write) — for a seat that may not
-// write scenes (a reviewer) every field is read-only and every verb greyed
-// with the reason (GatedAction); and D21 — a description or notes draft is
-// never dropped without a word (PopupDraftText; the question, ListConfirm,
-// over this popup, Cancel focused).
-function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, taskCountByScene, projectMembers, roleEntries, thumbRevision, onThumbChanged, onNewShot, onClose, onRequestDelete, onOpenShot, canWrite = false, canAdd = false, addReason }) {
+// S3b step 7, as 0151 (build 6) splits it: `canItems` (project.items.write,
+// a reviewer has it) — for a seat that may not change scenes every field is
+// read-only, and the thumbnail, the shots' words, Add shot and the asset
+// relations are refused, each saying why (`itemsReason`); `canWrite`
+// (project.entity.write) — Delete scene, a shot's delete, a new task and the
+// company tags, greyed with the page's reason. And D21 — a description or
+// notes draft is never dropped without a word (PopupDraftText; the question,
+// ListConfirm, over this popup, Cancel focused). 0150: "Assigned to", in
+// Schedule, while the backend keeps it (`people`, `allPeople`: the picker's).
+function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, taskCountByScene, projectMembers, roleEntries, thumbRevision, onThumbChanged, onNewShot, onClose, onRequestDelete, onOpenShot, canWrite = false, canItems = false, itemsReason = null, people = NO_ROWS, allPeople = NO_ROWS, canAdd = false, addReason }) {
   // S3b step 1: found among EVERY scene (ctx.sceneById, S3a), so a scene of
   // a list that is not the active one opens; ctx.scenes is the active list's.
   const scene = ctx?.sceneById?.(sceneId) || null
@@ -3324,13 +3449,15 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
   // (R2-05); D21's question on a close, on Escape in a changed box and on an
   // exit that would take the window away (S3b-05, S3b-08: the task form's
   // typed work counts); the opener, handed to a delete asked from here; the
-  // thumbnail's two writers.
+  // thumbnail's two writers. 0151: the hook's one gate is the items gate (its
+  // writes change the scene); its Delete is asked through `deleteScene`,
+  // which the entity gate refuses first.
   const {
     editingDesc, setEditingDesc, editingNotes, setEditingNotes, descDraft, setDescDraft, notesDraft, setNotesDraft,
     descWordsRef, notesWordsRef, nestedTaskId, setNestedTaskId, nestedAssetId, setNestedAssetId,
     setTaskDirty, setAskDiscard, requestClose, handleUpdate, handleSetThumbnail, handleClearThumbnail, requestDelete, questions,
   } = useEntityWindow({
-    row: scene, kind: 'scene', update: (patch) => ctx?.updateScene?.(scene.id, patch), canWrite, onClose, onRequestDelete,
+    row: scene, kind: 'scene', update: (patch) => ctx?.updateScene?.(scene.id, patch), canWrite: canItems, onClose, onRequestDelete,
     deleteTarget: (row, opener) => ({ type: 'scene', id: row.id, name: row.name || 'Untitled', returnTo: opener }),
     onThumbChanged, taskOpen: showCreateTask, say: 'scene',
   })
@@ -3341,6 +3468,9 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
   const name = scene.name || 'Untitled scene'
   const status = scene.status || 'not_started'
   const hasThumbnail = !!scene.thumbnail_image
+  const assigneesOn = ctx?.assigneesAvailable !== false
+  // Deleting is the entity gate's (never a reviewer's): refused here first.
+  function deleteScene() { if (canWrite) requestDelete() }
 
   async function handleCreateTask(draft) {
     if (!canWrite) return
@@ -3387,7 +3517,7 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
                   class on both: GatedAction draws its wrapper only when it greys. */}
               <GatedAction allowed={canWrite} className="rb-scene-detail-delete">
                 <Button variant="danger" Icon={Trash2} className="rb-scene-detail-delete"
-                  onClick={requestDelete}>
+                  onClick={deleteScene}>
                   Delete scene
                 </Button>
               </GatedAction>
@@ -3439,8 +3569,11 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
                 // in that file).
                 onCreateTask={canWrite ? () => setShowCreateTask(true) : undefined}
                 // Post-overhaul S3c (S3b-01): the asset relations' add and
-                // removes, greyed with the reason for the same seat.
-                canWrite={canWrite}
+                // removes, greyed with the reason for a seat that may not
+                // change an asset — 0151: they change the asset's scene_ids,
+                // the items gate's (a reviewer may).
+                canWrite={canItems}
+                writeReason={itemsReason}
               />
             </div>
 
@@ -3459,15 +3592,15 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
                       {/* Change and remove over the picture: the kit's
                           HoverActions, shown on hover as they were, and on
                           keyboard focus now. Not for a seat that may not
-                          write scenes: the picture alone. */}
-                      {canWrite && (
+                          change scenes: the picture alone. */}
+                      {canItems && (
                         <HoverActions className="rb-scene-detail-thumb-acts">
                           <IconButton size="sm" Icon={ImagePlus} className="rb-scene-detail-thumb-act" title="Change thumbnail" onClick={handleSetThumbnail} />
                           <IconButton size="sm" Icon={ImageOff} danger className="rb-scene-detail-thumb-act" title="Remove thumbnail" onClick={handleClearThumbnail} />
                         </HoverActions>
                       )}
                     </>
-                  ) : !canWrite ? (
+                  ) : !canItems ? (
                     <Film aria-hidden="true" className="rb-scene-detail-thumb-glyph" />
                   ) : (
                     <button type="button" onClick={handleSetThumbnail}
@@ -3487,7 +3620,7 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
                     value={scene.name || ''}
                     placeholder="Untitled scene"
                     label="Scene name"
-                    readOnly={!canWrite}
+                    readOnly={!canItems}
                     onCommit={v => handleUpdate({ name: v })}
                   />
                 </div>
@@ -3507,7 +3640,7 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
                     <span className="rb-scene-prop-status">
                       <StatusDot status={status} aria-hidden="true" role={undefined} aria-label={undefined} title="" />
                       <select value={status} onChange={e => handleUpdate({ status: e.target.value })}
-                        disabled={!canWrite}
+                        disabled={!canItems}
                         aria-label="Status"
                         className="ui-input rb-scene-prop-status-input"
                         data-size="sm">
@@ -3518,7 +3651,7 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
                   <div className="rb-scene-prop">
                     <FieldLabel>Type</FieldLabel>
                     <select value={scene.type || 'interior'} onChange={e => handleUpdate({ type: e.target.value })}
-                      disabled={!canWrite}
+                      disabled={!canItems}
                       aria-label="Type"
                       className="ui-input rb-scene-prop-select"
                       data-size="sm">
@@ -3528,7 +3661,7 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
                   <div className="rb-scene-prop">
                     <FieldLabel>Time of day</FieldLabel>
                     <select value={scene.time_of_day || ''} onChange={e => handleUpdate({ time_of_day: e.target.value || null })}
-                      disabled={!canWrite}
+                      disabled={!canItems}
                       aria-label="Time of day"
                       className="ui-input rb-scene-prop-select"
                       data-size="sm"
@@ -3543,7 +3676,7 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
                       const n = parseInt(e.target.value, 10)
                       if (Number.isFinite(n) && n >= 0) handleUpdate({ scene_number: n })
                     }}
-                      disabled={!canWrite}
+                      disabled={!canItems}
                       aria-label="Scene number" />
                   </div>
                   <div className="rb-scene-prop">
@@ -3561,7 +3694,8 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
                 </div>
               </div>
 
-              {/* Schedule: the counts, then the two dates (R3-36) */}
+              {/* Schedule: the counts, then the two dates (R3-36); 0150: then
+                  who the scene is assigned to, on a row of its own. */}
               <div className="rb-scene-group">
                 <SectionTitle as="h3" className="rb-scene-section">Schedule</SectionTitle>
                 <div className="rb-scene-prop-grid">
@@ -3578,7 +3712,7 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
                       type="date"
                       value={scene.start_date || ''}
                       onChange={e => handleUpdate({ start_date: e.target.value || null })}
-                      disabled={!canWrite}
+                      disabled={!canItems}
                       aria-label="Start date"
                       className="ui-input rb-scene-date"
                       data-size="sm"
@@ -3591,16 +3725,33 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
                       type="date"
                       value={scene.end_date || ''}
                       onChange={e => handleUpdate({ end_date: e.target.value || null })}
-                      disabled={!canWrite}
+                      disabled={!canItems}
                       aria-label="End date"
                       className="ui-input rb-scene-date"
                       data-size="sm"
                       data-empty={scene.end_date ? undefined : 'true'}
                     />
                   </div>
+                  {assigneesOn && (
+                    <div className="rb-scene-prop">
+                      <FieldLabel>Assigned to</FieldLabel>
+                      <AssigneeSelect
+                        value={scene.assignee_id || null}
+                        people={people}
+                        allPeople={allPeople}
+                        onChange={id => handleUpdate({ assignee_id: id })}
+                        disabled={!canItems}
+                        reason={itemsReason}
+                        className="ui-input rb-scene-prop-select"
+                        label="Assigned to"
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
 
+              {/* The company's tags on the scene are the entity gate's
+                  (moth_can_write_target is can_write_project). */}
               <ItemTags ref={sceneLinks.tagsRef} getAdapter={sceneLinks.getAdapter} kind="scene" id={scene.id} canChange={canWrite} />
               {/* Description: the words in the kit's well open its textarea;
                   Save and Cancel are the kit's Buttons (W2). A changed draft
@@ -3610,7 +3761,7 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
                 <PopupDraftText label="Description" field="description" value={scene.description} emptyWords="Click to add a description..."
                   editing={editingDesc} setEditing={setEditingDesc} draft={descDraft} setDraft={setDescDraft} wordsRef={descWordsRef}
                   mention={sceneLinks.mention}
-                  onSave={v => handleUpdate({ description: v })} onAskDiscard={() => setAskDiscard('description')} readOnly={!canWrite} />
+                  onSave={v => handleUpdate({ description: v })} onAskDiscard={() => setAskDiscard('description')} readOnly={!canItems} />
               </div>
 
               {/* Notes: the same editor */}
@@ -3619,7 +3770,7 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
                 <PopupDraftText label="Notes" field="notes" value={scene.notes} emptyWords="Click to add notes..."
                   editing={editingNotes} setEditing={setEditingNotes} draft={notesDraft} setDraft={setNotesDraft} wordsRef={notesWordsRef}
                   mention={sceneLinks.mention}
-                  onSave={v => handleUpdate({ notes: v })} onAskDiscard={() => setAskDiscard('notes')} readOnly={!canWrite} />
+                  onSave={v => handleUpdate({ notes: v })} onAskDiscard={() => setAskDiscard('notes')} readOnly={!canItems} />
               </div>
               <MentionedIn links={sceneLinks.itemLinks.out} title="Links" />
               <MentionedIn links={sceneLinks.itemLinks.in} />
@@ -3681,7 +3832,7 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
                             placeholder="Add description…"
                             size="xs"
                             label={`Description for ${shot.name || 'Untitled shot'}`}
-                            readOnly={!canWrite}
+                            readOnly={!canItems}
                             onCommit={v => ctx?.updateShot?.(shot.id, { description: v })}
                           />
                         </div>
@@ -3720,7 +3871,7 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
         document.body,
       )}
       {/* P1-23: a related asset, in the Assets tab's own popup (it portals itself). */}
-      <NestedAsset ctx={ctx} assetId={nestedAssetId} thumbRevision={thumbRevision} onThumbChanged={onThumbChanged} onClose={() => setNestedAssetId(null)} canWrite={canWrite} />
+      <NestedAsset ctx={ctx} assetId={nestedAssetId} thumbRevision={thumbRevision} onThumbChanged={onThumbChanged} onClose={() => setNestedAssetId(null)} canItems={canItems} itemsReason={itemsReason} canWrite={canWrite} />
       {/* D21's questions, over the window (useEntityWindow). */}
       {questions}
     </>
@@ -3742,10 +3893,11 @@ function SceneDetailPopup({ sceneId, ctx, fps, sceneShots, assetCountByScene, ta
 // never a tab stop. The primary take stands in for an empty thumbnail as
 // before, BinPoster at the 142 × 80 it is handed; its "From primary take"
 // caption at the Label step (it was 7.5px, R3-07's floor is 11).
-// S3b step 7: as the scene popup — `canWrite` read-only fields and greyed
-// verbs for a seat that may not write shots; D21's draft question; a
-// related asset opens (P1-23); "Files (N)" once (P1-24).
-function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries, thumbRevision, onThumbChanged, onClose, onRequestDelete, canWrite = false }) {
+// S3b step 7: as the scene popup — `canItems` read-only fields for a seat
+// that may not change shots, `canWrite` Delete shot, a new task and the
+// company tags (0151's two gates); D21's draft question; a related asset
+// opens (P1-23); "Files (N)" once (P1-24); 0150's "Assigned to" in Schedule.
+function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries, thumbRevision, onThumbChanged, onClose, onRequestDelete, canWrite = false, canItems = false, itemsReason = null, people = NO_ROWS, allPeople = NO_ROWS }) {
   // S3b step 1: the shot and its scene found among EVERY row (S3a's
   // ctx.shotById / ctx.sceneById), as the scene popup finds its scene.
   const shot = ctx?.shotById?.(shotId) || null
@@ -3762,13 +3914,14 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
   // (R2-05); D21's question on a close, on Escape in a changed box and on an
   // exit that would take the window away (S3b-05, S3b-08: the task form's
   // typed work counts); the opener, handed to a delete asked from here; the
-  // thumbnail's two writers.
+  // thumbnail's two writers. 0151: the items gate, as the scene window's;
+  // its Delete through `deleteShot`, which the entity gate refuses first.
   const {
     editingDesc, setEditingDesc, editingNotes, setEditingNotes, descDraft, setDescDraft, notesDraft, setNotesDraft,
     descWordsRef, notesWordsRef, nestedTaskId, setNestedTaskId, nestedAssetId, setNestedAssetId,
     setTaskDirty, setAskDiscard, requestClose, handleUpdate, handleSetThumbnail, handleClearThumbnail, requestDelete, questions,
   } = useEntityWindow({
-    row: shot, kind: 'shot', update: (patch) => ctx?.updateShot?.(shot.id, patch), canWrite, onClose, onRequestDelete,
+    row: shot, kind: 'shot', update: (patch) => ctx?.updateShot?.(shot.id, patch), canWrite: canItems, onClose, onRequestDelete,
     deleteTarget: (row, opener) => ({ type: 'shot', id: row.id, name: row.name || 'Untitled', returnTo: opener }),
     onThumbChanged, taskOpen: showCreateTask, say: 'shot',
   })
@@ -3778,6 +3931,9 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
   const name = shot.name || 'Untitled shot'
   const status = shot.status || 'not_started'
   const hasThumbnail = !!shot.thumbnail_image
+  const assigneesOn = ctx?.assigneesAvailable !== false
+  // Deleting is the entity gate's (never a reviewer's): refused here first.
+  function deleteShot() { if (canWrite) requestDelete() }
 
   async function handleCreateTask(draft) {
     if (!canWrite) return
@@ -3823,7 +3979,7 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
             <>
               <GatedAction allowed={canWrite} className="rb-scene-detail-delete">
                 <Button variant="danger" Icon={Trash2} className="rb-scene-detail-delete"
-                  onClick={requestDelete}>
+                  onClick={deleteShot}>
                   Delete shot
                 </Button>
               </GatedAction>
@@ -3869,7 +4025,9 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
                 onOpenAsset={id => setNestedAssetId(id)}
                 onOpenTask={id => setNestedTaskId(id)}
                 onCreateTask={canWrite ? () => setShowCreateTask(true) : undefined}
-                canWrite={canWrite}
+                // The asset relations change the asset's shot_ids: the items gate's (0151).
+                canWrite={canItems}
+                writeReason={itemsReason}
               />
             </div>
 
@@ -3885,15 +4043,15 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
                         className="rb-scene-detail-thumb-img"
                         src={`/api/rabbit/projects/${project?.id}/shots/${shot.id}/thumbnail?r=${thumbRevision}`}
                         alt="" />
-                      {canWrite && (
+                      {canItems && (
                         <HoverActions className="rb-scene-detail-thumb-acts">
                           <IconButton size="sm" Icon={ImagePlus} className="rb-scene-detail-thumb-act" title="Change thumbnail" onClick={handleSetThumbnail} />
                           <IconButton size="sm" Icon={ImageOff} danger className="rb-scene-detail-thumb-act" title="Remove thumbnail" onClick={handleClearThumbnail} />
                         </HoverActions>
                       )}
                     </>
-                  ) : !canWrite ? (
-                    // A seat that may not write shots: the well's picture
+                  ) : !canItems ? (
+                    // A seat that may not change shots: the well's picture
                     // alone — the primary take's poster, or the glyph.
                     takeFallback ? (
                       <>
@@ -3934,7 +4092,7 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
                     value={shot.name || ''}
                     placeholder="Untitled shot"
                     label="Shot name"
-                    readOnly={!canWrite}
+                    readOnly={!canItems}
                     onCommit={v => handleUpdate({ name: v })}
                   />
                 </div>
@@ -3949,7 +4107,7 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
                     <span className="rb-scene-prop-status">
                       <StatusDot status={status} aria-hidden="true" role={undefined} aria-label={undefined} title="" />
                       <select value={status} onChange={e => handleUpdate({ status: e.target.value })}
-                        disabled={!canWrite}
+                        disabled={!canItems}
                         aria-label="Status"
                         className="ui-input rb-scene-prop-status-input"
                         data-size="sm">
@@ -3960,7 +4118,7 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
                   <div className="rb-scene-prop">
                     <FieldLabel>Type</FieldLabel>
                     <select value={shot.type || 'other'} onChange={e => handleUpdate({ type: e.target.value })}
-                      disabled={!canWrite}
+                      disabled={!canItems}
                       aria-label="Type"
                       className="ui-input rb-scene-prop-select"
                       data-size="sm">
@@ -3970,7 +4128,7 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
                   <div className="rb-scene-prop">
                     <FieldLabel>Time of day</FieldLabel>
                     <select value={shot.time_of_day || ''} onChange={e => handleUpdate({ time_of_day: e.target.value || null })}
-                      disabled={!canWrite}
+                      disabled={!canItems}
                       aria-label="Time of day"
                       className="ui-input rb-scene-prop-select"
                       data-size="sm"
@@ -3985,7 +4143,7 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
                       const n = parseInt(e.target.value, 10)
                       if (Number.isFinite(n) && n >= 0) handleUpdate({ shot_number: n })
                     }}
-                      disabled={!canWrite}
+                      disabled={!canItems}
                       aria-label="Shot number" />
                   </div>
                   <div className="rb-scene-prop">
@@ -3994,7 +4152,7 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
                       const n = parseInt(e.target.value, 10)
                       handleUpdate({ frame_count: Number.isFinite(n) && n >= 0 ? n : 0 })
                     }}
-                      disabled={!canWrite}
+                      disabled={!canItems}
                       aria-label="Frame count"
                       placeholder="0" />
                   </div>
@@ -4015,7 +4173,7 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
                   <div className="rb-scene-prop">
                     <FieldLabel>Framing</FieldLabel>
                     <select value={shot.framing || ''} onChange={e => handleUpdate({ framing: e.target.value || null })}
-                      disabled={!canWrite}
+                      disabled={!canItems}
                       aria-label="Framing"
                       className="ui-input rb-scene-prop-select"
                       data-size="sm"
@@ -4027,7 +4185,7 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
                   <div className="rb-scene-prop rb-scene-prop-wide">
                     <FieldLabel>Camera movement</FieldLabel>
                     <select value={shot.camera_movement || ''} onChange={e => handleUpdate({ camera_movement: e.target.value || null })}
-                      disabled={!canWrite}
+                      disabled={!canItems}
                       aria-label="Camera movement"
                       className="ui-input rb-scene-prop-select"
                       data-size="sm"
@@ -4039,7 +4197,8 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
                 </div>
               </div>
 
-              {/* Schedule: the parent scene, then the two dates (R3-36) */}
+              {/* Schedule: the parent scene, then the two dates (R3-36); 0150:
+                  then who the shot is assigned to, on a row of its own. */}
               <div className="rb-scene-group">
                 <SectionTitle as="h3" className="rb-scene-section">Schedule</SectionTitle>
                 <div className="rb-scene-prop-grid">
@@ -4055,7 +4214,7 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
                       type="date"
                       value={shot.start_date || ''}
                       onChange={e => handleUpdate({ start_date: e.target.value || null })}
-                      disabled={!canWrite}
+                      disabled={!canItems}
                       aria-label="Start date"
                       className="ui-input rb-scene-date"
                       data-size="sm"
@@ -4068,16 +4227,32 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
                       type="date"
                       value={shot.end_date || ''}
                       onChange={e => handleUpdate({ end_date: e.target.value || null })}
-                      disabled={!canWrite}
+                      disabled={!canItems}
                       aria-label="End date"
                       className="ui-input rb-scene-date"
                       data-size="sm"
                       data-empty={shot.end_date ? undefined : 'true'}
                     />
                   </div>
+                  {assigneesOn && (
+                    <div className="rb-scene-prop">
+                      <FieldLabel>Assigned to</FieldLabel>
+                      <AssigneeSelect
+                        value={shot.assignee_id || null}
+                        people={people}
+                        allPeople={allPeople}
+                        onChange={id => handleUpdate({ assignee_id: id })}
+                        disabled={!canItems}
+                        reason={itemsReason}
+                        className="ui-input rb-scene-prop-select"
+                        label="Assigned to"
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
 
+              {/* The company's tags: the entity gate's, as the scene popup's. */}
               <ItemTags ref={shotLinks.tagsRef} getAdapter={shotLinks.getAdapter} kind="shot" id={shot.id} canChange={canWrite} />
               {/* Description (W2, as the scene popup's; D21) */}
               <div className="rb-scene-detail-text">
@@ -4085,7 +4260,7 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
                 <PopupDraftText label="Description" field="description" value={shot.description} emptyWords="Click to add a description..."
                   editing={editingDesc} setEditing={setEditingDesc} draft={descDraft} setDraft={setDescDraft} wordsRef={descWordsRef}
                   mention={shotLinks.mention}
-                  onSave={v => handleUpdate({ description: v })} onAskDiscard={() => setAskDiscard('description')} readOnly={!canWrite} />
+                  onSave={v => handleUpdate({ description: v })} onAskDiscard={() => setAskDiscard('description')} readOnly={!canItems} />
               </div>
 
               {/* Notes */}
@@ -4094,7 +4269,7 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
                 <PopupDraftText label="Notes" field="notes" value={shot.notes} emptyWords="Click to add notes..."
                   editing={editingNotes} setEditing={setEditingNotes} draft={notesDraft} setDraft={setNotesDraft} wordsRef={notesWordsRef}
                   mention={shotLinks.mention}
-                  onSave={v => handleUpdate({ notes: v })} onAskDiscard={() => setAskDiscard('notes')} readOnly={!canWrite} />
+                  onSave={v => handleUpdate({ notes: v })} onAskDiscard={() => setAskDiscard('notes')} readOnly={!canItems} />
               </div>
               <MentionedIn links={shotLinks.itemLinks.out} title="Links" />
               <MentionedIn links={shotLinks.itemLinks.in} />
@@ -4158,7 +4333,7 @@ function ShotDetailPopup({ shotId, ctx, takes, fps, projectMembers, roleEntries,
         document.body,
       )}
       {/* P1-23: a related asset, in the Assets tab's own popup. */}
-      <NestedAsset ctx={ctx} assetId={nestedAssetId} thumbRevision={thumbRevision} onThumbChanged={onThumbChanged} onClose={() => setNestedAssetId(null)} canWrite={canWrite} />
+      <NestedAsset ctx={ctx} assetId={nestedAssetId} thumbRevision={thumbRevision} onThumbChanged={onThumbChanged} onClose={() => setNestedAssetId(null)} canItems={canItems} itemsReason={itemsReason} canWrite={canWrite} />
       {/* D21's questions, over the window (useEntityWindow). */}
       {questions}
     </>
@@ -4386,8 +4561,12 @@ function PopupDraftText({ label, field, value, emptyWords, editing, setEditing, 
 // opens TaskDetailPopup — the asset's tasks and phase as the Assets tab
 // hands them. Nothing for an id the project no longer holds.
 // Post-overhaul S3c (S3b-09's relation pickers): the popup's seat rides
-// along, so a reviewer cannot change the asset's relations from here.
-function NestedAsset({ ctx, assetId, thumbRevision, onThumbChanged, onClose, canWrite = false }) {
+// along, so someone who may not change the asset's relations cannot from
+// here. 0151 (build 6): both of the popup's gates ride along, as the Assets
+// tab hands them — `canWrite` the entity gate, `canItems` and `itemsReason`
+// the items gate (an asset's own fields and relations are a reviewer's to
+// change; the asset popup is the Assets tab's, and decides which reads which).
+function NestedAsset({ ctx, assetId, thumbRevision, onThumbChanged, onClose, canWrite = false, canItems = false, itemsReason = null }) {
   const asset = assetId ? (ctx?.assets || []).find(a => a.id === assetId) : null
   if (!asset) return null
   return (
@@ -4399,6 +4578,8 @@ function NestedAsset({ ctx, assetId, thumbRevision, onThumbChanged, onClose, can
       thumbRevision={thumbRevision}
       onThumbChanged={onThumbChanged}
       onClose={onClose}
+      canItems={canItems}
+      itemsReason={itemsReason}
       canWrite={canWrite}
     />
   )

@@ -143,7 +143,7 @@ SELECT lives_ok(
             ARRAY['10200000-0000-0000-0000-0000000000e2']::uuid[])$$,
   'a project member makes an asset already in a level');
 
--- A REVIEWER reads them and changes nothing.
+-- A REVIEWER reads them, and since 0151 may change them (can_write_production_items).
 RESET ROLE;
 SELECT set_config('request.jwt.claims', json_build_object(
   'sub', 'cccccccc-cccc-cccc-cccc-cccccccccccc', 'role', 'authenticated',
@@ -157,11 +157,11 @@ SELECT is(
   2, 'a reviewer reads an asset''s levels');
 -- 15
 WITH u AS (
-  UPDATE public.assets SET level_ids = '{}'
+  UPDATE public.assets SET level_ids = level_ids
    WHERE id = '10200000-0000-0000-0000-0000000000a1'
    RETURNING 1)
 SELECT is((SELECT count(*)::int FROM u),
-  0,'a reviewer''s update of an asset''s levels changes nothing (assets_update: can_write_project)');
+  1,'since 0151 a reviewer''s update of an asset''s levels lands (assets_update: can_write_production_items)');
 
 -- Another workspace's ADMIN neither reads nor writes them.
 RESET ROLE;

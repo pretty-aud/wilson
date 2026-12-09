@@ -26,6 +26,8 @@ const TOOL_RESULT_CHARS = 60_000
  * request the model cannot take (measured: thirty large lists reach 1.9 MB).
  */
 export const CONVERSATION_CHARS = 600_000
+/** After the budget, a tool call of the last reply still runs for this long; later ones are not run. */
+const TOOL_GRACE_MS = 20_000
 
 export type TurnInput = {
   message: string
@@ -182,6 +184,8 @@ function clip(text: string): string {
 }
 
 export async function runTurn(who: Who, input: TurnInput, deps: TurnDeps): Promise<{ done: Done; stats: TurnStats }> {
+  // The turn's id is made here when the caller has none (contract 3.1): history and requests need it.
+  if (!isUuid(who.turn)) who.turn = crypto.randomUUID()
   const switches = deps.switches ?? ALL_OFF
   const turnIds = (input.history ?? []).map((m) => m?.turn).filter(isUuid) as string[]
   const ctx: ExecCtx = { who, db: deps.db, switches, state: newState(turnIds), now: deps.now, pipeline: deps.pipeline }
@@ -205,50 +209,60 @@ export async function runTurn(who: Who, input: TurnInput, deps: TurnDeps): Promi
   let more = false
   let error: Done['error'] = null
   let last: { content: ContentBlock[] } | null = null
-  for (;;) {
-    if (steps >= MAX_STEPS || deps.elapsedMs() > deps.budgetMs) { more = true; break }
-    if (steps > 0 && JSON.stringify(messages).length - startChars > CONVERSATION_CHARS) { more = true; break }
-    steps++
-    let reply
-    try {
-      reply = await deps.model({ system, messages, tools, maxTokens: MAX_REPLY_TOKENS })
-    } catch (err) {
-      deps.onModelFail?.()
-      if (outOfTime(err)) { more = true; break }
-      const code = modelErrorCode(err)
-      error = { code, message: TURN_ERRORS[code] }
+  // Whatever happens in the loop, even a throw, the earlier requests are used up.
+  try {
+    for (;;) {
+      if (steps >= MAX_STEPS || deps.elapsedMs() > deps.budgetMs) { more = true; break }
+      if (steps > 0 && JSON.stringify(messages).length - startChars > CONVERSATION_CHARS) { more = true; break }
+      steps++
+      let reply
+      try {
+        reply = await deps.model({ system, messages, tools, maxTokens: MAX_REPLY_TOKENS })
+      } catch (err) {
+        deps.onModelFail?.()
+        if (outOfTime(err)) { more = true; break }
+        const code = modelErrorCode(err)
+        error = { code, message: TURN_ERRORS[code] }
+        break
+      }
+      deps.onModelCall?.(reply.usage, reply.stop_reason)
+      last = reply
+      if (reply.stop_reason === 'pause_turn') {
+        // Resumed by sending the paused reply back unchanged, with no person turn after it; at most three times.
+        if (resumes++ >= MAX_RESUMES) { more = true; break }
+        messages.push({ role: 'assistant', content: reply.content })
+        continue
+      }
+      if (reply.stop_reason === 'tool_use') {
+        messages.push({ role: 'assistant', content: reply.content })
+        const results: ContentBlock[] = []
+        for (const block of reply.content.filter((b) => b.type === 'tool_use')) {
+          let out: Record<string, unknown>
+          if (deps.elapsedMs() > deps.budgetMs + TOOL_GRACE_MS) {
+            // Past the budget and its grace: the rest is not run, so the reply still ends in time.
+            more = true
+            out = { error: 'Out of time: this was not run. Say so; the person can say "continue".' }
+          } else {
+            try {
+              out = await runTool(ctx, String(block.name), block.input, { extra, turnFiles: input.fileRefs ?? [] })
+            } catch {
+              out = { error: 'That tool failed on the server. It changed nothing more. Say so, and do not retry it another way.' }
+            }
+          }
+          const ok = !('refused' in out) && !('error' in out)
+          deps.onEvent?.({ type: 'step', tool: String(block.name), ok })
+          results.push({ type: 'tool_result', tool_use_id: block.id, content: clip(JSON.stringify(out)), ...(ok ? {} : { is_error: true }) })
+        }
+        messages.push({ role: 'user', content: results })
+        continue
+      }
+      if (reply.stop_reason === 'max_tokens') more = true
+      if (reply.stop_reason === 'refusal') error = { code: 'model_refused', message: TURN_ERRORS.model_refused }
       break
     }
-    deps.onModelCall?.(reply.usage, reply.stop_reason)
-    last = reply
-    if (reply.stop_reason === 'pause_turn') {
-      // Resumed by sending the paused reply back unchanged, with no person turn after it; at most three times.
-      if (resumes++ >= MAX_RESUMES) { more = true; break }
-      messages.push({ role: 'assistant', content: reply.content })
-      continue
-    }
-    if (reply.stop_reason === 'tool_use') {
-      messages.push({ role: 'assistant', content: reply.content })
-      const results: ContentBlock[] = []
-      for (const block of reply.content.filter((b) => b.type === 'tool_use')) {
-        let out: Record<string, unknown>
-        try {
-          out = await runTool(ctx, String(block.name), block.input, { extra, turnFiles: input.fileRefs ?? [] })
-        } catch {
-          out = { error: 'That tool failed on the server. It changed nothing more. Say so, and do not retry it another way.' }
-        }
-        const ok = !('refused' in out) && !('error' in out)
-        deps.onEvent?.({ type: 'step', tool: String(block.name), ok })
-        results.push({ type: 'tool_result', tool_use_id: block.id, content: clip(JSON.stringify(out)), ...(ok ? {} : { is_error: true }) })
-      }
-      messages.push({ role: 'user', content: results })
-      continue
-    }
-    if (reply.stop_reason === 'max_tokens') more = true
-    if (reply.stop_reason === 'refusal') error = { code: 'model_refused', message: TURN_ERRORS.model_refused }
-    break
+  } finally {
+    await dropEarlierPending(ctx)
   }
-  await dropEarlierPending(ctx)
   let text = replyText(last)
   if (!text && ctx.state.changes.length) {
     text = `Done so far: ${ctx.state.changes.length} change${ctx.state.changes.length === 1 ? '' : 's'}.`

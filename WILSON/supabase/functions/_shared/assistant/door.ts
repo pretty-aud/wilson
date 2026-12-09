@@ -21,7 +21,7 @@
 import type { Who } from './who.ts'
 
 export type Row = Record<string, unknown>
-export type WhereOp = 'eq' | 'neq' | 'in' | 'is' | 'ilike' | 'gte' | 'lte' | 'lt'
+export type WhereOp = 'eq' | 'neq' | 'in' | 'is' | 'ilike' | 'gt' | 'gte' | 'lte' | 'lt'
 export type Where = [column: string, op: WhereOp, value: unknown]
 
 export interface PersonDb {
@@ -33,6 +33,8 @@ export interface PersonDb {
   update(table: string, id: string, patch: Row, returning: string[]): Promise<Row | null>
   /** false: no row removed. Only kinds whose removal is an edit (payments, links). */
   remove(table: string, id: string): Promise<boolean>
+  /** Rows removed by a filter, as the person's own rights allow; how many. Optional: a door without it removes one by one. */
+  removeWhere?(table: string, where: Where[]): Promise<number>
   rpc(fn: string, args: Record<string, unknown>): Promise<unknown>
 }
 
@@ -135,6 +137,10 @@ export function tokenDoor(who: Who, makeClient: MakeClient): PersonDb {
     async remove(table, id) {
       const rows = await answer<Row[] | null>(client.from(table).delete().eq('id', id).select('id'))
       return !!(rows && rows.length)
+    },
+    async removeWhere(table, where) {
+      const rows = await answer<Row[] | null>(applyWhere(client.from(table).delete(), where).select('id'))
+      return rows?.length ?? 0
     },
     async rpc(fn, args) {
       return await answer<unknown>(client.rpc(fn, args))

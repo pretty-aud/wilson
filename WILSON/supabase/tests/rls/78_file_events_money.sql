@@ -94,7 +94,11 @@ VALUES
    '11111111-1111-1111-1111-111111111111', 'member'),
   ('aaaa1111-0000-0000-0000-000000000001',
    'dddddddd-dddd-dddd-dddd-dddddddddddd',
-   '11111111-1111-1111-1111-111111111111', 'manager')
+   '11111111-1111-1111-1111-111111111111', 'manager'),
+  -- 0151: a project with no team is closed to company users; user_b uploads under B.
+  ('bbbb2222-0000-0000-0000-000000000001',
+   'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+   '22222222-2222-2222-2222-222222222222', 'member')
 ON CONFLICT (project_id, user_id) DO NOTHING;
 
 -- ══ 1. The shape ════════════════════════════════════════════════════════════

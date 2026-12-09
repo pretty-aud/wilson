@@ -1524,7 +1524,10 @@ describe('known Playwright strict-mode ambiguities ((a)-(c) pre-existing, (d) fr
     //    renders it.)
     expect(app).toContain("import PageSurface from './layout/PageSurface'")
     expect(CODE_BY_FILE.get('src/layout/PageSurface.jsx')).toContain("display: currentPage === id ? 'flex' : 'none'")
-    expect(app).toContain('<DashboardPage />')
+    // (The Pipeline, build 3, tells the Dashboard whether it is the page on
+    // screen; it is still drawn whatever the page, never behind `&&`.)
+    expect(app).toContain("<DashboardPage pageActive={currentPage === 'dashboard'} />")
+    expect(app).not.toMatch(/&&\s*<DashboardPage/)
     expect(app).toContain("{currentPage === 'project-files' && <ProjectFilesExplorer />}")
     // 3. DashboardPage keeps all three tabs mounted on purpose, so its profile
     //    tab is in the DOM whatever tab is selected…

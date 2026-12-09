@@ -65,8 +65,11 @@ export function useNavigateTarget(view, handler, projectId = null) {
 
 // MO2: M.O.T.H.'s "Open in R.A.B.B.I.T." (wilson:open-rabbit-item, { projectId, kind, id }): the tab each kind of
 // thing opens at, and what that tab is asked to open. A kind R.A.B.B.I.T. has no tab for opens nothing.
+// 0150 (build 6): `team` is not a thing but a place: the Projects page's list of
+// projects with no team opens a project at its Team tab this way.
 const ITEM_VIEW = Object.freeze({
   project: 'summary', phase: 'timeline', task: 'tasks', asset: 'assets', scene: 'scenes', shot: 'scenes', level: 'levels', experience: 'experiences',
+  team: 'team',
 })
 export function mothItemTarget(kind, id) {
   const view = Object.prototype.hasOwnProperty.call(ITEM_VIEW, kind) ? ITEM_VIEW[kind] : null

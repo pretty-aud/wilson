@@ -112,6 +112,16 @@ describe('My notes and the door', () => {
     expect(await api.readPageAsAdmin(P, U)).toBeNull()
     expect(queries[0]).toMatchObject({ rpc: 'personal_note_read_as_admin', args: { p_project: P, p_user: U } })
   })
+  it('the door\'s page as bytes (bytea, from 0148) or as text (before it): the same words, accents and an empty page included', async () => {
+    const words = 'Ask Zoë about the second camera.\nCafé at 9.'
+    const hex = '\\x' + [...new TextEncoder().encode(words)].map((b) => b.toString(16).padStart(2, '0')).join('')
+    const asBytes = apiWith(() => ({ data: [{ body: hex, revision: 3, updated_at: 't' }], error: null })).api
+    expect(await asBytes.readPageAsAdmin(P, U)).toMatchObject({ body: words, revision: 3 })
+    const asText = apiWith(() => ({ data: [{ body: words, revision: 3, updated_at: 't' }], error: null })).api
+    expect((await asText.readPageAsAdmin(P, U)).body).toBe(words)
+    const empty = apiWith(() => ({ data: [{ body: '\\x', revision: 1, updated_at: 't' }], error: null })).api
+    expect((await empty.readPageAsAdmin(P, U)).body).toBe('')
+  })
   it('who keeps a page: personal_note_list_for_admin, ids only', async () => {
     const { api } = apiWith(() => ({ data: [{ user_id: U, revision: 2, updated_at: 't' }], error: null }))
     expect(await api.listPagesForAdmin(P)).toEqual([{ userId: U, revision: 2, updatedAt: 't' }])
@@ -189,6 +199,26 @@ describe('the kinds of notes pages, for Recent activity', () => {
   })
 })
 
+describe('checkProjectUnchanged', () => {
+  it('reads the fields once, and lets the revert go on while each holds the change (an object in any key order)', async () => {
+    const { api, queries } = apiWith(() => ({ data: { title: 'Zenith launch', shape: { b: 2, a: 1 } }, error: null }))
+    await expect(api.checkProjectUnchanged({ id: P, expect: { title: 'Zenith launch', shape: { a: 1, b: 2 } } })).resolves.toBeUndefined()
+    expect(queries).toHaveLength(1)
+    expect(queries[0].table).toBe('projects')
+  })
+  it('a field changed since, or the row gone: refused in words, before anything is written', async () => {
+    const changed = apiWith(() => ({ data: { title: 'Zenith Q1' }, error: null }))
+    await expect(changed.api.checkProjectUnchanged({ id: P, expect: { title: 'Zenith launch' } })).rejects.toThrow('it was changed again since')
+    const gone = apiWith(() => ({ data: null, error: null }))
+    await expect(gone.api.checkProjectUnchanged({ id: P, expect: { title: 'Zenith launch' } })).rejects.toThrow('it was changed again since')
+  })
+  it('a column name that is not one is never sent', async () => {
+    const { api, queries } = apiWith(() => ({ data: {}, error: null }))
+    await expect(api.checkProjectUnchanged({ id: P, expect: { 'title,owner:users(*)': 'x' } })).rejects.toThrow('it was changed again since')
+    expect(queries).toHaveLength(0)
+  })
+})
+
 describe('runRevert', () => {
   it('a field: an update of that row, only while it still holds the change; nothing came back is said in words', async () => {
     const { api, queries } = apiWith(() => ({ data: [], error: null }))
@@ -212,6 +242,34 @@ describe('runRevert', () => {
     await expect(dup('project_payments')).rejects.toThrow('It is already back.')
     const absent = apiWith(() => ({ data: null, error: { code: 'PGRST202', message: 'no function' } })).api
     await expect(absent.runRevert({ kind: 'client', fn: 'client_trash', id: C })).rejects.toThrow('This change cannot be taken back on this server yet.')
+  })
+  it('a unique rule refusing: a client\'s name taken, or a payment\'s details, each in its own words', async () => {
+    const dup = (plan) => apiWith(() => ({ data: null, error: { code: '23505', message: 'dup' } })).api.runRevert(plan)
+    await expect(dup({ kind: 'patch', table: 'clients', id: C, patch: { name: 'Acme' }, expect: { name: 'Acme Films' } })).rejects.toThrow('Another client already has that name.')
+    await expect(dup({ kind: 'client', fn: 'client_restore', id: C })).rejects.toThrow('Another client already has that name.')
+    await expect(dup({ kind: 'patch', table: 'project_payments', id: 'r1', patch: { amount: 1 }, expect: { amount: 2 } })).rejects.toThrow('It cannot be put back: something else now has the same details.')
+  })
+  it('a plan\'s own refusal is said when no row holds the change', async () => {
+    const { api } = apiWith(() => ({ data: [], error: null }))
+    await expect(api.runRevert({ kind: 'project-sales', id: P, patch: { client_name: 'Acme' }, expect: { client_name: 'Acme Films', client_id: null }, refusal: 'Its own words.' }))
+      .rejects.toThrow('Its own words.')
+  })
+  it('a notes save refused with no page in its answer: the page is read again, never merged into nothing', async () => {
+    let reads = 0
+    const bodies = []
+    const { api } = apiWith((q) => {
+      if (q.table === 'project_notes') {
+        reads++
+        return { data: { project_id: P, kind: 'shared', body: reads === 1 ? 'a\nX\nb' : 'top\n\na\nX\nb', revision: reads === 1 ? 1 : 2 }, error: null }
+      }
+      if (q.rpc === 'note_save') {
+        bodies.push([q.args.p_body, q.args.p_base_revision])
+        return bodies.length === 1 ? { data: { saved: false, revision: 2 }, error: null } : { data: { saved: true, body: q.args.p_body, revision: 3 }, error: null }
+      }
+      return { data: null, error: null }
+    })
+    await expect(api.runRevert({ kind: 'notes', table: 'project_notes', id: 'n1', before: 'a\nb', after: 'a\nX\nb' })).resolves.toEqual({ changed: true })
+    expect(bodies).toEqual([['a\nb', 1], ['top\n\na\nb', 2]])
   })
   it('a removed row made again keeps its id; one already back says so', async () => {
     const { api, queries } = apiWith(() => ({ data: null, error: { code: '23505', message: 'duplicate' } }))

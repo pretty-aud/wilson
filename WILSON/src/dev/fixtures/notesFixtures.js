@@ -39,8 +39,11 @@ export function createNotesFixtures({ userId, appRole, projectId, workspaceId, m
     history,
     recent: history,
   })
-  store.otherSaves('project', projectId, 'shared', 'Kickoff went well.\n\nThe client wants the rough cut by **Friday**.', first?.user_id)
-  store.otherSaves('project', projectId, 'memory', '2026-12-09: the rough cut is due Friday; the grade follows.', null)
+  const shared = store.otherSaves('project', projectId, 'shared', 'Kickoff went well.\n\nThe client wants the rough cut by **Friday**.', first?.user_id)
+  const memory = store.otherSaves('project', projectId, 'memory', '2026-12-09: the rough cut is due Friday; the grade follows.', null)
+  // The history names the pages by the ids the store gave them.
+  history[0].entity_id = shared.id
+  history[2].entity_id = memory.id
   if (first) store.ownPage(projectId, first.user_id, 'Ask about the second camera for the night shoot.')
   store.otherSaves('company', workspaceId, 'shared', 'We bid in the project\'s own currency. Rates are in the rate card.', second?.user_id)
   return store

@@ -9,7 +9,7 @@
 // a fraction or a word never leaves this control.
 // =============================================================================
 
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import Select from '../../ui/Select'
 import Input from '../../ui/Input'
 import { QUIET_DAYS_MIN, QUIET_DAYS_MAX, validQuietDays } from '../../cloud/assistantSettingsApi'
@@ -22,11 +22,14 @@ const PRESETS = [
 ]
 const isPreset = (n) => PRESETS.some((p) => p.value === String(n))
 
-export function QuietDaysControl({ value, onChange, disabled = false }) {
+// `saved`: what the server last answered, when the caller knows it. A number that differs from it is
+// sent, even when it equals a `value` that has gone stale (a change made elsewhere since).
+export function QuietDaysControl({ value, saved, onChange, disabled = false }) {
   const [custom, setCustom] = useState(() => !isPreset(value))
   const [draft, setDraft] = useState(String(value ?? ''))
   const [problem, setProblem] = useState(null)
   const hintId = useId()
+  const base = saved ?? value
 
   // A value saved elsewhere (or put back after a refusal) shows here.
   useEffect(() => {
@@ -34,12 +37,29 @@ export function QuietDaysControl({ value, onChange, disabled = false }) {
     if (!isPreset(value)) setCustom(true)
   }, [value])
 
+  // Escape in a field with an unsaved edit reverts the field and goes no further: a Popover around this
+  // control hears Escape in the capture phase at the document, before the field, and would close first.
+  // Marked handled here, at the window (earlier still), the Popover leaves it; the field then reverts.
+  const field = useRef(null)
+  const dirty = useRef(false)
+  dirty.current = custom && draft !== String(value ?? '')
+  useEffect(() => {
+    const key = (e) => {
+      if (e.key === 'Escape' && dirty.current && field.current && e.target === field.current) {
+        e.preventDefault()
+        setProblem(null)
+      }
+    }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  }, [])
+
   function choose(v) {
     setProblem(null)
     if (v === 'custom') { setCustom(true); return }
     setCustom(false)
     const n = Number(v)
-    if (n !== value) onChange?.(n)
+    if (n !== base) onChange?.(n)
   }
 
   function commit() {
@@ -50,7 +70,7 @@ export function QuietDaysControl({ value, onChange, disabled = false }) {
       return
     }
     setProblem(null)
-    if (n !== value) onChange?.(n)
+    if (n !== base) onChange?.(n)
   }
 
   return (
@@ -64,6 +84,7 @@ export function QuietDaysControl({ value, onChange, disabled = false }) {
       />
       {custom && (
         <Input
+          ref={field}
           value={draft}
           onChange={setDraft}
           onCommit={commit}

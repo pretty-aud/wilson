@@ -143,9 +143,13 @@ function PillChoices({ label, value, options, clearLabel, create, footer, loadin
     if (row.kind === 'create') onCreate(search.trim())
     else onChoose(row.value)
   }
+  // Enter in the search box takes the first row only once something is
+  // typed (that row is drawn as the one Enter takes). With nothing typed it
+  // does nothing: the first row may be the clear row, and an Enter that
+  // opened the card must not unlink a client or drop a stage.
   function onSearchKey(e) {
     if (e.key === 'ArrowDown' && rows.length) { e.preventDefault(); moveTo(at) }
-    else if (e.key === 'Enter' && rows.length) { e.preventDefault(); pick(rows[at]) }
+    else if (e.key === 'Enter') { e.preventDefault(); if (q && rows.length) pick(rows[at]) }
   }
   function onRowKey(e, i) {
     if (e.key === 'ArrowDown') { e.preventDefault(); moveTo(i + 1) }
@@ -189,6 +193,7 @@ function PillChoices({ label, value, options, clearLabel, create, footer, loadin
               className="pipe-pick-row"
               data-kind={row.kind}
               data-tone={row.tone || undefined}
+              data-enter={q && i === at ? 'true' : undefined}
               onClick={() => { setActive(i); pick(row) }}
               onKeyDown={(e) => onRowKey(e, i)}
             >

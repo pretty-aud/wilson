@@ -593,15 +593,20 @@ describe('S3c step 4: the first change asks once (D13), and the draft takes ever
     expect(screen.getByRole('dialog', { name: 'Discard changes?' }).querySelector('.ui-dialog-body').textContent).toMatch(/The new shot they added to the list, “PROJ_SC001_SH0021”, stays there\.$/)
   })
 
-  it('a reviewer changes edits but not shots: New shot is greyed, "members only"; a seat without list writes gets no edit actions', () => {
+  // 0151 (build 6): making a shot is project.items.write, which every seat
+  // has — a reviewer too (it was "members only" while it was the entity
+  // write). The control: no seat on the team, no edit actions at all.
+  it('a reviewer changes edits AND makes shots (0151): New shot is live and makes the real shot; a seat without list writes gets no edit actions', async () => {
     perms.current = { role: 'user', ready: true, can: () => false, userId: 'u-1' }
     draftPage({ adapterMode: 'supabase', myProjectRole: 'reviewer', projectIsStaffed: true })
     pickEdit('edit-1')
     rowMenu('The climb', 1)
-    expect(menuItem('New shot').disabled).toBe(true)
-    expect(menuItem('New shot').textContent).toContain('members only')
+    expect(menuItem('New shot').disabled).toBe(false)
+    expect(menuItem('New shot').textContent).not.toMatch(/members only|no seat/)
     expect(menuItem('Duplicate in edit').disabled).toBe(false)
-    fireEvent.keyDown(document, { key: 'Escape' })
+    await act(async () => { fireEvent.click(menuItem('New shot')) })
+    expect(log.addShot).toHaveLength(1)
+    expect(log.addShot[0][0]).toMatchObject({ scene_id: 'sc2', status: 'not_started' })
     cleanup()
     draftPage({ adapterMode: 'supabase', myProjectRole: null, projectIsStaffed: true })
     pickEdit('edit-1')
@@ -1520,15 +1525,26 @@ describe('FX1: the cut\'s frame count is the number field', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Increase Frames for The cold lamp (cut 5)' }))
     expect(ctx.updateShot).toHaveBeenLastCalledWith('sh2', { frame_count: 1 })
   })
-  it('a reviewer\'s cut has disabled fields with no chevrons, the six-digit count still capped; a change that reaches one (jsdom fires it) writes nothing', () => {
+  // 0151 (build 6): a shot's frames are a change to the shot, the items gate's
+  // — a reviewer's cut is live; only someone with no seat on the team gets
+  // the disabled fields.
+  it('a seat that may not change shots has a cut of disabled fields with no chevrons, the six-digit count still capped; a change that reaches one (jsdom fires it) writes nothing', () => {
     perms.current = { role: 'user', ready: true, can: () => false, userId: 'u-1' }
-    const { ctx } = page({ shots: BIG(), adapterMode: 'supabase', myProjectRole: 'reviewer', projectIsStaffed: true })
+    const { ctx } = page({ shots: BIG(), adapterMode: 'supabase', myProjectRole: null, projectIsStaffed: true })
     pickEdit('edit-1')
     const el = screen.getByRole('spinbutton', { name: 'Frames for The climb (cut 1)' })
     expect([el.disabled, shownBy(el)]).toEqual([true, '12345…'])
     expect(screen.queryByRole('button', { name: 'Increase Frames for The climb (cut 1)' })).toBeNull()
     fireEvent.change(el, { target: { value: '12' } })
     expect(ctx.updateShot).not.toHaveBeenCalled()
+  })
+  it('CONTROL (0151): a reviewer\'s cut is live — its frames step and write', () => {
+    perms.current = { role: 'user', ready: true, can: () => false, userId: 'u-1' }
+    const { ctx } = page({ adapterMode: 'supabase', myProjectRole: 'reviewer', projectIsStaffed: true })
+    pickEdit('edit-1')
+    expect(screen.getByRole('spinbutton', { name: 'Frames for The climb (cut 1)' }).disabled).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Increase Frames for The climb (cut 1)' }))
+    expect(ctx.updateShot).toHaveBeenLastCalledWith('sh3', { frame_count: 101 })
   })
 })
 

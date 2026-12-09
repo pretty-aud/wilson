@@ -49,7 +49,8 @@ export function validQuietDays(n) {
   return Number.isInteger(n) && n >= QUIET_DAYS_MIN && n <= QUIET_DAYS_MAX
 }
 
-const MISSING = new Set(['42P01', 'PGRST205', 'PGRST204'])
+// The table, or a column of it, is not on this server yet (42703: a newer column).
+const MISSING = new Set(['42P01', 'PGRST205', 'PGRST204', '42703'])
 export const NOT_ON_SERVER = 'The assistant’s settings are not on this server yet.'
 const REFUSED = 'Only an admin of this company can change the assistant’s settings.'
 const STEP_UP = 'This change needs a fresh sign-in with your authenticator code. Sign out and back in, then try again.'

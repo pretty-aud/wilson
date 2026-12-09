@@ -164,8 +164,9 @@ function PickerSearch({ value, onChange, placeholder, label }) {
 //   onOpenTask     — (taskId) => void — click a task row
 //   onCreateTask   — () => void — click "+" to create a new task
 //   canWrite       — post-overhaul S3c (S3b-01): whether this seat may change
-//                    an asset's relations (project.entity.write). A reviewer
-//                    sees "Add asset relation" and each remove greyed with
+//                    an asset's relations (since 0151, project.items.write:
+//                    a reviewer may; a seat without it, or a company user on
+//                    a project with no team, sees "Add asset relation" and each remove greyed with
 //                    `writeReason`, and the two funnels refuse. Open by
 //                    default for the callers that do not gate (the Level and
 //                    Experience popups).

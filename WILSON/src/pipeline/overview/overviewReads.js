@@ -1,11 +1,8 @@
 // =============================================================================
 // The Overview's own reads: what the Pipeline's Overview needs beyond the
-// deals and payments that src/pipeline/data/ reads for every Pipeline screen.
+// deals, payments and manager seats that src/pipeline/data/ reads for every
+// Pipeline screen.
 //
-//   managesAnyProject(userId)   whether the person holds the manager seat on
-//                               a project they can open. The roster, no money:
-//                               a company manager who manages nothing is
-//                               asked for no money at all.
 //   lastActivity(projectIds)    each project's last-change time, from the
 //                               database's project_last_activity (the money
 //                               rule decides which projects answer).
@@ -36,8 +33,8 @@ const ABSENT_CODES = new Set(['42P01', 'PGRST205', 'PGRST202', '42883', '42703',
 
 // project_last_activity takes at most 500 projects a call.
 export const LAST_ACTIVITY_BATCH = 500
-// A list of ids rides in the address of a read: 200 keep it well under what a gateway takes.
-export const IDS_PER_READ = 200
+// A list of ids rides in the address of a read: 100 uuids make about 3,900 characters, well under the 8,000 at which the client warns.
+export const IDS_PER_READ = 100
 
 /** The distinct ids, in batches of at most `size`. */
 function batchesOf(ids, size) {
@@ -74,18 +71,6 @@ async function answer(query, what, verb = 'read') {
 
 export function createOverviewReads(getClient = () => supabase, settings = { loadAssistantSettings, saveAssistantSettings }) {
   return {
-    // A personal space is never a project of the Pipeline, though its owner
-    // holds its manager seat (can_open_pipeline leaves it out the same way).
-    async managesAnyProject(userId) {
-      if (!userId) return false
-      const rows = await answer(
-        getClient().from('project_members').select('project_id, projects!inner(id)')
-          .eq('user_id', userId).eq('project_role', 'manager').is('projects.personal_owner_id', null).limit(1),
-        'Your projects',
-      )
-      return Array.isArray(rows) && rows.length > 0
-    },
-
     async lastActivity(projectIds) {
       const answers = await Promise.all(batchesOf(projectIds, LAST_ACTIVITY_BATCH).map((p_projects) =>
         answer(getClient().rpc('project_last_activity', { p_projects }), 'When projects last changed')))

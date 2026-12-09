@@ -20,7 +20,7 @@ vi.mock('../notes/RecentActivity', () => ({ RecentActivity: () => null }))
 vi.mock('./overviewReads', async (real) => ({
   ...(await real()),
   overviewReads: {
-    managesAnyProject: async () => true, myOpenReminders: async () => [], quietDays: async () => 14, latestBrief: async () => null,
+    myOpenReminders: async () => [], quietDays: async () => 14, latestBrief: async () => null,
     lastActivity: async () => [], nextStepsFor: async () => [], setReminderDone: async () => ({}), saveQuietDays: async (ws, d) => d,
   },
 }))

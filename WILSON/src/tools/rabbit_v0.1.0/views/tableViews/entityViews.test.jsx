@@ -12,12 +12,19 @@ import { render, screen, cleanup, act, waitFor, fireEvent, within } from '@testi
 import { mountRabbit } from '../../state/mountRabbit'
 import { _resetOverlaysForTests } from '../../../../ui/overlay'
 import { ToastProvider } from '../../../../ui/Toast'
+import { entityDescription, entityTableColumns } from './entityTableView'
+import { applyViewFilters, applyViewSorts } from './viewScreenModel'
 
-const holder = vi.hoisted(() => ({ adapter: null, projectId: null }))
+// `mode` (build 6): the backend the provider runs as — the cloud, or the
+// desktop's Local Server, which has no roles (useProjectAccess's `noRoles`).
+const holder = vi.hoisted(() => ({ adapter: null, projectId: null, mode: 'supabase' }))
 // `canWrite` is the seat as a flag (VW1e's tests). `real` (R1, 2026-10-27):
 // a person on the roster, { role, userId } — the session's user the provider
 // reads its seat from, and the real matrix deciding (the write gate's tests).
 const seat = vi.hoisted(() => ({ canWrite: true, real: null }))
+// Build 6: the company's roster, as the roster hook hands it ({ id, name }):
+// who the Assigned to picker offers (useAssignablePeople) and who changed a view.
+const roster = vi.hoisted(() => ({ members: [] }))
 vi.setConfig({ testTimeout: 20_000 })
 
 vi.mock('../../adapters', () => ({
@@ -36,8 +43,9 @@ vi.mock('../../../../cloud/auth/supabaseClient', () => ({
   hydrateSupabase: async () => {},
 }))
 vi.mock('../../../../lib/localData', () => ({
-  hasLocalServer: () => false,
-  loadOtterSettings: async () => ({ rabbit: { adapterMode: 'supabase', activeProjectId: holder.projectId } }),
+  // The provider runs as the Local Server only where one answers (the desktop).
+  hasLocalServer: () => holder.mode === 'local_server',
+  loadOtterSettings: async () => ({ rabbit: { adapterMode: holder.mode, activeProjectId: holder.projectId } }),
   saveOtterSettings: async () => {},
 }))
 vi.mock('../../../../dev/devFixtures', async (importOriginal) => ({ ...(await importOriginal()), devFixtures: () => null }))
@@ -58,7 +66,7 @@ vi.mock('../../../../permissions/projectRoleMatrix', async (importOriginal) => {
   }
 })
 vi.mock('../../../../components/TeamMembers/useRosterMembers', () => ({
-  useRosterMembers: () => ({ members: [], mode: 'supabase' }),
+  useRosterMembers: () => ({ members: roster.members, mode: holder.mode }),
 }))
 
 const { buildDevFixtures } = await import('../../../../dev/fixtures/install')
@@ -89,7 +97,7 @@ const bands = () => [...document.querySelectorAll('.rb-ent-group-label')].map(n 
 const levelsOf = (n) => fx.store.assets.find(a => a.id === fid('asset', n)).level_ids || []
 const groupEl = (label) => [...document.querySelectorAll('.rb-ent-group')].find(g => g.querySelector('.rb-ent-group-label')?.textContent === label)
 
-beforeEach(() => { fx = buildDevFixtures({ variant: 'game' }); seat.canWrite = true; seat.real = null })
+beforeEach(() => { fx = buildDevFixtures({ variant: 'game' }); seat.canWrite = true; seat.real = null; holder.mode = 'supabase'; roster.members = [] })
 afterEach(() => { cleanup(); _resetOverlaysForTests(); ctx = null; fx = null; localStorage.clear(); vi.restoreAllMocks() })
 
 describe('Levels grouped by asset (her Q-M3; §4.11)', () => {
@@ -249,20 +257,36 @@ describe('code review round 2', () => {
 // =============================================================================
 // R1 (2026-10-27, night 2): the write gate — docs/OUTSTANDING.md's "Levels and
 // Experiences have no write gate". The seat is the roster's, as the provider
-// reads it (the session's user on the fixtures' roster: Dev Patel, the
-// reviewer; Priya Raman, a member), decided by the real matrix. A seat that
-// cannot write sees New, every row's Delete, the rename, the status and the
-// description greyed with the reason, as Scenes and Shots draw them (Session
-// 29: a button in GatedAction, a cell's words plain, a select disabled), in
-// the item's window as on the page; and the provider's deleteLevel is never
-// reached, however the Delete is pressed (jsdom does not honour `inert`, so a
-// click here reaches the greyed button: what stops it is the funnel's check).
+// reads it (the session's user on the fixtures' roster: MEMBER_ID.dev holds
+// its reviewer seat, MEMBER_ID.priya a member's), decided by the real matrix
+// through useProjectAccess. A control a seat may not use is greyed with the
+// reason, as Scenes and Shots draw them (Session 29: a button in GatedAction,
+// a cell's words plain, a select disabled), in the item's window as on the
+// page; and the provider's deleteLevel is never reached, however the Delete
+// is pressed (jsdom does not honour `inert`, so a click here reaches the
+// greyed button: what stops it is the funnel's check).
+// Build 6 (0150/0151) split the gate in two, as the database does: creating
+// and changing a level or an experience is project.items.write, which a
+// REVIEWER seat holds (can_write_production_items); every delete stays
+// project.entity.write (can_write_project). So a reviewer creates, renames
+// and re-statuses, and sees every Delete greyed with the delete's reason. A
+// company user with no seat on a project with NO team (0151) is refused both,
+// in the no-team sentence; on the desktop's Local Server (no roles) the same
+// person on the same project writes everything.
 // CONTROL: a member writes, every control live.
 // =============================================================================
+const greyed = (el) => el.closest('[aria-disabled="true"]')?.getAttribute('title') ?? null
+const rowOf = (name) => screen.getByText(name, { selector: '.rb-ent-cell-text' }).closest('tr')
+const storedLevel = (name) => fx.store.levels.find(l => l.name === name)
+// The matrix's two sentences (projectRoleMatrix.js, 509b8f1d): a reviewer's
+// refusal of project.entity.write, and 0151's no-team refusal of every write.
+const REVIEWER_DELETE = 'Reviewers can create and change assets, scenes, shots, levels and experiences, work on their own tasks, and build shot lists and edits, but cannot delete them or change the project, its phases, milestones, budget or files. Ask a project manager for a member or manager seat.'
+const NO_TEAM = 'This project has no team yet. Until an admin or company manager sets its team, only they can change it.'
+const LEVEL_NAMES = ['Harbour Approach', 'Lamp Room', 'Cliff Path', 'Café at Dusk']
+/** The fixtures' project with no team: no project_members row at all (0151). */
+const withoutTeam = () => { fx.store.projectMembers = fx.store.projectMembers.filter(m => m.project_id !== PROJECT_ID) }
+
 describe('R1: the write gate on Levels and Experiences', () => {
-  const REVIEWER = 'Reviewers can read, comment and build shot lists and edits, but cannot change scenes, shots, tasks, budgets or the project\'s other items. Ask a project manager for a member or manager seat.'
-  const greyed = (el) => el.closest('[aria-disabled="true"]')?.getAttribute('title') ?? null
-  const rowOf = (name) => screen.getByText(name, { selector: '.rb-ent-cell-text' }).closest('tr')
   let deletes = 0
   const counting = (adapter) => {
     const del = adapter.deleteLevel.bind(adapter)
@@ -271,51 +295,150 @@ describe('R1: the write gate on Levels and Experiences', () => {
   }
   beforeEach(() => { deletes = 0 })
 
-  it('a reviewer: New, every row\'s Delete, the rename, the status and the description are greyed with the reason; deleteLevel is never reached', async () => {
+  it('build 6: a reviewer (a reviewer seat, the company role user, a staffed project) creates and changes — New, the rename, the status and the description live — and sees every row\'s Delete greyed with the delete\'s reason; deleteLevel is never reached', async () => {
     seat.real = { role: 'user', userId: MEMBER_ID.dev }
     await mount(counting(fx.rabbitAdapter()))
     await waitFor(() => expect(ctx.myProjectRole).toBe('reviewer'))
-    expect(greyed(screen.getByRole('button', { name: 'New level', hidden: true }))).toBe(REVIEWER)
-    for (const name of ['Harbour Approach', 'Lamp Room', 'Cliff Path', 'Café at Dusk']) {
+    expect([seat.real.role, ctx.projectIsStaffed]).toEqual(['user', true])
+    expect(greyed(screen.getByRole('button', { name: 'New level' }))).toBeNull()
+    for (const name of LEVEL_NAMES) {
       const row = rowOf(name)
-      expect(greyed(within(row).getByRole('button', { name: `Delete ${name}`, hidden: true }))).toBe(REVIEWER)
-      // The rename and the description: the words alone, not a control.
-      expect([...row.querySelectorAll('.rb-ent-cell-text')].map(w => `${w.tagName}:${w.dataset.static}`)).toEqual(['SPAN:true', 'SPAN:true'])
-      expect(within(row).getByRole('combobox', { name: `Status for ${name}` }).disabled).toBe(true)
+      expect(greyed(within(row).getByRole('button', { name: `Delete ${name}`, hidden: true }))).toBe(REVIEWER_DELETE)
+      // The rename and the description: editable words (buttons), not plain ones.
+      expect([...row.querySelectorAll('.rb-ent-cell-text')].map(w => w.tagName)).toEqual(['BUTTON', 'BUTTON'])
+      const status = within(row).getByRole('combobox', { name: `Status for ${name}` })
+      expect([status.disabled, status.title]).toEqual([false, ''])
     }
-    // The funnel: a press that reaches the greyed Delete asks nothing and deletes nothing.
+    // A reviewer's change lands, by the provider's writer.
+    fireEvent.change(within(rowOf('Lamp Room')).getByRole('combobox', { name: 'Status for Lamp Room' }), { target: { value: 'approved' } })
+    await waitFor(() => expect(storedLevel('Lamp Room').status).toBe('approved'))
+    // New opens its window for a reviewer.
+    fireEvent.click(screen.getByRole('button', { name: 'New level' }))
+    const create = screen.getByRole('dialog', { name: 'New level' })
+    fireEvent.click(within(create).getByRole('button', { name: 'Cancel' }))
+    // The bulk bar: its Status live, its Delete greyed with the delete's reason.
+    fireEvent.click(screen.getByRole('button', { name: 'Select Lamp Room' }))
+    const bulk = document.querySelector('.rb-ent-bulk')
+    expect(greyed(within(bulk).getByRole('combobox', { name: 'Status' }))).toBeNull()
+    const bulkDelete = within(bulk).getByRole('button', { name: 'Delete', hidden: true })
+    expect(greyed(bulkDelete)).toBe(REVIEWER_DELETE)
+    // The funnels: a press that reaches a greyed Delete asks nothing and deletes nothing.
+    fireEvent.click(bulkDelete)
+    expect(screen.queryByRole('dialog', { name: 'Delete levels' })).toBeNull()
     fireEvent.click(within(rowOf('Lamp Room')).getByRole('button', { name: 'Delete Lamp Room', hidden: true }))
     expect(screen.queryByRole('dialog', { name: 'Delete level?' })).toBeNull()
     expect(deletes).toBe(0)
     expect(ctx.levels.map(l => l.name)).toContain('Lamp Room')
   })
 
-  it('a reviewer\'s window: Delete greyed with the reason; the name, description and notes plain words; the status and both dates disabled; no Add new task; deleteLevel never reached', async () => {
+  it('build 6: a reviewer\'s window — the name, description and notes editable, the status, both dates, the thumbnail and the asset relations live; the Delete greyed with the delete\'s reason, a press on it neither asks nor closes the window; no Add new task (a task is the entity gate\'s); deleteLevel never reached', async () => {
     seat.real = { role: 'user', userId: MEMBER_ID.dev }
     await mount(counting(fx.rabbitAdapter()))
     await waitFor(() => expect(ctx.myProjectRole).toBe('reviewer'))
     fireEvent.click(screen.getByRole('button', { name: 'Open Lamp Room' }))
     const dialog = screen.getByRole('dialog', { name: 'Lamp Room' })
     const del = within(dialog).getByRole('button', { name: 'Delete level', hidden: true })
-    expect(greyed(del)).toBe(REVIEWER)
-    expect(within(dialog).getByRole('combobox', { name: 'Status' }).disabled).toBe(true)
-    expect(within(dialog).getByLabelText('Start date').disabled).toBe(true)
-    expect(within(dialog).getByLabelText('Due date').disabled).toBe(true)
+    expect(greyed(del)).toBe(REVIEWER_DELETE)
+    expect(within(dialog).getByRole('combobox', { name: 'Status' }).disabled).toBe(false)
+    expect(within(dialog).getByLabelText('Start date').disabled).toBe(false)
+    expect(within(dialog).getByLabelText('Due date').disabled).toBe(false)
     const words = [...dialog.querySelectorAll('.rb-ent-prop-text')]
-    expect(words.length).toBe(3)
-    expect(words.map(w => `${w.tagName}:${w.dataset.static}`)).toEqual(['SPAN:true', 'SPAN:true', 'SPAN:true'])
+    expect(words.map(w => w.tagName)).toEqual(['BUTTON', 'BUTTON', 'BUTTON'])
+    for (const name of ['Change thumbnail', 'Remove thumbnail', 'Add asset relation']) {
+      expect(greyed(within(dialog).getByRole('button', { name })), name).toBeNull()
+    }
     expect(within(dialog).queryByRole('button', { name: 'Add new task', hidden: true })).toBeNull()
     fireEvent.click(del)
+    expect(screen.queryByRole('dialog', { name: 'Delete level?' })).toBeNull()
+    expect(screen.getByRole('dialog', { name: 'Lamp Room' })).toBe(dialog)
+    expect(deletes).toBe(0)
+    // A reviewer's change from the window lands.
+    fireEvent.change(within(dialog).getByLabelText('Start date'), { target: { value: '2026-12-01' } })
+    await waitFor(() => expect(storedLevel('Lamp Room').start_date).toBe('2026-12-01'))
+  })
+
+  // 0151: a reviewer creates a level, but a file is the project's (the files
+  // rows, the bucket and the folder ask can_write_project): the window's Add
+  // files is the entity gate's. It offered a picker whose files were then
+  // refused, one by one, after the level was made ("Level created. 2 files
+  // were not added").
+  it('build 6: a reviewer\'s New level: Add files greyed with the entity sentence, a pick refused, and the level made with no file; CONTROL: a member\'s Add files lists a pick', async () => {
+    const pick = (dialog) => fireEvent.change(dialog.querySelector('input[type="file"]'), { target: { files: [new File(['x'], 'harbour-plan.pdf')] } })
+    seat.real = { role: 'user', userId: MEMBER_ID.dev }
+    const adapter = fx.rabbitAdapter()
+    const uploads = vi.spyOn(adapter, 'uploadFile')
+    await mount(adapter)
+    await waitFor(() => expect(ctx.myProjectRole).toBe('reviewer'))
+    fireEvent.click(screen.getByRole('button', { name: 'New level' }))
+    let create = screen.getByRole('dialog', { name: 'New level' })
+    expect(greyed(within(create).getByRole('button', { name: 'Add files', hidden: true }))).toBe(REVIEWER_DELETE)
+    pick(create) // jsdom lets a change through the greyed wrapper: the handler refuses it
+    expect(create.querySelector('.rb-ent-file')).toBeNull()
+    fireEvent.change(within(create).getByRole('textbox', { name: 'Name *' }), { target: { value: 'Breakwater' } })
+    fireEvent.click(within(create).getByRole('button', { name: 'Confirm & create' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New level' })).toBeNull())
+    expect(ctx.levels.map(l => l.name)).toContain('Breakwater')
+    expect(uploads).not.toHaveBeenCalled()
+
+    cleanup(); _resetOverlaysForTests()
+    fx = buildDevFixtures({ variant: 'game' }) // the project as it was, without Breakwater
+    seat.real = { role: 'user', userId: MEMBER_ID.priya }
+    await mount(fx.rabbitAdapter())
+    await waitFor(() => expect(ctx.myProjectRole).toBe('member'))
+    fireEvent.click(screen.getByRole('button', { name: 'New level' }))
+    create = screen.getByRole('dialog', { name: 'New level' })
+    expect(greyed(within(create).getByRole('button', { name: 'Add files' }))).toBeNull()
+    pick(create)
+    expect([...create.querySelectorAll('.rb-ent-file-name')].map(n => n.textContent)).toEqual(['harbour-plan.pdf'])
+  })
+
+  it('Experiences, the same page: a reviewer\'s New experience is live and a Delete greyed with the delete\'s reason', async () => {
+    seat.real = { role: 'user', userId: MEMBER_ID.dev }
+    await mount(fx.rabbitAdapter(), ExperiencesView, 3)
+    await waitFor(() => expect(ctx.myProjectRole).toBe('reviewer'))
+    expect(greyed(screen.getByRole('button', { name: 'New experience' }))).toBeNull()
+    expect(greyed(within(rowOf('The Storm')).getByRole('button', { name: 'Delete The Storm', hidden: true }))).toBe(REVIEWER_DELETE)
+  })
+
+  it('0151: a company user with no seat, on a project with no team, sees New greyed with the no-team sentence, and every other write control with it; New and Delete reach nothing', async () => {
+    withoutTeam()
+    seat.real = { role: 'user', userId: MEMBER_ID.priya }
+    await mount(counting(fx.rabbitAdapter()))
+    await waitFor(() => expect(ctx.projectRosterReady).toBe(true))
+    expect([ctx.projectIsStaffed, ctx.myProjectRole]).toEqual([false, null])
+    const newLevel = screen.getByRole('button', { name: 'New level', hidden: true })
+    expect(greyed(newLevel)).toBe(NO_TEAM)
+    for (const name of LEVEL_NAMES) {
+      const row = rowOf(name)
+      expect(greyed(within(row).getByRole('button', { name: `Delete ${name}`, hidden: true }))).toBe(NO_TEAM)
+      expect([...row.querySelectorAll('.rb-ent-cell-text')].map(w => `${w.tagName}:${w.dataset.static}`)).toEqual(['SPAN:true', 'SPAN:true'])
+      const status = within(row).getByRole('combobox', { name: `Status for ${name}` })
+      expect([status.disabled, status.title]).toEqual([true, NO_TEAM])
+    }
+    fireEvent.click(newLevel)
+    expect(screen.queryByRole('dialog', { name: 'New level' })).toBeNull()
+    fireEvent.click(within(rowOf('Lamp Room')).getByRole('button', { name: 'Delete Lamp Room', hidden: true }))
     expect(screen.queryByRole('dialog', { name: 'Delete level?' })).toBeNull()
     expect(deletes).toBe(0)
   })
 
-  it('Experiences, the same page: a reviewer\'s New experience and Delete are greyed with the reason', async () => {
-    seat.real = { role: 'user', userId: MEMBER_ID.dev }
-    await mount(fx.rabbitAdapter(), ExperiencesView, 3)
-    await waitFor(() => expect(ctx.myProjectRole).toBe('reviewer'))
-    expect(greyed(screen.getByRole('button', { name: 'New experience', hidden: true }))).toBe(REVIEWER)
-    expect(greyed(within(rowOf('The Storm')).getByRole('button', { name: 'Delete The Storm', hidden: true }))).toBe(REVIEWER)
+  it('CONTROL (the desktop\'s Local Server has no roles): the same person on the same project with no team writes — New, every Delete, the rename and the status live, and the question\'s Delete reaches deleteLevel', async () => {
+    holder.mode = 'local_server'
+    withoutTeam()
+    seat.real = { role: 'user', userId: MEMBER_ID.priya }
+    await mount(counting(fx.rabbitAdapter()))
+    await waitFor(() => expect(ctx.projectRosterReady).toBe(true))
+    expect([ctx.adapterMode, ctx.projectIsStaffed]).toEqual(['local_server', false])
+    expect(greyed(screen.getByRole('button', { name: 'New level' }))).toBeNull()
+    for (const name of LEVEL_NAMES) {
+      const row = rowOf(name)
+      expect(greyed(within(row).getByRole('button', { name: `Delete ${name}` }))).toBeNull()
+      expect([...row.querySelectorAll('.rb-ent-cell-text')].map(w => w.tagName)).toEqual(['BUTTON', 'BUTTON'])
+      expect(within(row).getByRole('combobox', { name: `Status for ${name}` }).disabled).toBe(false)
+    }
+    fireEvent.click(within(rowOf('Lamp Room')).getByRole('button', { name: 'Delete Lamp Room' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete level?' })).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(deletes).toBe(1))
   })
 
   it('CONTROL: a member writes — New, Delete, the rename and the status live, and the question\'s Delete reaches deleteLevel', async () => {
@@ -330,5 +453,159 @@ describe('R1: the write gate on Levels and Experiences', () => {
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete level?' })).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(deletes).toBe(1))
     expect(ctx.levels.map(l => l.name)).not.toContain('Lamp Room')
+  })
+})
+
+// =============================================================================
+// Build 6 (0150): "Assigned to" on Levels and Experiences — one person or no
+// one, the column `assignee_id`. The picker (AssigneeSelect) offers the people
+// useAssignablePeople names (the Tasks tab's rule: on the cloud a staffed
+// project's seats, a project with no team the whole company), writes through
+// the page's own writer (updateLevel, the provider's optimistic write), and is
+// greyed by the items gate with its reason. The table can filter, sort, group
+// and show it (entityTableView.js); a backend that keeps no assignees (a cloud
+// without 0150) has none of it. The roster's names are invented here.
+// =============================================================================
+describe('Build 6: Assigned to on the Levels table', () => {
+  const SAM = MEMBER_ID.priya
+  const LEE = MEMBER_ID.dev
+  const KIM = MEMBER_ID.jonah
+  // On the company, off the project's team.
+  const DANA = fid('member', 99)
+  beforeEach(() => {
+    roster.members = [{ id: SAM, name: 'Sam' }, { id: LEE, name: 'Lee' }, { id: KIM, name: 'Kim' }, { id: DANA, name: 'Dana' }]
+  })
+  const pickerOf = (name) => within(rowOf(name)).getByRole('combobox', { name: `Assigned to for ${name}` })
+  const words = (select) => [...select.options].map(o => o.textContent)
+  // A backend that keeps no assignees, the rest the fixtures'.
+  const withoutAssignees = (base) => new Proxy(base, { get: (t, k) => (k === 'assigneesAvailable' ? () => false : Reflect.get(t, k)) })
+
+  it('a row\'s Assigned to offers the team\'s people (a staffed project) and writes assignee_id by the page\'s writer; "—" writes no one', async () => {
+    await mount()
+    expect(ctx.assigneesAvailable).toBe(true)
+    const heads = [...document.querySelectorAll('table.ui-table thead th')].map(th => th.textContent)
+    expect(heads).toEqual(['', 'Name', 'Status', 'Assigned to', 'Assets', 'Tasks', 'Description'])
+    const picker = pickerOf('Lamp Room')
+    expect(words(picker)).toEqual(['—', 'Sam', 'Lee', 'Kim'])
+    expect([picker.value, picker.disabled]).toEqual(['', false])
+    const update = vi.spyOn(ctx, 'updateLevel')
+    fireEvent.change(picker, { target: { value: LEE } })
+    expect(update).toHaveBeenCalledWith(storedLevel('Lamp Room').id, { assignee_id: LEE })
+    await waitFor(() => expect(storedLevel('Lamp Room').assignee_id).toBe(LEE))
+    expect(pickerOf('Lamp Room').value).toBe(LEE)
+    fireEvent.change(pickerOf('Lamp Room'), { target: { value: '' } })
+    await waitFor(() => expect(storedLevel('Lamp Room').assignee_id).toBeNull())
+  })
+
+  it('the window\'s Assigned to writes the same field, and a reviewer assigns (the items gate); Experiences has it too', async () => {
+    seat.real = { role: 'user', userId: LEE }
+    await mount()
+    await waitFor(() => expect(ctx.myProjectRole).toBe('reviewer'))
+    fireEvent.click(screen.getByRole('button', { name: 'Open Lamp Room' }))
+    const dialog = screen.getByRole('dialog', { name: 'Lamp Room' })
+    const picker = within(dialog).getByRole('combobox', { name: 'Assigned to' })
+    expect([picker.disabled, words(picker)]).toEqual([false, ['—', 'Sam', 'Lee', 'Kim']])
+    fireEvent.change(picker, { target: { value: KIM } })
+    await waitFor(() => expect(storedLevel('Lamp Room').assignee_id).toBe(KIM))
+    expect(pickerOf('Lamp Room').value).toBe(KIM)
+    cleanup()
+    fx = buildDevFixtures({ variant: 'game' })
+    await mount(fx.rabbitAdapter(), ExperiencesView, 3)
+    fireEvent.change(within(rowOf('The Storm')).getByRole('combobox', { name: 'Assigned to for The Storm' }), { target: { value: SAM } })
+    await waitFor(() => expect(fx.store.experiences.find(e => e.name === 'The Storm').assignee_id).toBe(SAM))
+  })
+
+  it('0151: on a project with no team the picker offers the whole company, and a company user with no seat sees it disabled with the no-team sentence; nothing is written', async () => {
+    withoutTeam()
+    seat.real = { role: 'user', userId: SAM }
+    await mount()
+    await waitFor(() => expect(ctx.projectRosterReady).toBe(true))
+    const picker = pickerOf('Lamp Room')
+    expect(words(picker)).toEqual(['—', 'Sam', 'Lee', 'Kim', 'Dana'])
+    expect([picker.disabled, picker.title]).toEqual([true, NO_TEAM])
+    const update = vi.spyOn(ctx, 'updateLevel')
+    fireEvent.change(picker, { target: { value: DANA } })
+    expect(update).not.toHaveBeenCalled()
+    expect(storedLevel('Lamp Room').assignee_id ?? null).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Open Lamp Room' }))
+    const inWindow = within(screen.getByRole('dialog', { name: 'Lamp Room' })).getByRole('combobox', { name: 'Assigned to' })
+    expect([inWindow.disabled, inWindow.title]).toEqual([true, NO_TEAM])
+  })
+
+  it('grouped by Assigned to: a band per person, A to Z by name, then Unassigned; sorted by it, the same order with the unassigned last', async () => {
+    const assign = (name, id) => { storedLevel(name).assignee_id = id }
+    assign('Harbour Approach', SAM)
+    assign('Lamp Room', LEE)
+    assign('Cliff Path', SAM)
+    await mount()
+    groupBy('assignee_id')
+    expect(bands()).toEqual(['Lee', 'Sam', 'Unassigned'])
+    expect([...document.querySelectorAll('.rb-ent-group-count')].map(n => n.textContent)).toEqual(['1', '2', '1'])
+    expect([...groupEl('Unassigned').querySelectorAll('tr.rb-ent-row')].map(r => r.querySelector('.rb-ent-cell-text').textContent)).toEqual(['Café at Dusk'])
+    groupBy('')
+    fireEvent.change(screen.getByRole('combobox', { name: 'Sort' }), { target: { value: 'assignee_id' } })
+    expect([...document.querySelectorAll('tr.rb-ent-row')].map(r => r.querySelector('.rb-ent-cell-text').textContent))
+      .toEqual(['Lamp Room', 'Harbour Approach', 'Cliff Path', 'Café at Dusk'])
+  })
+
+  it('a backend that keeps no assignees (a cloud without 0150): no column, no window field, no such sort or grouping; CONTROL: the fixtures keep them', async () => {
+    await mount(withoutAssignees(fx.rabbitAdapter()))
+    expect(ctx.assigneesAvailable).toBe(false)
+    expect([...document.querySelectorAll('table.ui-table thead th')].map(th => th.textContent)).toEqual(['', 'Name', 'Status', 'Assets', 'Tasks', 'Description'])
+    expect(screen.queryByRole('combobox', { name: /^Assigned to/ })).toBeNull()
+    const optionsOf = (menu) => [...screen.getByRole('combobox', { name: menu }).options].map(o => o.value)
+    expect(optionsOf('Group')).not.toContain('assignee_id')
+    expect(optionsOf('Sort')).not.toContain('assignee_id')
+    fireEvent.click(screen.getByRole('button', { name: 'Open Lamp Room' }))
+    expect(within(screen.getByRole('dialog', { name: 'Lamp Room' })).queryByRole('combobox', { name: 'Assigned to' })).toBeNull()
+    cleanup()
+    fx = buildDevFixtures({ variant: 'game' })
+    await mount()
+    expect(optionsOf('Group')).toContain('assignee_id')
+    expect(optionsOf('Sort')).toContain('assignee_id')
+    expect(screen.getAllByRole('combobox', { name: /^Assigned to for / })).toHaveLength(4)
+  })
+})
+
+// The description's Assigned to field (entityTableView.js), read as the views
+// engine reads it: the Tasks table's Assignee shape.
+describe('Build 6: the description\'s assignee_id field', () => {
+  const people = [{ id: 'p-lee', name: 'Lee' }, { id: 'p-dana', name: 'Dana' }, { id: 'p-sam', name: 'Sam' }]
+  const rows = [
+    { id: 'l1', name: 'One', assignee_id: 'p-sam' },
+    { id: 'l2', name: 'Two', assignee_id: null },
+    { id: 'l3', name: 'Three', assignee_id: 'p-dana' },
+    { id: 'l4', name: 'Four', assignee_id: 'p-gone' },
+    { id: 'l5', name: 'Five', assignee_id: 'p-lee' },
+  ]
+  const ids = (list) => list.map(r => r.id)
+  it('a choice: filtered, sorted, grouped and shown after Status; its options the people given; its value the row\'s one id', () => {
+    const d = entityDescription({ tableKey: 'levels', members: people })
+    expect(d.field('assignee_id')).toMatchObject({ key: 'assignee_id', label: 'Assigned to', filter: 'choice', sortable: true, groupable: true, column: true })
+    expect(d.fieldKeys).toEqual(['name', 'status', 'assignee_id', 'assets', 'tasks', 'description'])
+    expect(d.filterFields.map(f => f.key)).toEqual(['status', 'assignee_id', 'asset', 'name', 'description'])
+    expect(d.sortFields.map(f => f.key)).toContain('assignee_id')
+    expect(d.groupFields.map(f => f.key)).toEqual(['status', 'assignee_id', 'asset'])
+    expect(d.options('assignee_id')).toEqual([{ value: 'p-lee', label: 'Lee' }, { value: 'p-dana', label: 'Dana' }, { value: 'p-sam', label: 'Sam' }])
+    expect(d.filterOps(d.field('assignee_id')).map(o => o.value)).toEqual(['is', 'is_not', 'is_empty', 'is_not_empty'])
+    expect([d.valuesOf(rows[0], 'assignee_id'), d.valuesOf(rows[1], 'assignee_id')]).toEqual([['p-sam'], []])
+    // By the person's name, A to Z; no one, or someone the list does not name, after every name.
+    expect(ids(applyViewSorts(rows, [{ field: 'assignee_id', dir: 'asc' }], d))).toEqual(['l3', 'l5', 'l1', 'l2', 'l4'])
+    expect(ids(applyViewFilters(rows, [{ field: 'assignee_id', op: 'is', values: ['p-dana', 'p-lee'] }], d))).toEqual(['l3', 'l5'])
+    expect(ids(applyViewFilters(rows, [{ field: 'assignee_id', op: 'is_empty', values: [] }], d))).toEqual(['l2'])
+    expect(entityTableColumns().map(c => c.key)).toEqual(['name', 'status', 'assignee_id', 'assets', 'tasks', 'description'])
+  })
+  it('CONTROL: where the backend keeps no assignees there is no such field — no column, filter, sort, grouping or options', () => {
+    const d = entityDescription({ tableKey: 'levels', members: people, assignees: false })
+    expect(d.field('assignee_id')).toBeNull()
+    expect(d.fieldKeys).toEqual(['name', 'status', 'assets', 'tasks', 'description'])
+    expect(d.filterFields.map(f => f.key)).toEqual(['status', 'asset', 'name', 'description'])
+    expect(d.sortFields.map(f => f.key)).not.toContain('assignee_id')
+    expect(d.groupFields.map(f => f.key)).toEqual(['status', 'asset'])
+    expect(d.options('assignee_id')).toEqual([])
+    expect(entityTableColumns({ assignees: false }).map(c => c.key)).toEqual(['name', 'status', 'assets', 'tasks', 'description'])
+    // A stored sort or filter on it reads as none (the engine asks the description).
+    expect(ids(applyViewSorts(rows, [{ field: 'assignee_id', dir: 'asc' }], d))).toEqual(ids(rows))
+    expect(ids(applyViewFilters(rows, [{ field: 'assignee_id', op: 'is_empty', values: [] }], d))).toEqual(ids(rows))
   })
 })

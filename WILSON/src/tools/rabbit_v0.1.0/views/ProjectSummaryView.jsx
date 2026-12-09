@@ -14,7 +14,7 @@
 // not mutate the bundle — clicking through to a different tab
 // is how the user takes action on what they see here.
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle, Clock, DollarSign, Layers, ChevronRight, ChevronDown, FileText, Folder, Check, LayoutGrid, FolderOpen, Settings, LayoutDashboard, Film, Sparkles, Gamepad2, Plus, FolderSearch,
   NotebookPen,
@@ -39,6 +39,7 @@ import { usePermissions } from '../../../permissions/usePermissions'
 import { offlineSentence } from '../../../cloud/ConnectionLostBanner'
 import { canSeeMoneyHere, canOnProject, canSetProjectFolder, projectFolderDeniedReason } from '../../../permissions/projectRoleMatrix'
 import GatedAction from '../../../permissions/GatedAction'
+import { useProjectAccess } from '../state/useProjectAccess'
 import { formatShotCode } from '../entityNaming'
 import { loadRabbitSettings, DEFAULT_PROJECT_TYPE_TEMPLATES } from './TimelineView'
 import { formatMoney } from '../components/CurrencyDisplay'
@@ -158,6 +159,14 @@ export default function ProjectSummaryView() {
     ready: perms?.ready,
   }, 'project.settings.open')
 
+  // 0151 (build 6): the project row itself — the status below and every field
+  // of the control panel — is can_write_project's (projects_update), which a
+  // reviewer never had and a company user has nowhere on a project with no
+  // team. The panel still OPENS for them (project.settings.open keeps its
+  // no-team line, on purpose); what they may not write is greyed with the
+  // reason, and its writer refuses it, rather than snapping back unexplained.
+  const { canWrite, writeReason } = useProjectAccess()
+
   // A panel that is open when access is lost must not stay open — the same
   // rule Rabbit.jsx:96-98 applies to hidden tabs. Without this, someone
   // already inside the panel when their seat resolves keeps the whole screen
@@ -183,6 +192,9 @@ export default function ProjectSummaryView() {
   // The notes panel belongs to the project it opened for: drawn only for it
   // (below), and shut when another project opens.
   useEffect(() => { setNotesFor(null) }, [project?.id])
+  // The project loading again (chosen again from the switcher) shuts the
+  // panel: it is not drawn while loading, and is not reopened on its own.
+  useEffect(() => { if (loading) setNotesFor(null) }, [loading])
 
   const allProjects = useMemo(() => {
     return Object.values(projectsIndex).sort((a, b) => {
@@ -409,7 +421,8 @@ export default function ProjectSummaryView() {
               )}
               {/* Status + dates row */}
               <div className="flex items-center gap-3 mt-2.5">
-                <StatusDropdown status={project.status} onChange={v => ctx?.updateProject?.(project.id, { status: v })} />
+                <StatusDropdown status={project.status} allowed={canWrite} reason={writeReason}
+                  onChange={v => { if (canWrite) ctx?.updateProject?.(project.id, { status: v }) }} />
                 {project.start_date && (
                   <span className="text-caption font-mono" style={{ color: 'var(--color-ink-3)' }}>
                     {new Date(project.start_date + 'T00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
@@ -680,12 +693,31 @@ const CURRENCY_OPTIONS = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'NZD']
 const ACTUALS_MODE_OPTIONS = ['fortnightly', 'weekly', 'count']
 
 
+// 0151 (build 6): whether the panel's fields may write the project row
+// (project.entity.write ↔ projects_update's can_write_project). The panel
+// opens for a reviewer, and for a company user on a project with no team
+// (project.settings.open), and for them it is read-only: each field below
+// (the Settings* controls, through PanelGate) is greyed with the reason, and
+// `update` refuses. The Pipeline card and the folder keep their own gates.
+const PanelWrite = createContext({ allowed: true, reason: null })
+
+/** A panel field, greyed with the reason where the panel may not write (GatedAction: untouched where it may). */
+function PanelGate({ children, display = 'block' }) {
+  const { allowed, reason } = useContext(PanelWrite)
+  return <GatedAction allowed={allowed} reason={reason} display={display}>{children}</GatedAction>
+}
+
 // Exported for its render test (rabbitBudgetRender.test.jsx: the agency
 // switch's one default, F2).
 export function ProjectSettingsPanel({ project, ctx, teamMembers = [], canSeeMoney = false }) {
+  // 0151: the project row's gate (above), the open project's, as the
+  // Summary's own status takes it.
+  const { canWrite, writeReason } = useProjectAccess()
+  const panelWrite = useMemo(() => ({ allowed: canWrite, reason: writeReason }), [canWrite, writeReason])
   const update = useCallback((field, value) => {
+    if (!canWrite) return
     ctx?.updateProject?.(project.id, { [field]: value })
-  }, [ctx, project?.id])
+  }, [ctx, project?.id, canWrite])
 
   // On the cloud: the Client pill in place of the free text, and the stage
   // and the deal in their own card. The deal's money is asked of the database
@@ -700,6 +732,7 @@ export function ProjectSettingsPanel({ project, ctx, teamMembers = [], canSeeMon
   // When the project type changes, auto-apply database toggle
   // defaults from the system settings templates.
   const handleTypeChange = useCallback((newType) => {
+    if (!canWrite) return
     const settings = loadRabbitSettings()
     const tpl = settings.projectTypeTemplates?.[newType] || DEFAULT_PROJECT_TYPE_TEMPLATES[newType]
     const patch = { project_type: newType }
@@ -710,9 +743,10 @@ export function ProjectSettingsPanel({ project, ctx, teamMembers = [], canSeeMon
       if (tpl.uses_realtime_engine !== undefined) patch.uses_realtime_engine = tpl.uses_realtime_engine
     }
     ctx?.updateProject?.(project.id, patch)
-  }, [ctx, project?.id])
+  }, [ctx, project?.id, canWrite])
 
   return (
+    <PanelWrite.Provider value={panelWrite}>
     <div className="flex flex-col gap-6">
 
       {/* ── Project header + classification + dates ── */}
@@ -858,6 +892,7 @@ export function ProjectSettingsPanel({ project, ctx, teamMembers = [], canSeeMon
                 switch it is disabled while the budget is locked, so it never
                 puts a fee on a budget in production. */}
             <SettingsToggle label="Agency fees" checked={project.budget_agency_enabled} disabled={project.budget_active === true} onChange={v => {
+              if (!canWrite) return
               const fill = v ? agencyPctOnSwitchOn(project.budget_agency_pct) : null
               ctx?.updateProject?.(project.id, fill != null ? { budget_agency_enabled: v, budget_agency_pct: fill } : { budget_agency_enabled: v })
             }} />
@@ -1034,6 +1069,7 @@ export function ProjectSettingsPanel({ project, ctx, teamMembers = [], canSeeMon
 
       </div>
     </div>
+    </PanelWrite.Provider>
   )
 }
 
@@ -1109,14 +1145,17 @@ function ProjectFilesSection({ ctx, project, update }) {
               </span>
             </div>
             {/* The missing-files count that this reset used to refresh lives
-                on the Files tab now (S4a), which reads it again on arrival. */}
-            <button type="button"
-              onClick={() => { update?.('files_dir', null) }}
-              title="Files resolve from the project folder again; relink afterwards if they moved"
-              className="text-dense px-2.5 py-2 rounded-control hover:brightness-125 flex-shrink-0 transition-[filter]"
-              style={{ color: 'var(--color-ink-2)', backgroundColor: 'var(--color-paper)', border: '1px solid var(--color-rule)' }}>
-              Reset
-            </button>
+                on the Files tab now (S4a), which reads it again on arrival.
+                0151: it writes the project row, so it is the panel's gate's. */}
+            <PanelGate display="inline-flex">
+              <button type="button"
+                onClick={() => { update?.('files_dir', null) }}
+                title="Files resolve from the project folder again; relink afterwards if they moved"
+                className="text-dense px-2.5 py-2 rounded-control hover:brightness-125 flex-shrink-0 transition-[filter]"
+                style={{ color: 'var(--color-ink-2)', backgroundColor: 'var(--color-paper)', border: '1px solid var(--color-rule)' }}>
+                Reset
+              </button>
+            </PanelGate>
           </div>
         </SettingsField>
       )}
@@ -1155,7 +1194,11 @@ function SettingsField({ label, hint, children }) {
 // shape). Same click, same onChange(!checked); it now has a name, which the
 // hand-rolled one never did (V1-05 counted it among the unnamed controls).
 function SettingsToggle({ checked, onChange, label, disabled = false }) {
-  return <Switch checked={checked} onChange={onChange} aria-label={label} title={label} disabled={disabled} />
+  return (
+    <PanelGate display="inline-flex">
+      <Switch checked={checked} onChange={onChange} aria-label={label} title={label} disabled={disabled} />
+    </PanelGate>
+  )
 }
 
 /* One size (B1 restyle). The `lg` variant set the project title at Body 600
@@ -1165,56 +1208,66 @@ function SettingsToggle({ checked, onChange, label, disabled = false }) {
 // eslint-disable-next-line no-unused-vars
 function SettingsInput({ value, onChange, placeholder, size }) {
   return (
-    <input
-      type="text" value={value} onChange={e => onChange(e.target.value)}
-      onBlur={e => onChange(e.target.value.trim())}
-      placeholder={placeholder}
-      className="ui-input" data-size="md" data-surface="dark"
-    />
+    <PanelGate>
+      <input
+        type="text" value={value} onChange={e => onChange(e.target.value)}
+        onBlur={e => onChange(e.target.value.trim())}
+        placeholder={placeholder}
+        className="ui-input" data-size="md" data-surface="dark"
+      />
+    </PanelGate>
   )
 }
 
 function SettingsTextarea({ value, onChange, placeholder }) {
   return (
-    <textarea
-      value={value} onChange={e => onChange(e.target.value)}
-      onBlur={e => onChange(e.target.value.trim())}
-      placeholder={placeholder}
-      rows={2}
-      className="ui-input resize-y" data-size="md" data-surface="dark"
-    />
+    <PanelGate>
+      <textarea
+        value={value} onChange={e => onChange(e.target.value)}
+        onBlur={e => onChange(e.target.value.trim())}
+        placeholder={placeholder}
+        rows={2}
+        className="ui-input resize-y" data-size="md" data-surface="dark"
+      />
+    </PanelGate>
   )
 }
 
 function SettingsSelect({ value, options, labels, onChange, allowEmpty }) {
   return (
-    <select
-      value={value} onChange={e => onChange(e.target.value)}
-      className="ui-input" data-size="md" data-surface="dark"
-    >
-      {allowEmpty && <option value="">{allowEmpty}</option>}
-      {options.map((o, i) => <option key={o} value={o}>{labels?.[i] ?? o.replace(/_/g, ' ')}</option>)}
-    </select>
+    <PanelGate>
+      <select
+        value={value} onChange={e => onChange(e.target.value)}
+        className="ui-input" data-size="md" data-surface="dark"
+      >
+        {allowEmpty && <option value="">{allowEmpty}</option>}
+        {options.map((o, i) => <option key={o} value={o}>{labels?.[i] ?? o.replace(/_/g, ' ')}</option>)}
+      </select>
+    </PanelGate>
   )
 }
 
 function SettingsDateInput({ value, onChange }) {
   const display = value ? value.slice(0, 10) : ''
   return (
-    <input
-      type="date" value={display} onChange={e => onChange(e.target.value ? new Date(e.target.value).toISOString() : null)}
-      className="ui-input" data-size="md" data-surface="dark" style={{ colorScheme: 'dark' }}
-    />
+    <PanelGate>
+      <input
+        type="date" value={display} onChange={e => onChange(e.target.value ? new Date(e.target.value).toISOString() : null)}
+        className="ui-input" data-size="md" data-surface="dark" style={{ colorScheme: 'dark' }}
+      />
+    </PanelGate>
   )
 }
 
 function SettingsNumberInput({ value, onChange, placeholder, min, max }) {
   return (
-    <input
-      type="number" value={value} onChange={e => onChange(e.target.value)}
-      placeholder={placeholder} min={min} max={max}
-      className="ui-input" data-size="md" data-surface="dark"
-    />
+    <PanelGate>
+      <input
+        type="number" value={value} onChange={e => onChange(e.target.value)}
+        placeholder={placeholder} min={min} max={max}
+        className="ui-input" data-size="md" data-surface="dark"
+      />
+    </PanelGate>
   )
 }
 
@@ -1264,21 +1317,25 @@ function Card({ title, icon: Icon, children }) {
 
 // StatusPill was deleted here in B1's state extraction: it had no caller (review R36).
 
-function StatusDropdown({ status, onChange }) {
+// 0151: `allowed` / `reason` — the project row's gate (project.entity.write);
+// refused, the dropdown is greyed with the reason (its caller refuses too).
+function StatusDropdown({ status, onChange, allowed = false, reason = null }) {
   const current = status || 'draft'
   return (
-    <div className="rb-status-select-wrap">
-      <StatusDot status={current} />
-      <select
-        value={current}
-        onChange={e => onChange(e.target.value)}
-        className="ui-input rb-status-select appearance-none cursor-pointer" data-size="sm" data-surface="dark"
-        data-status={current}
-      >
-        {STATUS_OPTIONS.map(s => <option key={s} value={s}>{statusMeta(s).label}</option>)}
-      </select>
-      <ChevronDown className="absolute right-2 w-3.5 h-3.5 pointer-events-none" style={{ color: 'var(--color-ink-2)' }} />
-    </div>
+    <GatedAction allowed={allowed} reason={reason}>
+      <div className="rb-status-select-wrap">
+        <StatusDot status={current} />
+        <select
+          value={current}
+          onChange={e => onChange(e.target.value)}
+          className="ui-input rb-status-select appearance-none cursor-pointer" data-size="sm" data-surface="dark"
+          data-status={current}
+        >
+          {STATUS_OPTIONS.map(s => <option key={s} value={s}>{statusMeta(s).label}</option>)}
+        </select>
+        <ChevronDown className="absolute right-2 w-3.5 h-3.5 pointer-events-none" style={{ color: 'var(--color-ink-2)' }} />
+      </div>
+    </GatedAction>
   )
 }
 

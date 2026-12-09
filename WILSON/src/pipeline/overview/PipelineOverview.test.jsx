@@ -20,7 +20,7 @@
 // =============================================================================
 
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { render, cleanup, screen, within, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, cleanup, screen, within, fireEvent, waitFor, act, configure } from '@testing-library/react'
 
 const perms = vi.hoisted(() => ({ current: null }))
 const rabbit = vi.hoisted(() => ({ listeners: new Set() }))
@@ -50,9 +50,44 @@ const { pipelineOverview } = await import('../../../supabase/functions/_shared/p
 const { OVERVIEW_MONEY_READS } = await import('./overviewReads')
 const { default: PipelineOverview, OVERVIEW_KEYS } = await import('./PipelineOverview')
 
+// Every answer of the fakes goes through deliver(): tracked, so that a test can
+// wait until each one the screen asked for has arrived (answered() below), and
+// late by PLO_SLOW_MS when that is set. With PLO_SLOW_MS=1000 the file stays
+// green: no test leans on how fast an answer comes, only on the state it waits for.
+const SLOW_MS = Number(globalThis.process?.env?.PLO_SLOW_MS) || 0
+if (SLOW_MS) configure({ asyncUtilTimeout: 1000 + 8 * SLOW_MS })
+/** A live change: the hook's 400 ms settle, then a read. */
+const LIVE = { timeout: 2000 + 8 * SLOW_MS }
+const inFlight = new Set()
+function deliver(result) {
+  if (!result || typeof result.then !== 'function') return result
+  const arriving = SLOW_MS
+    ? Promise.resolve(result).then(
+      (value) => new Promise((resolve) => setTimeout(() => resolve(value), SLOW_MS)),
+      (error) => new Promise((resolve, reject) => setTimeout(() => reject(error), SLOW_MS)),
+    )
+    : result
+  inFlight.add(arriving)
+  arriving.then(() => inFlight.delete(arriving), () => inFlight.delete(arriving))
+  return arriving
+}
+/** The data module as the screen sees it: the same fake, each answer through deliver(). */
+function delivering(data) {
+  const wrapped = new Map()
+  return new Proxy(data, {
+    get(target, key) {
+      const value = target[key]
+      if (typeof value !== 'function') return value
+      if (!wrapped.has(key)) wrapped.set(key, (...args) => deliver(value.apply(target, args)))
+      return wrapped.get(key)
+    },
+  })
+}
+
 afterEach(() => {
   cleanup()
   rabbit.listeners.clear()
+  inFlight.clear()
   globalThis.localStorage?.clear()
 })
 
@@ -101,23 +136,25 @@ const LAST_CHANGES = [
   { project_id: 'video', last_change_at: '2026-12-01T12:00:00Z' },
 ]
 
-function world({ money = PROJECTS.map((p) => p.id), deals = DEALS } = {}) {
-  return createFakePipelineData({ dealAccess: money, projects: PROJECTS, deals, payments: PAYMENTS })
+function world({ money = PROJECTS.map((p) => p.id), deals = DEALS, seats = money } = {}) {
+  return createFakePipelineData({ dealAccess: money, managerSeats: seats, projects: PROJECTS, deals, payments: PAYMENTS })
 }
 
 /** A fake of the Overview's own reads: answers per method (a value, a function, or an Error to throw), and every call recorded. */
 function fakeReads(over = {}) {
   const answers = {
-    managesAnyProject: true, myOpenReminders: REMINDERS, quietDays: 14, latestBrief: null,
+    myOpenReminders: REMINDERS, quietDays: 14, latestBrief: null,
     lastActivity: LAST_CHANGES, nextStepsFor: [], setReminderDone: (id, at) => ({ id, done_at: at }), saveQuietDays: (ws, days) => days,
     ...over,
   }
   const reads = { calls: [] }
-  for (const [name, answer] of Object.entries(answers)) {
-    reads[name] = vi.fn(async (...args) => {
+  for (const [name, reply] of Object.entries(answers)) {
+    reads[name] = vi.fn((...args) => {
       reads.calls.push(name)
-      if (answer instanceof Error) throw answer
-      return typeof answer === 'function' ? answer(...args) : answer
+      return deliver((async () => {
+        if (reply instanceof Error) throw reply
+        return typeof reply === 'function' ? reply(...args) : reply
+      })())
     })
   }
   return reads
@@ -130,9 +167,10 @@ function absentError(what) {
 function show({ who = ADMIN, fake = world(), reads = fakeReads(), live = {}, shown = true, toasts = false } = {}) {
   perms.current = who
   const panels = { openProject: vi.fn(), openClient: vi.fn(), closePanel: vi.fn() }
+  const data = delivering(fake)
   const tree = (l, s) => {
     const node = (
-      <PipelineDataProvider value={fake}>
+      <PipelineDataProvider value={data}>
         <PipelinePanelsContext.Provider value={panels}>
           <PipelineLiveContext.Provider value={l}>
             <PipelineOverview shown={s} reads={reads} />
@@ -147,6 +185,23 @@ function show({ who = ADMIN, fake = world(), reads = fakeReads(), live = {}, sho
 }
 
 const settle = () => act(async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve() })
+/** A read now, with no timer: the Overview reads each time it comes back on screen. */
+const readAgain = (view) => { view.update({ shown: false }); view.update({ shown: true }) }
+/** The first read has landed. Every block draws from it; until then This week and the rest show their loading rows. */
+const loaded = () => screen.findByText('Active projects', { selector: '.ui-stat-label' })
+/** Until every answer the screen asked for has arrived and been drawn (release a held answer first). */
+async function answered() {
+  for (let quiet = 0, rounds = 0; quiet < 2 && rounds < 50; rounds += 1) {
+    const waiting = [...inFlight]
+    if (waiting.length) {
+      quiet = 0
+      await act(async () => { await Promise.allSettled(waiting) })
+    } else {
+      quiet += 1
+      await settle()
+    }
+  }
+}
 const moneyCalls = (fake) => fake.calls.filter((c) => MONEY_METHODS.includes(c.method)).map((c) => c.method)
 const ownMoneyCalls = (reads) => reads.calls.filter((m) => OVERVIEW_MONEY_READS.includes(m))
 
@@ -176,7 +231,8 @@ describe('the figures are the shared calculations\', for the same rows', () => {
 
   it('lists this week, the open bids and the next steps the calculations give', async () => {
     show()
-    const week = within(await screen.findByRole('region', { name: 'This week' }))
+    await loaded()
+    const week = within(screen.getByRole('region', { name: 'This week' }))
     const rows = week.getAllByRole('listitem').map((li) => li.textContent)
     expect(rows).toEqual([
       'Acme catalogue: Final invoice, second half due$5,000Overdue · Sat, Feb 28',
@@ -202,12 +258,13 @@ describe('the figures are the shared calculations\', for the same rows', () => {
 describe('no money request outside the money audience', () => {
   for (const [who, person] of [['a company manager who manages nothing', MANAGER], ['a basic user who manages nothing', BASIC]]) {
     it(`${who} is asked for no deal, payment, last change, next step or brief`, async () => {
-      const { fake, reads } = show({ who: person, reads: fakeReads({ managesAnyProject: false }) })
+      const { fake, reads } = show({ who: person, fake: world({ money: [], seats: [] }) })
       await screen.findByText('No projects of yours in the Pipeline')
-      await settle()
+      await answered()
       expect(moneyCalls(fake)).toEqual([])
       expect(ownMoneyCalls(reads)).toEqual([])
-      expect(reads.calls).toEqual(['managesAnyProject'])
+      expect(reads.calls).toEqual([])
+      expect(fake.calls.map((c) => c.method)).toEqual(['listMyManagerSeats'])
       expect(screen.queryByText(/\$|€/)).toBeNull()
     })
   }
@@ -224,7 +281,7 @@ describe('no money request outside the money audience', () => {
   it('an admin is not asked whether they manage anything, and is the only one asked for the brief', async () => {
     const admin = show({ reads: fakeReads({ latestBrief: { at: '2026-12-09T14:00:00Z', text: '# Pipeline\nTwo bids are waiting on Acme.' } }) })
     await screen.findByText('Active projects', { selector: '.ui-stat-label' })
-    expect(admin.reads.calls).not.toContain('managesAnyProject')
+    expect(admin.fake.calls.map((c) => c.method)).not.toContain('listMyManagerSeats')
     expect(admin.reads.calls).toContain('latestBrief')
     expect(screen.queryByText('You see the projects you manage.')).toBeNull()
     cleanup()
@@ -285,25 +342,42 @@ describe('loading, empty, error, and not on this server yet', () => {
     expect(tile('Bid pipeline')).toEqual({ value: '$0', delta: '0 open bids' })
   })
 
-  it('says a failed read in words, keeps nothing invented on screen, and reads again on Try again', async () => {
+  it('says a failed read in its own words, never the database text, and reads again on Try again', async () => {
     const fake = world()
-    fake.refuseNext('listPipelineDeals', { code: 'XX000', message: 'The deals could not be read.' })
+    fake.refuseNext('listPipelineDeals', { code: 'XX000', message: 'TypeError: Failed to fetch <html>' })
     show({ fake })
-    expect(await screen.findByText(/The deals could not be read\./)).toBeTruthy()
+    expect(await screen.findByText('The Pipeline could not be read.')).toBeTruthy()
+    expect(screen.queryByText(/Failed to fetch|html/)).toBeNull()
     expect(screen.queryByText('Active projects', { selector: '.ui-stat-label' })).toBeNull()
+    // Try again: the failure's words go while the read runs.
+    const held = fake.hold('listPipelineDeals')
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.queryByText(/could not be read/)).toBeNull())
+    held.release()
     await screen.findByText('Active projects', { selector: '.ui-stat-label' })
-    expect(screen.queryByText(/could not be read/)).toBeNull()
   })
 
-  it('keeps the last figures when a later read fails, and says they are from the last read', async () => {
+  it('asks the person to sign in when the session has ended, in the data module\'s own words', async () => {
+    const fake = world()
+    fake.refuseNext('listPipelineDeals', { code: 'signed_out', message: 'Sign in to your workspace to see clients and deals.' })
+    show({ fake })
+    expect(await screen.findByText('Sign in to your workspace to see clients and deals.')).toBeTruthy()
+  })
+
+  it('keeps the last figures when a later read fails, says they are from the last read, and keeps saying so while a live read runs', async () => {
     const fake = world()
     const view = show({ fake })
     await screen.findByText('Active projects', { selector: '.ui-stat-label' })
     fake.refuseNext('listPipelineDeals', { code: 'XX000', message: 'The connection dropped.' })
     view.update({ live: { project_deals: 1 } })
-    expect(await screen.findByText(/The connection dropped\. The figures below are from the last read\./, {}, { timeout: 2000 })).toBeTruthy()
+    expect(await screen.findByText('The Pipeline could not be read. The figures below are from the last read.', {}, LIVE)).toBeTruthy()
     expect(tile('Bid pipeline').value).toBe('$80,000 · €50,000')
+    const held = fake.hold('listPipelineDeals')
+    view.update({ live: { project_deals: 2 } })
+    await waitFor(() => expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(3), LIVE)
+    expect(screen.getByText('The Pipeline could not be read. The figures below are from the last read.')).toBeTruthy()
+    held.release()
+    await waitFor(() => expect(screen.queryByText(/could not be read/)).toBeNull())
   })
 
   it('says the Pipeline is not on this server yet when the deals table is missing', async () => {
@@ -330,21 +404,26 @@ describe('loading, empty, error, and not on this server yet', () => {
   })
 
   it('drops the "no projects" sentence when a later read for the same person fails', async () => {
-    let manages = false
-    const fake = world()
-    const view = show({ who: MANAGER, fake, reads: fakeReads({ managesAnyProject: () => manages }) })
+    const fake = world({ seats: [] })
+    const view = show({ who: MANAGER, fake })
     await screen.findByText('No projects of yours in the Pipeline')
-    manages = true
+    fake.world.managerSeats.push('tour')
     fake.refuseNext('listPipelineDeals', { code: 'XX000', message: 'The deals could not be read.' })
     view.update({ live: { project_deals: 1 } })
-    expect(await screen.findByText(/The deals could not be read\./, {}, { timeout: 2000 })).toBeTruthy()
+    expect(await screen.findByText('The Pipeline could not be read.', {}, LIVE)).toBeTruthy()
     expect(screen.queryByText('No projects of yours in the Pipeline')).toBeNull()
+    // Nothing is drawn but the failure: no tiles, no "from the last read", and no Recent activity (which reads history).
+    expect(screen.queryByText('Active projects', { selector: '.ui-stat-label' })).toBeNull()
+    expect(screen.queryByText(/from the last read/)).toBeNull()
+    expect(screen.queryByTestId('recent-activity')).toBeNull()
+    expect(screen.queryByText('You see the projects you manage.')).toBeNull()
   })
 
   it("writes another year's date without its weekday, so it fits the column", async () => {
     const fake = createFakePipelineData({ dealAccess: ['tour'], projects: PROJECTS, deals: DEALS, payments: [pay('old', 'tour', 'Last year', 500, { due: '2025-11-30', invoiced_on: '2025-11-01' })] })
     show({ fake, reads: fakeReads({ myOpenReminders: [] }) })
-    const week = within(await screen.findByRole('region', { name: 'This week' }))
+    await loaded()
+    const week = within(screen.getByRole('region', { name: 'This week' }))
     expect(await week.findByText('Overdue · Nov 30, 2025')).toBeTruthy()
   })
 })
@@ -376,7 +455,7 @@ describe('who is asking', () => {
 describe('it reads only while shown, and again at a change', () => {
   it('reads nothing while the tab is hidden, and reads when it is shown', async () => {
     const view = show({ shown: false })
-    await settle()
+    await answered()
     expect(view.fake.calls).toEqual([])
     expect(view.reads.calls).toEqual([])
     view.update({ shown: true })
@@ -398,7 +477,7 @@ describe('it reads only while shown, and again at a change', () => {
     view.update({ live: { project_payments: 1 } })
     view.update({ live: { project_payments: 2 } })
     view.update({ live: { project_payments: 3 } })
-    await waitFor(() => expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(2), { timeout: 2000 })
+    await waitFor(() => expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(2), LIVE)
     await waitFor(() => expect(screen.getByTestId('recent-activity').getAttribute('data-refresh-key')).toBe('2'))
     await new Promise((r) => setTimeout(r, 600))
     expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(2)
@@ -419,6 +498,16 @@ describe('it reads only while shown, and again at a change', () => {
     expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(2)
   })
 
+  it('reads once when it comes back, even as the pane moves its counters at the same moment', async () => {
+    const view = show()
+    await screen.findByText('Active projects', { selector: '.ui-stat-label' })
+    view.update({ shown: false })
+    view.update({ shown: true, live: { project_deals: 1, project_payments: 1 } })
+    await waitFor(() => expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(2))
+    await new Promise((r) => setTimeout(r, 600))
+    expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(2)
+  })
+
   it('never lets an older read land over a newer one', async () => {
     const answers = []
     const data = {
@@ -429,12 +518,12 @@ describe('it reads only while shown, and again at a change', () => {
     const view = show({ fake: data })
     await waitFor(() => expect(answers.length).toBe(1))
     view.update({ live: { project_deals: 1 } })
-    await waitFor(() => expect(answers.length).toBe(2), { timeout: 2000 })
+    await waitFor(() => expect(answers.length).toBe(2), LIVE)
     const rows = (bid) => embedded().filter((d) => d.project_id === 'spot').map((d) => ({ ...d, bid_budget: bid }))
     await act(async () => { answers[1](rows(90000)) })
     await screen.findByText('$90,000', { selector: '.ui-stat-value' })
     await act(async () => { answers[0](rows(10)) })
-    await settle()
+    await answered()
     expect(tile('Bid pipeline').value).toBe('$90,000')
   })
 
@@ -442,15 +531,16 @@ describe('it reads only while shown, and again at a change', () => {
     const view = show()
     await screen.findByText('Active projects', { selector: '.ui-stat-label' })
     act(() => { for (const cb of rabbit.listeners) cb({ table: 'projects', op: 'UPDATE', record: { id: 'spot' } }) })
-    await waitFor(() => expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(2), { timeout: 2000 })
+    await waitFor(() => expect(moneyCalls(view.fake).filter((m) => m === 'listPipelineDeals').length).toBe(2), LIVE)
   })
 })
 
 describe('what a person can do from the Overview', () => {
   it('marks a reminder done at once, and Undo in the toast brings it back', async () => {
     const view = show({ toasts: true })
-    const week = within(await screen.findByRole('region', { name: 'This week' }))
-    const row = week.getByText('Call Sam at Acme about the spot').closest('li')
+    await loaded()
+    const week = within(screen.getByRole('region', { name: 'This week' }))
+    const row = (await week.findByText('Call Sam at Acme about the spot')).closest('li')
     fireEvent.click(within(row).getByRole('button', { name: 'Done' }))
     await waitFor(() => expect(week.queryByText('Call Sam at Acme about the spot')).toBeNull())
     expect(view.reads.setReminderDone).toHaveBeenCalledWith('r-call', expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/))
@@ -469,16 +559,31 @@ describe('what a person can do from the Overview', () => {
       },
     })
     const view = show({ reads })
-    const week = within(await screen.findByRole('region', { name: 'This week' }))
-    view.update({ live: { project_deals: 1 } })
-    await waitFor(() => expect(answerOld).not.toBeNull(), { timeout: 2000 })
+    await loaded()
+    const week = within(screen.getByRole('region', { name: 'This week' }))
+    readAgain(view)
+    expect(answerOld).not.toBeNull()
     const row = week.getByText('Call Sam at Acme about the spot').closest('li')
     fireEvent.click(within(row).getByRole('button', { name: 'Done' }))
     await waitFor(() => expect(week.queryByText('Call Sam at Acme about the spot')).toBeNull())
     // The read that left before Done comes back with the reminder still open: it must not reopen it.
     await act(async () => { answerOld() })
-    await settle()
+    await answered()
     expect(week.queryByText('Call Sam at Acme about the spot')).toBeNull()
+  })
+
+  it('lets go of a pressed reminder once a later read has landed: reopened elsewhere, it shows again', async () => {
+    // The database keeps listing it open (another window reopened it after the press).
+    const view = show({ reads: fakeReads({ myOpenReminders: REMINDERS }) })
+    await loaded()
+    const week = within(screen.getByRole('region', { name: 'This week' }))
+    fireEvent.click(within((await week.findByText('Call Sam at Acme about the spot')).closest('li')).getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(week.queryByText('Call Sam at Acme about the spot')).toBeNull())
+    // The write has returned; a read that starts after it lands.
+    await answered()
+    readAgain(view)
+    await answered()
+    expect(week.getByText('Call Sam at Acme about the spot')).toBeTruthy()
   })
 
   it('brings a reminder back on Undo even after a later read dropped it as done', async () => {
@@ -488,21 +593,25 @@ describe('what a person can do from the Overview', () => {
       setReminderDone: (id, at) => { done = at !== null; return { id, done_at: at } },
     })
     const view = show({ reads, toasts: true })
-    const week = within(await screen.findByRole('region', { name: 'This week' }))
-    fireEvent.click(within(week.getByText('Call Sam at Acme about the spot').closest('li')).getByRole('button', { name: 'Done' }))
+    await loaded()
+    const week = within(screen.getByRole('region', { name: 'This week' }))
+    fireEvent.click(within((await week.findByText('Call Sam at Acme about the spot')).closest('li')).getByRole('button', { name: 'Done' }))
     await waitFor(() => expect(week.queryByText('Call Sam at Acme about the spot')).toBeNull())
-    // A read after the write: the database no longer lists it.
-    view.update({ live: { project_deals: 1 } })
-    await waitFor(() => expect(view.reads.myOpenReminders).toHaveBeenCalledTimes(2), { timeout: 2000 })
-    await settle()
+    // A read after the write has returned: the database no longer lists it.
+    await answered()
+    readAgain(view)
+    expect(view.reads.myOpenReminders).toHaveBeenCalledTimes(2)
+    await answered()
+    expect(week.queryByText('Call Sam at Acme about the spot')).toBeNull()
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(week.getByText('Call Sam at Acme about the spot')).toBeTruthy())
   })
 
   it('puts a reminder back and says why when the database refuses', async () => {
     show({ reads: fakeReads({ setReminderDone: new Error('The reminder could not be changed: it is gone, or it is not yours.') }) })
-    const week = within(await screen.findByRole('region', { name: 'This week' }))
-    const row = week.getByText('Call Sam at Acme about the spot').closest('li')
+    await loaded()
+    const week = within(screen.getByRole('region', { name: 'This week' }))
+    const row = (await week.findByText('Call Sam at Acme about the spot')).closest('li')
     fireEvent.click(within(row).getByRole('button', { name: 'Done' }))
     expect(await week.findByRole('alert')).toBeTruthy()
     expect(week.getByText('The reminder could not be changed: it is gone, or it is not yours.')).toBeTruthy()
@@ -511,7 +620,8 @@ describe('what a person can do from the Overview', () => {
 
   it('opens a project\'s panel from its name, and a client\'s from a reminder about the client', async () => {
     const view = show()
-    const bids = within(await screen.findByRole('region', { name: 'Bid pipeline' }))
+    await loaded()
+    const bids = within(screen.getByRole('region', { name: 'Bid pipeline' }))
     fireEvent.click(bids.getByRole('button', { name: 'Acme spring spot' }))
     expect(view.panels.openProject).toHaveBeenCalledWith('spot')
     fireEvent.click(within(screen.getByRole('region', { name: 'This week' })).getByRole('button', { name: 'Send Zenith the treatment' }))
@@ -538,7 +648,8 @@ describe('what a person can do from the Overview', () => {
     fireEvent.change(choice, { target: { value: '30' } })
     await waitFor(() => expect(view.reads.saveQuietDays).toHaveBeenCalledWith('ws-1', 30))
     expect(await attention.findByText('No changes for 30 days or more.')).toBeTruthy()
-    expect(screen.queryByRole('dialog', { name: 'Quiet after' })).toBeNull()
+    // The popover closes once its own save has returned, a moment after the figure changes.
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Quiet after' })).toBeNull())
     expect(attention.getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Zenith promoActive99 daysSep 1'])
   })
 
@@ -562,20 +673,22 @@ describe('what a person can do from the Overview', () => {
     expect(screen.queryByRole('button', { name: 'Change' })).toBeNull()
   })
 
-  it("shows the assistant's own next steps for the projects it wrote them for, and the data's for every other", async () => {
-    show({ reads: fakeReads({ nextStepsFor: [{ project_id: 'tour', written_at: '2026-12-09T14:04:00Z', items: [{ text: 'Ask Billboard for the midpoint payment.' }] }] }) })
+  it("shows the assistant's own next steps for the projects it wrote them for, the data's for every other, and every late payment", async () => {
+    show({ reads: fakeReads({ nextStepsFor: [{ project_id: 'tour', written_at: '2026-12-09T14:04:00Z', items: [{ text: 'Ask Billboard about the next payment.' }] }] }) })
     const attention = within(await screen.findByRole('region', { name: 'Needs attention' }))
     expect(await attention.findByText('Written by WILSON where it has written them (Dec 9, 9:04 AM); the rest from your data.')).toBeTruthy()
     expect(attention.getAllByRole('listitem').map((li) => li.querySelector('.plo-step-text').textContent)).toEqual([
-      'Ask Billboard for the midpoint payment.',
-      'Chase Final invoice, second half', 'Chase Kill fee', 'Schedule the rest of the bid budget', 'Add a bid budget and an award chance',
+      'Ask Billboard about the next payment.',
+      // The tour's late Midpoint stays (it is counted on the tile); its "Invoice Final" gives way to the assistant's step.
+      'Chase Final invoice, second half', 'Chase Kill fee', 'Chase Midpoint', 'Schedule the rest of the bid budget', 'Add a bid budget and an award chance',
     ])
-    expect(attention.getByRole('tab', { name: /Next steps/ }).textContent).toContain('5')
+    expect(attention.getByRole('tab', { name: /Next steps/ }).textContent).toContain('6')
   })
 
-  it('says only "Written by WILSON" when it has written steps for every project that asks for any', async () => {
-    const written = ['catalogue', 'teaser', 'tour', 'video'].map((id) => ({ project_id: id, written_at: '2026-12-09T14:04:00Z', items: [{ text: `Look at ${id}.` }] }))
-    show({ reads: fakeReads({ nextStepsFor: written }) })
+  it('says only "Written by WILSON" when the assistant wrote for every project that asks for anything and nothing is late', async () => {
+    const fake = createFakePipelineData({ dealAccess: PROJECTS.map((p) => p.id), managerSeats: [], projects: PROJECTS, deals: DEALS, payments: [] })
+    const written = ['catalogue', 'promo', 'tour', 'video'].map((id) => ({ project_id: id, written_at: '2026-12-09T14:04:00Z', items: [{ text: `Look at ${id}.` }] }))
+    show({ fake, reads: fakeReads({ nextStepsFor: written }) })
     const attention = within(await screen.findByRole('region', { name: 'Needs attention' }))
     expect(await attention.findByText('Written by WILSON, Dec 9, 9:04 AM.')).toBeTruthy()
   })
@@ -612,6 +725,19 @@ describe('the pie', () => {
     const dated = within(await screen.findByRole('region', { name: 'Projects' }))
     await dated.findByRole('img')
     expect(dated.queryByText(/no start date/)).toBeNull()
+  })
+
+  it("shows the shared file's shares, which add up to 100: three equal slices are 34, 33 and 33", async () => {
+    const three = ['film', 'tour', 'teaser']
+    show({ fake: world({ deals: DEALS.filter((d) => three.includes(d.project_id)) }), reads: fakeReads({ myOpenReminders: [] }) })
+    const pie = within(await screen.findByRole('region', { name: 'Projects' }))
+    const shares = []
+    for (const entry of await pie.findAllByRole('listitem')) {
+      fireEvent.focus(entry)
+      shares.push(pie.getByRole('tooltip').textContent.match(/(\d+)%/)[1])
+      fireEvent.blur(entry)
+    }
+    expect(shares).toEqual(['34', '33', '33'])
   })
 
   it('opens a slice\'s popup from the key, by focus', async () => {

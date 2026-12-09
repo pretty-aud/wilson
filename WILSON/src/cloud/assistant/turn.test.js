@@ -95,15 +95,36 @@ describe('the loop', () => {
     const cut = await run(P.kim, 'x', [reply([text('half')], 'max_tokens')])
     expect(cut.done.more).toBe(true)
     expect(cut.done.text).toContain('continue')
-    let t = 0
+    // The step starts in time, its tool runs inside the grace, and no new step starts after the budget.
+    const times = [100_000, 310_000, 350_000]
+    let k = 0
     const late = await run(P.kim, 'x', [
       reply([use('t1', 'update_item', { kind: 'tasks', id: IDS.tSam, fields: { status: 'final' } })], 'tool_use'),
       reply([text('never reached')]),
-    ], { elapsedMs: () => (t += 200_000), budgetMs: 300_000 })
+    ], { elapsedMs: () => times[Math.min(k++, times.length - 1)], budgetMs: 300_000 })
     expect(late.model.requests).toHaveLength(1)
     expect(late.done.more).toBe(true)
     expect(late.done.changes).toHaveLength(1)
     expect(late.done.text).toContain('continue')
+  })
+
+  it('a tool call past the budget and its grace is not run, so the reply still ends in time', async () => {
+    const times = [100_000, 330_000, 340_000]
+    let k = 0
+    const late = await run(P.kim, 'x', [
+      reply([use('t1', 'update_item', { kind: 'tasks', id: IDS.tSam, fields: { status: 'final' } })], 'tool_use'),
+      reply([text('never reached')]),
+    ], { elapsedMs: () => times[Math.min(k++, times.length - 1)], budgetMs: 300_000 })
+    expect(late.done.changes).toHaveLength(0)
+    expect(late.done.more).toBe(true)
+    expect(world.tables.tasks.find((x) => x.id === IDS.tSam).status).not.toBe('final')
+  })
+
+  it('a turn with no id of its own gets one, so its requests and history can name it', async () => {
+    const who = whoOf(P.kim, { kind: 'app' })
+    who.turn = ''
+    const { done } = await runTurn(who, input('hello'), deps(fakeModel([reply([text('Hi.')])]), { db: personDb(world, who) }))
+    expect(done.turn).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
   })
 
   it('stops with "continue" before the conversation grows past what a model can take', async () => {

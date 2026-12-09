@@ -129,12 +129,12 @@ export default function PipelineOverview({ shown = true, reads }) {
     <div className="plo-overview">
       <ProjectRowChanges shown={shown} onChange={d.noteProjectRowChange} />
       {d.error && (
-        <Banner tone={d.absent ? 'info' : 'danger'} action={<Button size="sm" variant="secondary" onClick={d.reload}>Try again</Button>}>
+        <Banner tone={d.absent ? 'info' : 'danger'} action={<Button size="sm" variant="secondary" onClick={d.retry}>Try again</Button>}>
           {d.error}{overview ? ' The figures below are from the last read.' : ''}
         </Banner>
       )}
       {!d.error && d.missing.length > 0 && (
-        <Banner tone="warning" action={<Button size="sm" variant="secondary" onClick={d.reload}>Try again</Button>}>
+        <Banner tone="warning" action={<Button size="sm" variant="secondary" onClick={d.retry}>Try again</Button>}>
           {`Some parts could not be read: ${d.missing.join(', ')}. The rest is up to date.`}
         </Banner>
       )}
@@ -332,7 +332,8 @@ function NeedsAttention({ overview, nextSteps, lastChangesKnown, lastChangesFail
     .sort((a, b) => (titles.get(a.project_id) ?? '').localeCompare(titles.get(b.project_id) ?? ''))
   const writtenFor = new Set(written.map((row) => row.project_id))
   const writtenAt = written.reduce((latest, row) => (row.written_at && (!latest || row.written_at > latest) ? row.written_at : latest), null)
-  const fromData = (overview?.nextSteps ?? []).filter((s) => !writtenFor.has(s.project_id))
+  // A late payment is a fact, not advice: it stays listed whatever the assistant wrote.
+  const fromData = (overview?.nextSteps ?? []).filter((s) => !writtenFor.has(s.project_id) || s.kind === 'late')
   const steps = [
     ...written.flatMap((row) => row.items.filter((it) => typeof it?.text === 'string' && it.text.trim())
       .map((it, i) => ({ key: `${row.project_id}-w${i}`, project_id: row.project_id, title: titles.get(row.project_id), text: it.text.trim() }))),

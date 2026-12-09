@@ -49,24 +49,37 @@ describe('planPipelineRevert', () => {
     expect(planPipelineRevert(update, { pageKind: 'shared' }).kind).toBe('notes')
     expect(planPipelineRevert(e({ entity_type: 'client_notes', action: 'create', diff: { new: { body: 'x', kind: 'memory' } } })).kind).toBe('unsupported')
   })
-  it('a project row: R.A.B.B.I.T.\'s own revert, except its client and stage, which go straight to the row while they hold the change', () => {
-    const title = e({ entity_type: 'projects', diff: { title: { old: 'a', new: 'b' } } })
-    expect(planPipelineRevert(title)).toEqual({ kind: 'rabbit', entry: title })
-    expect(planPipelineRevert(e({ entity_type: 'projects', action: 'create', diff: { new: {} } })).kind).toBe('rabbit')
+  it('a project row: R.A.B.B.I.T.\'s own revert after its fields are read back; its client and stage straight to the row while they hold the change', () => {
+    const title = e({ entity_type: 'projects', diff: { title: { old: 'a', new: 'b' }, last_updated_at: { old: 't1', new: 't2' } } })
+    expect(planPipelineRevert(title)).toEqual({ kind: 'rabbit', entry: title, check: { id: 'r1', expect: { title: 'b' } } })
+    expect(planPipelineRevert(e({ entity_type: 'projects', action: 'create', diff: { new: {} } }))).toMatchObject({ kind: 'rabbit', check: null })
     const both = e({ entity_type: 'projects', diff: { sales_stage: { old: null, new: 'bidding' }, client_id: { old: null, new: 'c1' }, client_name: { old: 'acme', new: 'Acme' }, end_date: { old: null, new: '2027-01-01' } } })
     const plan = planPipelineRevert(both)
     expect(plan.kind).toBe('project-sales')
     expect(plan.patch).toEqual({ sales_stage: null, client_id: null, client_name: 'acme' })
-    expect(plan.expect).toEqual({ sales_stage: 'bidding', client_id: 'c1', client_name: 'Acme' })
+    // The client changed: its id says whether the change holds; the name it
+    // carried may have followed a rename of that client since.
+    expect(plan.expect).toEqual({ sales_stage: 'bidding', client_id: 'c1' })
     expect(plan.rest.diff).toEqual({ end_date: { old: null, new: '2027-01-01' } })
+    expect(plan.restCheck).toEqual({ id: 'r1', expect: { end_date: '2027-01-01' } })
     const only = planPipelineRevert(e({ entity_type: 'projects', diff: { sales_stage: { old: 'bidding', new: 'active' }, updated_at: { old: 'a', new: 'b' } } }))
-    expect(only).toEqual({ kind: 'project-sales', id: 'r1', patch: { sales_stage: 'bidding' }, expect: { sales_stage: 'active' }, rest: null })
+    expect(only).toEqual({ kind: 'project-sales', id: 'r1', patch: { sales_stage: 'bidding' }, expect: { sales_stage: 'active' }, rest: null, restCheck: null, refusal: null })
   })
-  it('a client\'s name alone (a rename the database carried to the project) is not put back on the project', () => {
-    expect(planPipelineRevert(e({ entity_type: 'projects', diff: { client_name: { old: 'Acme', new: 'Acme Studios' } } })).kind).toBe('unsupported')
+  it('a client\'s name alone: put back while the project still has no client, refused in its own words on a linked one', () => {
+    const plan = planPipelineRevert(e({ entity_type: 'projects', diff: { client_name: { old: 'Acme', new: 'Acme Studios' } } }))
+    expect(plan).toMatchObject({ kind: 'project-sales', patch: { client_name: 'Acme' }, expect: { client_name: 'Acme Studios', client_id: null }, rest: null })
+    expect(plan.refusal).toMatch(/the project now has a client/)
     const mixed = planPipelineRevert(e({ entity_type: 'projects', diff: { client_name: { old: 'Acme', new: 'Acme Studios' }, title: { old: 'a', new: 'b' } } }))
-    expect(mixed.kind).toBe('rabbit')
+    expect(mixed).toMatchObject({ kind: 'project-sales', patch: { client_name: 'Acme' }, restCheck: { id: 'r1', expect: { title: 'b' } } })
+  })
+  it('the budget\'s total follows its lines: alone it is not put back; beside a title it is left out', () => {
+    expect(planPipelineRevert(e({ entity_type: 'projects', diff: { budget_total: { old: 100, new: 200 } } })).kind).toBe('unsupported')
+    const mixed = planPipelineRevert(e({ entity_type: 'projects', diff: { budget_total: { old: 100, new: 200 }, title: { old: 'a', new: 'b' } } }))
     expect(mixed.entry.diff).toEqual({ title: { old: 'a', new: 'b' } })
+    expect(mixed.check).toEqual({ id: 'r1', expect: { title: 'b' } })
+  })
+  it('a Trash move is R.A.B.B.I.T.\'s restore, with nothing read first', () => {
+    expect(planPipelineRevert(e({ entity_type: 'projects', diff: { deleted_at: { old: null, new: '2026-12-09T10:00:00Z' } } }))).toMatchObject({ kind: 'rabbit', check: null })
   })
   it('nothing to put back, an unknown kind, a malformed entry', () => {
     expect(planPipelineRevert(e({ entity_type: 'project_links', diff: { updated_at: { old: 'a', new: 'b' } } }))).toEqual({ kind: 'noop' })

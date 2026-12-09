@@ -88,7 +88,7 @@ export function errorKind(status: number, body: string): ModelError['kind'] {
   if (status === 401 || status === 403) return 'key'
   if (status === 413) return 'too_large'
   if (status === 429 || status === 529 || status >= 500) return 'busy'
-  if (status === 400 && /image|dimension|pixel/i.test(body)) return 'image_too_big'
+  if (status === 400 && /pixel|dimension/i.test(body)) return 'image_too_big'
   return 'other'
 }
 

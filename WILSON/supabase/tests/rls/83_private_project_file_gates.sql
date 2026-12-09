@@ -78,6 +78,9 @@ VALUES
   ('11111111-1111-1111-1111-111111111111','dddddddd-dddd-dddd-dddd-dddddddddddd','manager','user_d','User D',true),
   ('11111111-1111-1111-1111-111111111111','eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee','manager','user_e','User E',true)
 ON CONFLICT (workspace_id, user_id) DO NOTHING;
+-- 0151: a project with no team is closed to company users; seat who writes.
+INSERT INTO public.project_members (project_id, user_id, project_role) VALUES
+  ('aaaa1111-0000-0000-0000-000000000001', 'cccccccc-cccc-cccc-cccc-cccccccccccc', 'member');
 
 
 -- ── 1-5: structure ────────────────────────────────────────────────────────

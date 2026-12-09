@@ -4,6 +4,10 @@ SELECT plan(5);
 
 SELECT * FROM tests.rls_setup();
 
+-- 0151: a project with no team is closed to company users; seat who writes.
+INSERT INTO public.project_members (project_id, user_id, project_role) VALUES
+  ('aaaa1111-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'member');
+
 -- Seed one phase in each workspace (service_role context — RLS bypassed).
 INSERT INTO public.phases (id, project_id, name) VALUES
   ('aaaa1111-0000-0000-0000-000000000a01', 'aaaa1111-0000-0000-0000-000000000001', 'Phase A'),

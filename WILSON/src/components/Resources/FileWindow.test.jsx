@@ -570,12 +570,22 @@ describe('who may edit, and for which project', () => {
     expect(panel().querySelector('[data-tag="legal"]').disabled).toBe(true)  // …and Legal is still a fact
   })
 
-  it('CONTROL: the same person on the OPEN, unstaffed project may edit', async () => {
+  it('CONTROL: the same person on the OPEN project, seated as a member, may edit', async () => {
     perms.role = 'user'
+    ctx.myProjectRole = 'member'
+    ctx.projectIsStaffed = true
     await mount()
     fireEvent.click(nameButton('treatment.pdf'))
     expect(panel().querySelector('textarea[data-file-notes]').disabled).toBe(false)
     expect(panel().querySelector('[data-write-reason]')).toBeNull()
+  })
+
+  it('0151 (build 6): on the OPEN project with no team, a company user may not edit, and is told why', async () => {
+    perms.role = 'user'
+    await mount()
+    fireEvent.click(nameButton('treatment.pdf'))
+    expect(panel().querySelector('textarea[data-file-notes]').disabled).toBe(true)
+    expect(panel().querySelector('[data-write-reason]').textContent).toMatch(/no team yet/)
   })
 
   it('the Local Server has no roles: everything is allowed but Legal, which is a fact there too', async () => {

@@ -27,7 +27,7 @@
 // its own.
 // =============================================================================
 
-import { describe, it, expect, afterEach, vi } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { render, screen, cleanup, fireEvent, within, waitFor } from '@testing-library/react'
 import { _resetOverlaysForTests, focusableWithin } from '../../../ui/overlay'
 import { statusMeta } from '../../../ui/StatusDot'
@@ -112,6 +112,11 @@ function mount(View, extra = {}) {
 const row = (name) => screen.getByText(name).closest('tr')
 /** Tick a row's checkbox: the named button in its first cell. */
 const tick = (name) => fireEvent.click(within(row(name)).getByRole('button', { name: `Select ${name}` }))
+// A row's cells: the checkbox, the name (its buttons after its words, FX8),
+// the status, Assigned to (build 6, 0150: the context keeps assignees, as a
+// backend without `assigneesAvailable` does), the two counts, the description.
+const ASSETS_CELL = 4
+const TASKS_CELL = 5
 
 // VW1b (2026-10-17; her Q12, "Fix counts, no new columns"; the design's
 // §4.7; OUTSTANDING P1-26's assets half): a level's (an experience's) Assets
@@ -129,12 +134,12 @@ describe.each(PAGES)('VW1b: $page counts its assets by the arrays an asset carri
         { id: 'a3', [p.link]: p.ids[1] },
       ],
     })
-    expect(row(p.names[0]).children[3].textContent).toBe('2')
-    expect(row(p.names[1]).children[3].textContent).toBe('1')
+    expect(row(p.names[0]).children[ASSETS_CELL].textContent).toBe('2')
+    expect(row(p.names[1]).children[ASSETS_CELL].textContent).toBe('1')
   })
   it('the window\'s Linked counts line reads the same number as the row', () => {
     mount(p.View, { assets: [{ id: 'a1', [arrays]: [p.ids[0]] }, { id: 'a2', [arrays]: [p.ids[0]] }] })
-    expect(row(p.names[0]).children[3].textContent).toBe('2')
+    expect(row(p.names[0]).children[ASSETS_CELL].textContent).toBe('2')
     fireEvent.click(within(row(p.names[0])).getByRole('button', { name: `Open ${p.names[0]}` }))
     expect(screen.getByRole('dialog').textContent.replace(/\s+/g, ' ')).toMatch(/Linked counts ?2 assets \/ /)
   })
@@ -147,10 +152,10 @@ describe.each(PAGES)('$page — EntityListView with its own config', (p) => {
     expect(screen.queryByRole('button', { name: `New ${p.noun === 'level' ? 'experience' : 'level'}` })).toBeNull()
     for (const name of p.names) expect(within(row(name)).getByRole('button', { name: `Delete ${name}` })).toBeTruthy()
     for (const name of p.others) expect(screen.queryByText(name)).toBeNull()
-    // A row's cells: checkbox, name (its buttons after its words, FX8), status, assets, tasks, description.
+    // A row's cells: checkbox, name (its buttons after its words, FX8), status, Assigned to, assets, tasks, description.
     p.names.forEach((name, i) => {
       const cells = row(name).children
-      expect([cells[3].textContent, cells[4].textContent]).toEqual(p.counts[i])
+      expect([cells[ASSETS_CELL].textContent, cells[TASKS_CELL].textContent]).toEqual(p.counts[i])
     })
     expect(screen.getByText('2/2')).toBeTruthy()
     fireEvent.change(screen.getByPlaceholderText('Search…'), { target: { value: 'zzz' } })
@@ -172,14 +177,15 @@ describe.each(PAGES)('$page — EntityListView with its own config', (p) => {
       taskItems: [ti('i1', 't1', first, 0), ti('i2', 't1', second, 1), ti('i3', 't2', second, 0)],
     })
     // t1 is about both; t2 only the second (its copy says the first).
-    expect(row(p.names[0]).children[4].textContent).toBe('1')
-    expect(row(p.names[1]).children[4].textContent).toBe('2')
+    expect(row(p.names[0]).children[TASKS_CELL].textContent).toBe('1')
+    expect(row(p.names[1]).children[TASKS_CELL].textContent).toBe('2')
   })
 
   it('a row\'s status change calls its own update method with { status }', () => {
     const { ctx } = mount(p.View)
     p.names.forEach((name, i) => {
-      fireEvent.change(within(row(name)).getByRole('combobox'), { target: { value: 'final' } })
+      // Build 6: the row's second select is its Assigned to; the status by its name.
+      fireEvent.change(within(row(name)).getByRole('combobox', { name: `Status for ${name}` }), { target: { value: 'final' } })
       expect(ctx[p.update]).toHaveBeenLastCalledWith(p.ids[i], { status: 'final' })
     })
     expect(ctx[p.update]).toHaveBeenCalledTimes(2)
@@ -440,7 +446,8 @@ describe.each(PAGES)('$page — on the kit (B4c surface 6, step B)', (p) => {
     const table = container.querySelector('table.ui-table')
     const heads = [...table.querySelectorAll('thead th')]
     // FX8: no actions column — a row's buttons sit in its name cell, right after the words.
-    expect(heads.map((th) => th.textContent)).toEqual(['', 'Name', 'Status', 'Assets', 'Tasks', 'Description'])
+    // Build 6 (0150): Assigned to after Status; the others in their old order.
+    expect(heads.map((th) => th.textContent)).toEqual(['', 'Name', 'Status', 'Assigned to', 'Assets', 'Tasks', 'Description'])
     // R4-17: the two counts right-aligned and tabular, under numeric headers.
     expect(heads.filter((th) => th.getAttribute('data-numeric') === 'true').map((th) => th.textContent)).toEqual(['Assets', 'Tasks'])
     const rows = [...table.querySelectorAll('tbody tr.ui-tr')]
@@ -1045,5 +1052,87 @@ describe('Levels and Experiences are one component', () => {
     expect(experiences[0]).toMatch(/<svg[^>]*lucide-sparkles[^>]*rb-ent-detail-icon/)
     expect(levels[0]).toContain('Level name')
     expect(experiences[0]).toContain('Experience name')
+  })
+})
+
+// =============================================================================
+// Build 6 (0150): Assigned to, drawn — a row's cell and the window's field are
+// AssigneeSelect in the kit's cell-select look (`.ui-cell-select`, as the
+// status's CellSelect is), offering the people the picker offers (here the
+// roster: a project with no team on the cloud), and writing assignee_id by the
+// page's own writer. An assignee off that list keeps their name — the
+// company's roster, the view's useTeamMembers — so a row never shows a blank
+// for them, and grouped by Assigned to they have their own band. A backend
+// that keeps no assignees draws none of it. Names here are invented.
+// =============================================================================
+describe.each(PAGES)('$page — Assigned to (build 6, 0150)', (p) => {
+  const PEOPLE = [{ id: 'u-sam', name: 'Sam' }, { id: 'u-lee', name: 'Lee' }]
+  // The company: the two above, and Kim, off the project's list.
+  const COMPANY = [...PEOPLE, { id: 'u-kim', name: 'Kim' }]
+  const rows = (first = {}) => [
+    { id: p.ids[0], name: p.names[0], status: 'in_progress', sort_order: 0, ...first },
+    { id: p.ids[1], name: p.names[1], status: 'blocked', sort_order: 1 },
+  ]
+  const picker = (name) => screen.getByRole('combobox', { name: `Assigned to for ${name}` })
+  const words = (select) => [...select.options].map((o) => o.textContent)
+  beforeEach(() => {
+    roster.current = { members: PEOPLE, mode: 'supabase' }
+    team.current = { members: COMPANY }
+  })
+  afterEach(() => {
+    roster.current = { members: [], mode: 'supabase' }
+    team.current = { members: [] }
+  })
+
+  it('a row\'s cell: the kit\'s cell select after Status, its people, writing { assignee_id } by the page\'s own writer; "—" writes null', () => {
+    const { ctx } = mount(p.View, { [p.nouns]: rows({ assignee_id: 'u-sam' }) })
+    const select = picker(p.names[0])
+    expect(select.parentElement.className).toBe('ui-cell-select')
+    expect(select.closest('td')).toBe(row(p.names[0]).children[3])
+    expect([select.value, select.getAttribute('data-empty'), words(select)]).toEqual(['u-sam', 'false', ['—', 'Sam', 'Lee']])
+    expect(picker(p.names[1]).getAttribute('data-empty')).toBe('true')
+    fireEvent.change(select, { target: { value: 'u-lee' } })
+    expect(ctx[p.update]).toHaveBeenLastCalledWith(p.ids[0], { assignee_id: 'u-lee' })
+    fireEvent.change(select, { target: { value: '' } })
+    expect(ctx[p.update]).toHaveBeenLastCalledWith(p.ids[0], { assignee_id: null })
+    for (const m of p.otherWriters) expect(ctx[m]).not.toHaveBeenCalled()
+  })
+
+  it('an assignee off the list keeps their name, from the company\'s roster, and nothing is written; grouped by Assigned to they have their own band, Unassigned last', () => {
+    const { ctx, container } = mount(p.View, { [p.nouns]: rows({ assignee_id: 'u-kim' }) })
+    const select = picker(p.names[0])
+    expect([select.value, words(select)]).toEqual(['u-kim', ['—', 'Kim', 'Sam', 'Lee']])
+    expect(ctx[p.update]).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: 'assignee_id' } })
+    const bands = [...container.querySelectorAll('.rb-ent-group-toggle')]
+    expect(bands.map((b) => b.textContent)).toEqual(['Kim1', 'Unassigned1'])
+    // No status dot: the bands are people.
+    for (const b of bands) expect(b.querySelector('.ui-status-dot')).toBeNull()
+  })
+
+  it('the window: Assigned to after its four properties, in the status\'s shape, writing by the page\'s own writer', () => {
+    const { ctx } = mount(p.View)
+    fireEvent.click(within(row(p.names[0])).getByRole('button', { name: `Open ${p.names[0]}` }))
+    const dialog = screen.getByRole('dialog', { name: p.names[0] })
+    expect([...dialog.querySelectorAll('.rb-ent-prop-grid .rb-ent-label')].map((l) => l.textContent))
+      .toEqual(['Status', 'Linked counts', 'Start date', 'Due date', 'Assigned to'])
+    const select = within(dialog).getByRole('combobox', { name: 'Assigned to' })
+    expect(select.parentElement.className).toBe('ui-cell-select rb-ent-status-select')
+    expect(select.parentElement.parentElement.className).toBe('rb-ent-status')
+    fireEvent.change(select, { target: { value: 'u-sam' } })
+    expect(ctx[p.update]).toHaveBeenLastCalledWith(p.ids[0], { assignee_id: 'u-sam' })
+  })
+
+  it('CONTROL: a backend that keeps no assignees draws no column, no cell and no window field', () => {
+    mount(p.View, { assigneesAvailable: false })
+    const heads = [...document.querySelectorAll('table.ui-table thead th')].map((th) => th.textContent)
+    expect(heads).toEqual(['', 'Name', 'Status', 'Assets', 'Tasks', 'Description'])
+    expect(screen.queryByRole('combobox', { name: /^Assigned to/ })).toBeNull()
+    // The counts back in their old cells.
+    expect([row(p.names[0]).children[3].textContent, row(p.names[0]).children[4].textContent]).toEqual(p.counts[0])
+    fireEvent.click(within(row(p.names[0])).getByRole('button', { name: `Open ${p.names[0]}` }))
+    const dialog = screen.getByRole('dialog', { name: p.names[0] })
+    expect([...dialog.querySelectorAll('.rb-ent-prop-grid .rb-ent-label')].map((l) => l.textContent))
+      .toEqual(['Status', 'Linked counts', 'Start date', 'Due date'])
   })
 })

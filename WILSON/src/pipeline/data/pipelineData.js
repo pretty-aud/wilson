@@ -85,6 +85,20 @@ export function createPipelineData({ getClient }) {
     }
   }
 
+  // Rows for many projects: their ids in batches of 100 (each id is in the
+  // request's address, about 40 characters with its encoded comma, and a
+  // gateway refuses an address past 8 KB), each batch read whole.
+  const ID_BATCH = 100
+  async function forIds(projectIds, makeQuery) {
+    const ids = [...new Set((projectIds || []).filter(Boolean))]
+    const out = []
+    for (let at = 0; at < ids.length; at += ID_BATCH) {
+      const batch = ids.slice(at, at + ID_BATCH)
+      out.push(...await everyRow(() => makeQuery(batch)))
+    }
+    return out
+  }
+
   async function rpc(name, args, context) {
     const client = await db()
     const { data, error } = await client.rpc(name, args)
@@ -255,10 +269,9 @@ export function createPipelineData({ getClient }) {
 
     /** The deals of these projects that this person may read (each gate asked first). */
     async listDealsFor(projectIds) {
-      const ids = [...new Set((projectIds || []).filter(Boolean))]
-      if (ids.length === 0) return []
+      if (!(projectIds || []).some(Boolean)) return []
       const client = await db()
-      return rows(client.from('project_deals').select(DEAL_SELECT).in('project_id', ids))
+      return forIds(projectIds, (ids) => client.from('project_deals').select(DEAL_SELECT).in('project_id', ids).order('id'))
     },
 
     /** The Pipeline: every deal this person may read whose project has a stage, with that project. */
@@ -301,10 +314,9 @@ export function createPipelineData({ getClient }) {
 
     /** The payments of these projects that this person may read. */
     async listPaymentsFor(projectIds) {
-      const ids = [...new Set((projectIds || []).filter(Boolean))]
-      if (ids.length === 0) return []
+      if (!(projectIds || []).some(Boolean)) return []
       const client = await db()
-      return rows(client.from('project_payments').select(PAYMENT_SELECT).in('project_id', ids).order('sort_order'))
+      return forIds(projectIds, (ids) => client.from('project_payments').select(PAYMENT_SELECT).in('project_id', ids).order('sort_order').order('id'))
     },
 
     async addPayment(projectId, values) {

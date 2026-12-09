@@ -47,7 +47,7 @@ import RateCardPageRoot from './components/RateCard'
 import TeamMembersPageRoot from './components/TeamMembers/TeamMembersPage'
 import ProjectFilesExplorer from './components/Resources/ProjectFilesExplorer'
 import DashboardPageRoot from './components/Dashboard/DashboardPage'
-import { notePipelineRequest } from './pipeline/openPipeline'
+import { notePipelineRequest, takePendingPipeline } from './pipeline/openPipeline'
 import AdminTerminalPage from './components/AdminTerminal/AdminTerminalPage'
 import HelpPageRoot from './components/HelpPage'
 import UpdatePrompt from './components/UpdatePrompt'
@@ -100,7 +100,7 @@ import { RabbitProvider, useRabbit } from './tools/rabbit_v0.1.0/state/RabbitPro
 import { ASSISTANT_CHAT } from './agent/assistantSwitch'
 import { useAssistantChat } from './agent/useAssistantChat'
 import { useDueReminders } from './agent/useDueReminders'
-import { handOffToDog, filesForDog } from './agent/dogHandOff'
+import { handOffToDog, filesForDog, takeDogHandOff } from './agent/dogHandOff'
 import { followAssistantLink, OPEN_ITEM, openItemFromEvent } from './agent/chatLinks'
 // Post-overhaul S3c, step 7 (D12): an unsaved edit asks before every exit.
 import { hasUnsavedWork, confirmLeave, unsavedForClose, subscribeLeaveGuards } from './tools/rabbit_v0.1.0/state/leaveGuard'
@@ -447,6 +447,9 @@ export default function App() {
   const [transitionState, setTransitionState] = useState('idle');
   const [transitionTitle, setTransitionTitle] = useState('');
   const transitionRef = useRef(false);
+  // The page a running transition is going to (null for the welcome), so a
+  // second request for that same page is not told it stayed.
+  const transitionTargetRef = useRef(null);
   // S6a: true from the sign-in's hand-over until title-hold (two frames at
   // normal speed, longer on a slow machine). The sign-in's reveal
   // has already closed the bars to COMPRESSED, so the chrome must STAND there
@@ -1776,15 +1779,19 @@ export default function App() {
   // Transition: fade-out(250ms) → compress(600ms) → title-hold(400ms) → [swap] → expand(600ms) → fade-in(250ms) → idle
   // fromHistory: true when the browser back/forward button initiated the
   // navigation — the URL is already right, so don't push a new entry.
-  const navigateTo = useCallback((targetPage, fromHistory = false, asked = false) => {
-    if (transitionRef.current || targetPage === currentPage) return;
+  // `onStay`: told when this navigation does not happen (a transition already
+  // running, or Keep editing), so a request waiting on it is dropped.
+  const navigateTo = useCallback((targetPage, fromHistory = false, asked = false, onStay = null) => {
+    if (targetPage === currentPage) return;
+    if (transitionRef.current) { if (transitionTargetRef.current !== targetPage) onStay?.(); return; }
     // Post-overhaul S3c, step 7 (D12): leaving R.A.B.B.I.T. with an unsaved
     // edit asks first — BEFORE the transition, which is untouchable (C2).
     // Keep editing stays; after a back/forward press the address goes back
     // to this page, so the two never disagree.
     if (!asked && currentPage === 'rabbit' && hasUnsavedWork('page')) {
       confirmLeave('page').then((go) => {
-        if (go) { navigateToRef.current(targetPage, fromHistory, true); return; }
+        if (go) { navigateToRef.current(targetPage, fromHistory, true, onStay); return; }
+        onStay?.();
         if (fromHistory && URL_ROUTING_ENABLED) {
           try { window.history.pushState({ page: currentPage }, '', urlForPage(currentPage)); } catch { /* keep the page */ }
         }
@@ -1792,6 +1799,7 @@ export default function App() {
       return;
     }
     transitionRef.current = true;
+    transitionTargetRef.current = targetPage;
     // Phase 3: the Create Egg result describes one press, not a lasting state.
     // Without this it survived every later visit to Settings, so a success
     // banner outlived the egg it described — and after the egg hatched it was
@@ -1837,6 +1845,7 @@ export default function App() {
               setTransitionTitle('');
               setShowNavMenu(false);
               transitionRef.current = false;
+              transitionTargetRef.current = null;
               // Show pet sprite after transition completes
               setPetVisible(true);
             }, TRANSITION.fadeIn);
@@ -1907,6 +1916,7 @@ export default function App() {
     if (transitionRef.current || welcomePlayedRef.current) return;
     welcomePlayedRef.current = true;
     transitionRef.current = true;
+    transitionTargetRef.current = null;
     setTransitionTitle('Welcome');
     setPetVisible(false);
     setCompanionOpen(false);
@@ -1968,8 +1978,9 @@ export default function App() {
     const toDashboard = () => { navigateToRef.current('dashboard'); };
     window.addEventListener('wilson:open-dashboard-note', toDashboard);
     // The Pipeline tab (src/pipeline/openPipeline.js), asked for the same way;
-    // the request waits there until the Pipeline takes it.
-    const toPipeline = (e) => { notePipelineRequest(e?.detail); navigateToRef.current('dashboard'); };
+    // the request waits there until the Pipeline takes it, and is dropped when
+    // the shell stays where it is (Keep editing).
+    const toPipeline = (e) => { notePipelineRequest(e?.detail); navigateToRef.current('dashboard', false, false, takePendingPipeline); };
     window.addEventListener('wilson:open-pipeline', toPipeline);
     return () => {
       window.removeEventListener('wilson:open-dashboard-note', toDashboard);
@@ -2206,7 +2217,7 @@ export default function App() {
         {currentPage === 'project-files' && <ProjectFilesExplorer />}
       </PageSurface>
       <PageSurface id="dashboard" currentPage={currentPage}>
-        <DashboardPage />
+        <DashboardPage pageActive={currentPage === 'dashboard'} />
       </PageSurface>
       <PageSurface id="admin-terminal" currentPage={currentPage}>
         <AdminTerminalPage />
@@ -2942,6 +2953,7 @@ function PetHost({
         setShowHatchModal(false);
         setHatchNameInput('');
         assistantRef.current.reset();
+        takeDogHandOff(); // a hand-off still waiting for D.O.G. is the last person's
       }
       setPetData(next);
     },

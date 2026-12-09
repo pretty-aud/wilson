@@ -41,11 +41,16 @@ const WRITTEN_OVER = 'That change cannot be taken out: the page was written over
 // payment, a link, a deal, a channel's link, a client or a project. A
 // database guard's own sentence (who may change a project's client or
 // stage) is kept; the row-security wording is not.
-function revertError(error, table) {
+function revertError(error, table, kind = null) {
   const code = error?.code ?? null
   if (ABSENT_CODES.has(code)) return new NotesError('This change cannot be taken back on this server yet.', { code, absent: true })
   if (code === '23505') {
-    return new NotesError(table === 'slack_channel_links' ? 'That Slack channel now belongs to something else.' : 'It is already back.', { code })
+    // A unique rule refused: whose words depend on what was written.
+    const words = table === 'slack_channel_links' ? 'That Slack channel now belongs to something else.'
+      : table === 'clients' ? 'Another client already has that name.'
+        : kind === 'recreate' ? 'It is already back.'
+          : 'It cannot be put back: something else now has the same details.'
+    return new NotesError(words, { code })
   }
   if (code === '23503') return new NotesError('It cannot come back: what it belonged to is gone.', { code })
   if (code === '42501') {
@@ -77,6 +82,17 @@ function pageOf(row) {
   }
 }
 
+// The door's page (personal_note_read_as_admin) comes as bytes once 0148 is
+// in: supabase-js gives "\x" and the page's UTF-8 bytes in hex. Before 0148
+// it is text. Either way, the page's words.
+const HEX_BYTES = /^\\x(?:[0-9a-fA-F]{2})*$/
+function doorText(body) {
+  if (typeof body !== 'string' || !HEX_BYTES.test(body)) return body
+  const bytes = new Uint8Array((body.length - 2) / 2)
+  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(body.slice(2 + i * 2, 4 + i * 2), 16)
+  return new TextDecoder('utf-8').decode(bytes)
+}
+
 // A save's answer. Its text only when the database gave one: a save that
 // came back without it keeps the words that were sent, never empty ones.
 function savedOf(row) {
@@ -87,6 +103,18 @@ function savedOf(row) {
 function needUuid(id, what) {
   if (typeof id !== 'string' || !UUID.test(id)) throw new NotesError(`That ${what} has no valid id.`)
   return id
+}
+
+// A column's name as history recorded it.
+const COLUMN = /^[a-z_][a-z0-9_]*$/
+
+// One value as JSON with its object keys in order: a field read back and the
+// value history recorded compare equal when they are the same value.
+function canonical(v) {
+  if (v === undefined || v === null) return 'null'
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`
+  if (typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`
+  return JSON.stringify(v)
 }
 
 export function createNotesApi(getClient = () => supabase) {
@@ -190,7 +218,7 @@ export function createNotesApi(getClient = () => supabase) {
       })
       if (error) throw notesError(error, 'read')
       const row = Array.isArray(data) ? data[0] : data
-      return row ? pageOf(row) : null
+      return row ? pageOf({ ...row, body: doorText(row.body) }) : null
     },
 
     /** A project's history: the project row and its commercial side, newest first. */
@@ -270,6 +298,22 @@ export function createNotesApi(getClient = () => supabase) {
     },
 
     /**
+     * Before R.A.B.B.I.T.'s revert writes a project's fields back (a plan's
+     * `check`): each must still hold what the change wrote, or nothing is
+     * written and the answer says so. A newer value is never overwritten by
+     * an older change's undo.
+     */
+    async checkProjectUnchanged({ id, expect } = {}) {
+      const cols = Object.keys(expect || {})
+      if (!cols.length) return
+      const projectId = needUuid(id, 'project')
+      if (!cols.every((c) => COLUMN.test(c))) throw new NotesError(CHANGED_SINCE)
+      const { data, error } = await db().from('projects').select(cols.join(', ')).eq('id', projectId).maybeSingle()
+      if (error) throw notesError(error, 'read')
+      if (!data || cols.some((c) => canonical(data[c]) !== canonical(expect[c]))) throw new NotesError(CHANGED_SINCE)
+    },
+
+    /**
      * Carry out a revert plan (historyRevert.js) as the person. A write the
      * database refuses, or that finds its row gone or changed since, says so
      * in words. The answer: { changed: boolean }.
@@ -285,24 +329,24 @@ export function createNotesApi(getClient = () => supabase) {
           let q = db().from(table).update(plan.patch).eq('id', plan.id)
           for (const [k, v] of Object.entries(plan.expect || {})) q = v == null ? q.is(k, null) : q.eq(k, v)
           const { data, error } = await q.select('id')
-          if (error) throw revertError(error, table)
-          if (!data?.length) throw new NotesError(CHANGED_SINCE)
+          if (error) throw revertError(error, table, plan.kind)
+          if (!data?.length) throw new NotesError(plan.refusal || CHANGED_SINCE)
           return { changed: true }
         }
         case 'remove': {
           const { data, error } = await db().from(plan.table).delete().eq('id', plan.id).select('id')
-          if (error) throw revertError(error, plan.table)
+          if (error) throw revertError(error, plan.table, plan.kind)
           if (!data?.length) throw new NotesError('Nothing to remove: it is already gone, or you may not change it.')
           return { changed: true }
         }
         case 'recreate': {
           const { error } = await db().from(plan.table).insert(plan.row).select('id')
-          if (error) throw revertError(error, plan.table)
+          if (error) throw revertError(error, plan.table, plan.kind)
           return { changed: true }
         }
         case 'client': {
           const { error } = await db().rpc(plan.fn, { p_client: needUuid(plan.id, 'client') })
-          if (error) throw revertError(error, 'clients')
+          if (error) throw revertError(error, 'clients', plan.kind)
           return { changed: true }
         }
         default:
@@ -318,12 +362,17 @@ export function createNotesApi(getClient = () => supabase) {
   // of the revision read. The AI memory is not changed by a person here.
   async function revertNotes(plan) {
     const parentKey = plan.table === 'project_notes' ? 'project_id' : 'client_id'
-    const { data: row, error } = await db().from(plan.table)
-      .select(`${parentKey}, kind, body, revision`).eq('id', plan.id).maybeSingle()
-    if (error) throw notesError(error, 'read')
-    if (!row) throw new NotesError('That page is gone, or you may not read it.')
-    if (row.kind === 'memory') throw new NotesError('The AI memory is read here, not changed.')
-    let current = { body: row.body ?? '', revision: Number(row.revision ?? 0) }
+    const read = async () => {
+      const { data, error } = await db().from(plan.table)
+        .select(`${parentKey}, kind, body, revision`).eq('id', plan.id).maybeSingle()
+      if (error) throw notesError(error, 'read')
+      if (!data) throw new NotesError('That page is gone, or you may not read it.')
+      if (data.kind === 'memory') throw new NotesError('The AI memory is read here, not changed.')
+      return data
+    }
+    const row = await read()
+    const pageNow = (r) => ({ body: plainLines(r.body ?? ''), revision: Number(r.revision ?? 0) })
+    let current = pageNow(row)
     for (let i = 0; i < 4; i++) {
       const target = merge3(plan.after, plan.before, current.body, { strict: true })
       if (target == null) throw new NotesError(WRITTEN_OVER)
@@ -338,7 +387,8 @@ export function createNotesApi(getClient = () => supabase) {
       if (saveError) throw notesError(saveError, 'save')
       const res = savedOf(data)
       if (res.saved) return { changed: true }
-      current = { body: res.body, revision: res.revision }
+      // Refused with no page in the answer: read it again, never merge into nothing.
+      current = res.body == null ? pageNow(await read()) : { body: res.body, revision: res.revision }
     }
     throw new NotesError('Someone else keeps saving this page. Try again.')
   }

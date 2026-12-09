@@ -13,11 +13,19 @@
 // new columns").
 //
 // The keys: `name` (the fixed name), `type`, `phase_id`, `status`,
-// `start_date`, `due_date`, `description`, `tasks` (the count, Q12: "views
-// can show or hide the counts"); `created_at`, a sort with no column; the
-// kinds `scene`, `shot`, `level`, `experience` (their columns' keys on the
-// Tasks table, so a filter means the same everywhere). The leading column is
-// `thumbnail`. The old Group menu's `phase` is `phase_id` here, once.
+// `assignee_id`, `start_date`, `due_date`, `description`, `tasks` (the count,
+// Q12: "views can show or hide the counts"); `created_at`, a sort with no
+// column; the kinds `scene`, `shot`, `level`, `experience` (their columns'
+// keys on the Tasks table, so a filter means the same everywhere). The
+// leading column is `thumbnail`. The old Group menu's `phase` is `phase_id`
+// here, once.
+//
+// 0150 (build 6): `assignee_id` is the asset's "Assigned to" (one person, or
+// nobody), the Tasks table's Assignee field in shape (tasksTableView.js): a
+// choice filtered by the people the picker offers, sorted by the person's
+// name, grouped, and a column. Only where the backend keeps it (`assignees`,
+// the provider's assigneesAvailable): a cloud without 0150 has no such column,
+// and a field the table does not offer reads as none in a stored view.
 
 import { statusMeta } from '../../../../ui'
 import { KIND_LABEL } from '../../state/taskItemsModel'
@@ -64,13 +72,18 @@ const ASSET_LEADING = Object.freeze([Object.freeze({ key: 'thumbnail', label: 'P
  * whether it shares the spare. The name's own minimum and maximum are the
  * sheet's. Description is the one column that grows (FX8: the name takes up
  * to its maximum, Description the rest).
+ *
+ * 0150: Assigned to, after Status, where the backend keeps it. A person's
+ * name in the row's quiet select, at the Phase column's width (a name in the
+ * same select): the sheet has no width of its own for a person here yet.
  */
-function assetsTableColumns() {
+function assetsTableColumns({ assignees = false } = {}) {
   return [
     { key: 'name', label: 'Name' },
     { key: 'type', label: 'Type', width: 'var(--rb-asset-type)', min: 'var(--rb-asset-type)' },
     { key: 'phase_id', label: 'Phase', width: 'var(--rb-asset-phase)', min: 'var(--rb-asset-phase)' },
     { key: 'status', label: 'Status', width: 'var(--rb-asset-status)', min: 'var(--rb-asset-status)' },
+    ...(assignees ? [{ key: 'assignee_id', label: 'Assigned to', width: 'var(--rb-asset-phase)', min: 'var(--rb-asset-phase)' }] : []),
     { key: 'start_date', label: 'Start', width: 'var(--rb-asset-date)', min: 'var(--rb-asset-date)' },
     { key: 'due_date', label: 'Due', width: 'var(--rb-asset-date)', min: 'var(--rb-asset-date)' },
     { key: 'description', label: 'Description', width: 'var(--rb-asset-col-desc)', min: 'var(--rb-asset-desc)', grow: true },
@@ -116,12 +129,24 @@ const STATUS_LABELS = Object.freeze(Object.fromEntries(ASSET_STATUSES.map(s => [
  * (`kinds`), its phases, the items' lookup (buildItemLookup: live rows, the
  * display order, the names), each kind's live rows in the project's own
  * order (`kindRows`), and each asset's task count (`taskCountOf`).
+ *
+ * 0150: `assignees`, whether the backend keeps an asset's Assigned to (the
+ * provider's assigneesAvailable; without it there is no such field);
+ * `members`, the people the Assigned to picker offers (useAssignablePeople),
+ * which are the filter's values; `allMembers`, everyone the company has
+ * (useRosterMembers), so an assignee who left the team still sorts by name.
  */
-export function assetsDescription({ kinds = [], phases = [], lookup = null, kindRows = {}, taskCountOf = () => 0 } = {}) {
+export function assetsDescription({
+  kinds = [], phases = [], lookup = null, kindRows = {}, taskCountOf = () => 0,
+  assignees = false, members = [], allMembers = members,
+} = {}) {
   const usedKinds = ASSET_KINDS.filter(k => kinds.includes(k))
   const phaseIndex = new Map(phases.map((p, i) => [String(p.id), i]))
   const phaseName = new Map(phases.map(p => [String(p.id), p.name || 'Untitled']))
-  const columns = assetsTableColumns()
+  const personName = (m) => m.name || m.display_name || 'Unnamed'
+  // The picker's own people last, so their names win over the roster's.
+  const memberName = new Map([...(allMembers || []), ...(members || [])].map(m => [String(m.id), personName(m)]))
+  const columns = assetsTableColumns({ assignees })
   const idsOf = (a, kind) => (lookup ? combinationOfIds(kind, a?.[ASSET_KIND_FIELD[kind]], lookup).ids : [])
 
   const fields = [
@@ -129,6 +154,7 @@ export function assetsDescription({ kinds = [], phases = [], lookup = null, kind
     { key: 'type', label: 'Type', filter: 'choice', sortable: true, groupable: true },
     { key: 'phase_id', label: 'Phase', filter: 'choice', sortable: true, groupable: true },
     { key: 'status', label: 'Status', filter: 'choice', sortable: true, groupable: true },
+    ...(assignees ? [{ key: 'assignee_id', label: 'Assigned to', filter: 'choice', sortable: true, groupable: true }] : []),
     { key: 'start_date', label: 'Start date', short: 'Start', sortable: true },
     { key: 'due_date', label: 'Due date', short: 'Due', sortable: true },
     { key: 'description', label: 'Description', filter: 'text' },
@@ -144,6 +170,7 @@ export function assetsDescription({ kinds = [], phases = [], lookup = null, kind
       case 'status': return [a.status || 'not_started']
       case 'type': return [a.type || 'other']
       case 'phase_id': return a.phase_id ? [a.phase_id] : []
+      case 'assignee_id': return a.assignee_id ? [a.assignee_id] : []
       case 'name': return a.name ? [a.name] : []
       case 'description': return a.description ? [mentionPlainText(a.description)] : []
       case 'tasks': return [taskCountOf(a)]
@@ -154,9 +181,10 @@ export function assetsDescription({ kinds = [], phases = [], lookup = null, kind
   }
 
   // Each field's order: status and type by their lists (the table's own
-  // order, as the old Sort read them), the phase by the project's phases, the
-  // name case ignored, the count as a number; the rest as text, a missing
-  // value first going up (the old Sort's `?? ''`).
+  // order, as the old Sort read them), the phase by the project's phases,
+  // Assigned to by the person's name A to Z (nobody last, as the Tasks
+  // table's Assignee), the name case ignored, the count as a number; the rest
+  // as text, a missing value first going up (the old Sort's `?? ''`).
   function compare(key, a, b) {
     const plain = (x, y) => (x < y ? -1 : x > y ? 1 : 0)
     switch (key) {
@@ -167,6 +195,7 @@ export function assetsDescription({ kinds = [], phases = [], lookup = null, kind
         const ib = b.phase_id != null && phaseIndex.has(String(b.phase_id)) ? phaseIndex.get(String(b.phase_id)) : Infinity
         return ia === ib ? 0 : ia < ib ? -1 : 1
       }
+      case 'assignee_id': return ORDER.compare(memberName.get(String(a.assignee_id)) || '￿', memberName.get(String(b.assignee_id)) || '￿')
       case 'name': return plain(String(a.name || '').toLowerCase(), String(b.name || '').toLowerCase())
       case 'tasks': return taskCountOf(a) - taskCountOf(b)
       default: return plain(String(a[key] ?? ''), String(b[key] ?? ''))
@@ -178,6 +207,7 @@ export function assetsDescription({ kinds = [], phases = [], lookup = null, kind
       case 'status': return ASSET_STATUSES.map(s => ({ value: s, label: STATUS_LABELS[s] }))
       case 'type': return ASSET_TYPES.map(t => ({ value: t, label: assetTypeLabel(t) }))
       case 'phase_id': return phases.map(p => ({ value: p.id, label: p.name || 'Untitled' }))
+      case 'assignee_id': return assignees ? (members || []).map(m => ({ value: m.id, label: personName(m) })) : []
       default: {
         const kind = byKey.get(key)?.kind
         return kind ? itemKindOptions(kind, kindRows[kind], lookup, phaseName) : []
@@ -196,8 +226,8 @@ export function assetsDescription({ kinds = [], phases = [], lookup = null, kind
     leading: ASSET_LEADING,
     leadingKeys: ASSET_LEADING.map(l => l.key),
     // In the old Filter strip's order (a new row starts on Status), the kinds
-    // after Phase.
-    filterFields: ['status', 'type', 'phase_id', ...usedKinds, 'name', 'description'].map(k => byKey.get(k)),
+    // after Phase, then Assigned to where the backend keeps it.
+    filterFields: ['status', 'type', 'phase_id', ...usedKinds, ...(assignees ? ['assignee_id'] : []), 'name', 'description'].map(k => byKey.get(k)),
     sortFields: fields.filter(f => f.sortable),
     groupFields: fields.filter(f => f.groupable),
     cardFields: ASSET_CARD_FIELDS.filter(k => byKey.has(k)),

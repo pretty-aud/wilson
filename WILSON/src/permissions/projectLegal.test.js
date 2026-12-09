@@ -26,8 +26,11 @@ describe('canSeeProjectLegal — who may see a Legal file (0092)', () => {
     expect(PROJECT_ACTIONS).not.toContain('project.legal.read')
     expect(canSeeProjectLegal({ appRole: 'user', projectRole: null, isStaffed: false })).toBe(false)
     expect(canSeeProjectLegal({ appRole: 'user', projectRole: null, ready: false })).toBe(false)
-    // …while the write gate does open an unstaffed project (the contrast).
-    expect(canOnProject({ appRole: 'user', projectRole: null, isStaffed: false }, 'project.entity.write')).toBe(true)
+    // …and since 0151 the write gate no longer opens an unstaffed project
+    // either; the contrast that stays is the company MANAGER, whom writes
+    // admit there and Legal (a seat rule) refuses without the manager seat.
+    expect(canOnProject({ appRole: 'user', projectRole: null, isStaffed: false }, 'project.entity.write')).toBe(false)
+    expect(canOnProject({ appRole: 'manager', projectRole: null, isStaffed: false }, 'project.entity.write')).toBe(true)
   })
 
   it('lets a workspace admin see Legal files, with any seat or none', () => {

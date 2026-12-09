@@ -626,3 +626,67 @@ describe('a deal is written as an update, else an insert: never an upsert (0143 
     expect(world.tables.project_deals.filter((d) => d.project_id === IDS.zenith)).toEqual([expect.objectContaining({ bid_budget: 42 })])
   })
 })
+
+describe('review round 2', () => {
+  it('a "no" uses up every earlier request, past fifty of them (2A-1)', async () => {
+    const conv = 'c0000000-0000-4000-8000-0000000000d1'
+    const ask = turn(world, P.kim, PLACES.app, { who: { conversation: conv } })
+    for (let i = 0; i < 55; i++) {
+      world.tables.assistant_pending.push({ id: newId(), user_id: P.kim, workspace_id: world.tables.projects[0].workspace_id, conversation_key: conv, turn_id: ask.who.turn, kind: 'delete', target: { kind: 'tasks', id: newId() }, count: 1, expires_at: '2099-01-01T00:00:00Z' })
+    }
+    const no = turn(world, P.kim, PLACES.app, { who: { conversation: conv } })
+    await no.end()
+    expect(world.tables.assistant_pending.filter((p) => p.conversation_key === conv)).toHaveLength(0)
+  })
+  it("a list of task links across projects keeps to the facts; a task's own links are heard by its assignee (2A-2)", async () => {
+    const maxAll = JSON.stringify(await turn(world, P.max).call('list_items', { kind: 'task_links' }))
+    expect(maxAll).not.toContain('Board')
+    const maxOnSams = JSON.stringify(await turn(world, P.max).call('list_items', { kind: 'task_links', task: IDS.tSam }))
+    expect(maxOnSams).not.toContain('Board')
+    const samOwn = JSON.stringify(await turn(world, P.sam).call('list_items', { kind: 'task_links', task: IDS.tSam }))
+    expect(samOwn).toContain('Board')
+  })
+  it("Undo keeps a created project that now holds someone else's task (2A-3)", async () => {
+    const t = turn(world, P.kim)
+    const made = await t.call('create_item', { kind: 'projects', fields: { title: 'Nova' } })
+    expect(made).toHaveProperty('created')
+    world.tables.tasks.push({ ...world.tables.tasks[0], id: newId(), project_id: made.created.id, title: 'Dana adds this', assignee_id: P.dana, deleted_at: null })
+    const r = await undoTurn(turn(world, P.kim).ctx, t.who.turn)
+    expect(r.kept).toEqual(expect.arrayContaining([expect.objectContaining({ id: made.created.id, reason: 'changed_since' })]))
+    expect(world.tables.projects.find((p) => p.id === made.created.id).deleted_at).toBeNull()
+  })
+  it('the undo tool takes back only replies of this conversation, and only inside the place (2A-4)', async () => {
+    const app = turn(world, P.kim)
+    await app.call('update_item', { kind: 'tasks', id: IDS.tZenith, fields: { title: 'Zenith brief, renamed' } })
+    const chan = turn(world, P.kim, PLACES.channel)
+    expect(await chan.call('undo', { turn: app.who.turn })).toMatchObject({ refused: 'not_found' })
+    const scoped = await undoTurn(turn(world, P.kim, PLACES.channel).ctx, app.who.turn)
+    expect(scoped.kept).toEqual([expect.objectContaining({ reason: 'out_of_scope' })])
+    expect(JSON.stringify(scoped)).not.toContain('Zenith brief')
+  })
+  it('a first Undo that finds one change changed since and one gone is not "already" (2A-5)', async () => {
+    const t = turn(world, P.kim)
+    await t.call('update_item', { kind: 'tasks', id: IDS.tSam, fields: { title: 'Rigging B' } })
+    const made = await t.call('create_item', { kind: 'tasks', project: IDS.billboard, fields: { title: 'Gone later' } })
+    expect(made).toHaveProperty('created')
+    world.tables.tasks.find((x) => x.id === IDS.tSam).title = 'Rigging by hand'
+    world.tables.tasks.splice(world.tables.tasks.findIndex((x) => x.id === made.created.id), 1)
+    const r = await undoTurn(turn(world, P.kim).ctx, t.who.turn)
+    expect(r.already).toBe(false)
+    expect(r.kept).toEqual([expect.objectContaining({ reason: 'changed_since' })])
+  })
+})
+
+describe("the Pipeline reads past the server's 1,000-row cap (build 3's review)", () => {
+  it('1,005 more deals are all read, in pages of 1,000 by id', async () => {
+    for (let i = 0; i < 1005; i++) {
+      const id = `d7000000-0000-4000-8000-${String(i).padStart(12, '0')}`
+      world.tables.projects.push({ ...world.tables.projects[0], id, title: `Bulk ${i}`, sales_stage: 'bidding', is_private: false, personal_owner_id: null })
+      world.tables.project_deals.push({ id: `d8000000-0000-4000-8000-${String(i).padStart(12, '0')}`, project_id: id, bid_budget: 1, actual_budget: null, award_chance: null })
+    }
+    const t = turn(world, P.kim, PLACES.app, { pipeline: (input) => ({ headline: { deals: input.deals.length } }) })
+    const r = await t.call('sales_overview', {})
+    expect(r.headline.deals).toBe(1006)
+    expect(t.db.log.filter(([verb, table]) => verb === 'select' && table === 'project_deals')).toHaveLength(2)
+  })
+})

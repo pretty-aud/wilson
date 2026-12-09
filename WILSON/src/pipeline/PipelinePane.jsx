@@ -28,6 +28,12 @@ import { ProjectPanel } from './panels/ProjectPanel'
 import { CompanyNotesButton, CompanyNotesPanel } from './notes/NotesPanel'
 import './pipeline.css'
 
+// Every table on the pipeline topic (fn_sales_thin_broadcast, 0141 to 0146).
+const LIVE_TABLES = [
+  'clients', 'client_links', 'workspace_table_views', 'project_deals', 'project_payments', 'project_links',
+  'project_notes', 'client_notes', 'company_notes', 'project_next_steps', 'slack_channel_links',
+]
+
 const VIEWS = [
   { id: 'overview', label: 'Overview' },
   { id: 'clients', label: 'Clients' },
@@ -60,16 +66,26 @@ export default function PipelinePane({ shown = true }) {
     rememberOpener()
     setPanel({ kind: 'project', id })
   }, [])
+  // A client made from the empty table was opened by a button that has gone
+  // since: focus goes to its name in the table instead.
+  const panelRef = useRef(null)
+  panelRef.current = panel
   const closePanel = useCallback(() => {
     const el = openerRef.current
+    const open = panelRef.current
     openerRef.current = null
     setPanel(null)
-    if (el?.isConnected) el.focus({ preventScroll: true })
+    const fallback = open?.kind === 'client' ? document.querySelector(`.pipe-client-name[data-client-id="${open.id}"]`) : null
+    ;(el?.isConnected ? el : fallback)?.focus({ preventScroll: true })
   }, [])
+  // A hidden pane's panel does not close on an Escape meant for another page.
+  const onClose = shown ? closePanel : undefined
   const panels = useMemo(() => ({ openClient, openProject, closePanel }), [openClient, openProject, closePanel])
 
-  // A request from elsewhere (openPipeline): its view, then its panel.
+  // A request from elsewhere (openPipeline): its view, then its panel; taken
+  // only while the pane is on screen, so a hidden one never opens a panel.
   useEffect(() => {
+    if (!shown) return undefined
     const take = () => {
       const req = takePendingPipeline()
       if (!req) return
@@ -80,7 +96,7 @@ export default function PipelinePane({ shown = true }) {
     take()
     window.addEventListener(OPEN_PIPELINE, take)
     return () => window.removeEventListener(OPEN_PIPELINE, take)
-  }, [openClient, openProject])
+  }, [shown, openClient, openProject])
 
   // The company's pipeline topic, while shown: ids only; each table's number
   // moves and its readers read again.
@@ -92,6 +108,15 @@ export default function PipelinePane({ shown = true }) {
       setLive(l => ({ ...l, [event.table]: (l[event.table] || 0) + 1 }))
     })
   }, [data, shown, workspaceId])
+  // Back on screen after the topic was closed: whatever it missed is read
+  // again, by the table and by an open panel alike.
+  const wasShown = useRef(shown)
+  useEffect(() => {
+    // Only an open panel needs it: the views read again by themselves when
+    // shown, and moving their numbers too would read them twice.
+    if (shown && !wasShown.current && panel) setLive(l => Object.fromEntries([...new Set([...LIVE_TABLES, ...Object.keys(l)])].map(t => [t, (l[t] || 0) + 1])))
+    wasShown.current = shown
+  }, [shown, panel])
 
   // The item on screen, said when it changes (never a null over nothing).
   const announced = useRef(null)
@@ -115,7 +140,7 @@ export default function PipelinePane({ shown = true }) {
           <div className="pipe-pane-bar">
             <Tabs label="Pipeline views" panelId={PANE_ID} items={VIEWS} value={current.id} onChange={setView} />
             {/* Build 5: the company's notes page, for admins and company managers; one of the pane's panels. */}
-            <div className="ml-auto"><CompanyNotesButton onOpen={() => setPanel({ kind: 'company' })} /></div>
+            <div className="ml-auto"><CompanyNotesButton onOpen={() => { rememberOpener(); setPanel({ kind: 'company' }) }} /></div>
           </div>
           <div className="pipe-pane-body" id={PANE_ID} role="tabpanel" aria-label={`${current.label} view`}>
             {current.id === 'overview' && <PipelineOverview shown={shown} />}
@@ -123,12 +148,12 @@ export default function PipelinePane({ shown = true }) {
           </div>
         </div>
         {panel?.kind === 'client' && (
-          <ClientPanel key={`client:${panel.id}`} clientId={panel.id} focusName={panel.focusName} onClose={closePanel} />
+          <ClientPanel key={`client:${panel.id}`} clientId={panel.id} focusName={panel.focusName} onClose={onClose} />
         )}
         {panel?.kind === 'project' && (
-          <ProjectPanel key={`project:${panel.id}`} projectId={panel.id} onClose={closePanel} />
+          <ProjectPanel key={`project:${panel.id}`} projectId={panel.id} onClose={onClose} />
         )}
-        {panel?.kind === 'company' && <CompanyNotesPanel onClose={closePanel} />}
+        {panel?.kind === 'company' && <CompanyNotesPanel onClose={onClose} />}
       </PipelineLiveContext.Provider>
     </PipelinePanelsContext.Provider>
   )

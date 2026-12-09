@@ -114,14 +114,16 @@ export function useOverviewData({ shown, reads = overviewReads }) {
     knownRef.current = new Map()
   }, [owner])
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ retry = false } = {}) => {
     if (!ready || !userId || !workspaceId || offline) return
     const seq = ++seqRef.current
     const stale = () => seq !== seqRef.current || !mountedRef.current
-    // Try again: the words of the last failure go while the new read runs.
-    setState((s) => ({ ...s, phase: s.phase === 'ready' ? 'ready' : 'loading', error: null, absent: false }))
+    // Try again: the words of the last failure go while the new read runs. A
+    // read of its own (a live change) keeps them until it has landed.
+    setState((s) => ({ ...s, phase: s.phase === 'ready' ? 'ready' : 'loading', ...(retry ? { error: null, absent: false } : {}) }))
     try {
-      if (!isAdmin && !(await reads.managesAnyProject(userId))) {
+      // The manager seats the data module counts as the Pipeline's gate does (no personal space, no Trash).
+      if (!isAdmin && (await data.listMyManagerSeats(userId, workspaceId)).length === 0) {
         if (!stale()) setState((s) => ({ ...START, phase: 'ready', noMoney: true, version: s.version + 1 }))
         return
       }
@@ -154,29 +156,40 @@ export function useOverviewData({ shown, reads = overviewReads }) {
     } catch (err) {
       if (stale()) return
       const absent = isAbsent(err)
-      setState((s) => ({
-        ...s,
-        phase: s.phase === 'ready' ? 'ready' : 'error',
-        noMoney: false,
-        absent,
-        error: absent ? 'The Pipeline is not on this server yet.' : (err?.message || 'The Pipeline could not be read.'),
-      }))
+      // Words a person can act on, never the database's or the network's own text.
+      const error = absent ? 'The Pipeline is not on this server yet.'
+        : err?.code === 'signed_out' && err?.message ? err.message
+          : 'The Pipeline could not be read.'
+      // Figures from a last read stay, said to be from it. After the "no
+      // projects" sentence there are none: nothing is drawn but the failure.
+      setState((s) => (s.phase === 'ready' && !s.noMoney
+        ? { ...s, absent, error }
+        : { ...START, phase: 'error', absent, error, version: s.version }))
     }
   }, [ready, userId, workspaceId, offline, data, isAdmin, reads])
 
-  // Read when the Overview comes on screen (and when who is asking changes).
-  useEffect(() => {
-    if (shown) load()
-  }, [shown, load])
+  const retry = useCallback(() => load({ retry: true }), [load])
 
   // A change while on screen: read again once the burst settles. A change
-  // while hidden is caught by the read above when the Overview comes back.
+  // while hidden is caught by the read below when the Overview comes back.
   // A project's own row changing is told by noteProjectRowChange (the
   // Overview's ProjectRowChanges follows the company's channel for it).
   const [projectsMoved, setProjectsMoved] = useState(0)
   const noteProjectRowChange = useCallback(() => setProjectsMoved((n) => n + 1), [])
   const liveKey = LIVE_TABLES.reduce((n, table) => n + (live[table] || 0), projectsMoved)
   const liveRef = useRef(liveKey)
+  const liveNowRef = useRef(liveKey)
+  useEffect(() => { liveNowRef.current = liveKey })
+
+  // Read when the Overview comes on screen (and when who is asking changes).
+  // The pane moves its counters as the page comes back; this read covers
+  // those changes, so they do not cause a second one.
+  useEffect(() => {
+    if (!shown) return
+    liveRef.current = liveNowRef.current
+    load()
+  }, [shown, load])
+
   useEffect(() => {
     if (liveRef.current === liveKey) return undefined
     liveRef.current = liveKey
@@ -210,5 +223,5 @@ export function useOverviewData({ shown, reads = overviewReads }) {
     return saved
   }, [reads, workspaceId])
 
-  return { ...state, isAdmin, offline, liveKey, reload: load, setReminderDone, saveQuietDays, noteProjectRowChange }
+  return { ...state, isAdmin, offline, liveKey, retry, setReminderDone, saveQuietDays, noteProjectRowChange }
 }

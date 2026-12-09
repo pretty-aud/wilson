@@ -3,7 +3,7 @@
 // figures.
 // =============================================================================
 
-import type { Row } from './door.ts'
+import type { PersonDb, Row, Where } from './door.ts'
 import { inScope, noteRead, refuse, refuseDb, verdictFor, type ExecCtx, type ToolResult } from './state.ts'
 import { isUuid, privateEnough, privateProjectsHere } from './who.ts'
 
@@ -64,6 +64,31 @@ export async function startOutline(ctx: ExecCtx, input: Record<string, unknown>,
  * arithmetic is build 4's `pipelineCompute.ts`, handed in by the entry. "Quiet"
  * takes its time from build 1's `project_last_activity`, never from history.
  */
+/** The server returns at most this many rows a read (PostgREST's max_rows). */
+const SERVER_PAGE = 1000
+/** No overview reads more rows than this of one kind. */
+const READ_CEILING = 20_000
+
+/**
+ * Every row of a read, past the server's 1,000-row cap: pages of 1,000 in a stable order (by id),
+ * each after the last id of the one before. `capped`: the ceiling was reached and rows may be left.
+ */
+async function readAll(db: PersonDb, table: string, columns: string[], where: Where[] = []): Promise<{ rows: Row[]; capped: boolean }> {
+  const rows: Row[] = []
+  let after: string | null = null
+  for (;;) {
+    const page = await db.select(table, {
+      columns: columns.includes('id') ? columns : ['id', ...columns],
+      where: after ? [...where, ['id', 'gt', after]] : where,
+      order: [['id', 'asc']], limit: SERVER_PAGE,
+    })
+    rows.push(...page)
+    if (page.length < SERVER_PAGE) return { rows, capped: false }
+    if (rows.length >= READ_CEILING) return { rows, capped: true }
+    after = String(page[page.length - 1].id)
+  }
+}
+
 /** A read over many ids, in parts: a long `in` list breaks the address, and the activity function takes 500 at most. */
 async function inParts<T>(ids: unknown[], read: (part: unknown[]) => Promise<T[]>, size = 200): Promise<T[]> {
   const out: T[] = []
@@ -76,15 +101,22 @@ export async function salesOverview(ctx: ExecCtx): Promise<ToolResult> {
   if (!ctx.switches.allow_money) return refuse(ctx, 'switched_off')
   if (!ctx.pipeline) return refuse(ctx, 'not_ready')
   try {
-    const deals = await ctx.db.select('project_deals', { columns: ['id', 'project_id', 'bid_budget', 'actual_budget', 'award_chance'], limit: 2000 })
+    const dealRead = await readAll(ctx.db, 'project_deals', ['id', 'project_id', 'bid_budget', 'actual_budget', 'award_chance'])
+    const deals = dealRead.rows
     if (!deals.length) return { figures: null, note: 'You see the deals of the projects you manage, and there are none yet.' }
-    const read = await inParts(deals.map((d) => d.project_id), (part) => ctx.db.select('projects', { columns: ['id', 'title', 'sales_stage', 'client_id', 'client_name', 'budget_currency', 'start_date', 'end_date', 'status', 'project_type', 'created_at', 'is_private', 'personal_owner_id'], where: [['id', 'in', part]], limit: 1000 }))
+    // Ids go in parts of 200 (a request's address stays short); each part is read whole.
+    const read = await inParts(deals.map((d) => d.project_id), async (part) => (await readAll(ctx.db, 'projects', ['id', 'title', 'sales_stage', 'client_id', 'client_name', 'budget_currency', 'start_date', 'end_date', 'status', 'project_type', 'created_at', 'is_private', 'personal_owner_id'], [['id', 'in', part]])).rows)
     // Private projects and personal spaces exist only in the app and a direct message.
     const projects = privateProjectsHere(ctx.who.place) ? read : read.filter((p) => p.is_private !== true && !p.personal_owner_id)
     const byId = new Map(projects.map((p) => [String(p.id), p]))
     const ids = [...byId.keys()]
     const joined: Row[] = deals.filter((d) => byId.has(String(d.project_id))).map((d): Row => ({ ...d, projects: byId.get(String(d.project_id)) }))
-    const payments = await inParts(ids, (part) => ctx.db.select('project_payments', { columns: ['id', 'project_id', 'label', 'amount', 'due', 'invoiced_on', 'paid_on'], where: [['project_id', 'in', part]], limit: 1000 }))
+    let capped = dealRead.capped
+    const payments = await inParts(ids, async (part) => {
+      const got = await readAll(ctx.db, 'project_payments', ['id', 'project_id', 'label', 'amount', 'due', 'invoiced_on', 'paid_on'], [['project_id', 'in', part]])
+      if (got.capped) capped = true
+      return got.rows
+    })
     // "Quiet" from build 1's gated time, never from history rows the asker may not read.
     const lastChanges = await inParts(ids, async (part) => (await ctx.db.rpc('project_last_activity', { p_projects: part }) as Row[]) ?? [])
     const settings = await ctx.db.select('workspace_assistant_settings', { columns: ['quiet_days', 'brief_timezone'], where: [['workspace_id', 'eq', ctx.who.workspaceId]], limit: 1 })
@@ -99,7 +131,7 @@ export async function salesOverview(ctx: ExecCtx): Promise<ToolResult> {
     return {
       today: overview?.today ?? null, currencies: overview?.currencies ?? [], headline: overview?.headline ?? null,
       quiet: overview?.quiet ?? null, next_steps: steps,
-      note: `Per currency; nothing is converted; award chance never changes a figure.${zone === 'UTC' && !ctx.who.timeZone ? ' Dates are in UTC: no time zone is set.' : ''}${deals.length >= 1000 ? ' Only the first 1,000 deals were read.' : ''}`,
+      note: `Per currency; nothing is converted; award chance never changes a figure.${zone === 'UTC' && !ctx.who.timeZone ? ' Dates are in UTC: no time zone is set.' : ''}${capped ? ' Some deals or payments may be missing: too many to read at once.' : ''}`,
     }
   } catch (err) {
     return refuseDb(ctx, err, { kind: 'payments' })
