@@ -19,7 +19,7 @@ import {
   type ExecCtx, type ToolResult,
 } from './state.ts'
 import { isUuid, salesHidden } from './who.ts'
-import { available, labelOf } from './items.ts'
+import { available, labelOf, writeDeal } from './items.ts'
 
 /** Kinds that are all sales: nothing of them is shown in a leads channel that is not open. */
 const SALES_TABLES = new Set(['clients', 'client_links', 'project_payments', 'project_deals'])
@@ -380,7 +380,7 @@ async function undoNote(ctx: ExecCtx, r: HistoryRow): Promise<'done' | 'already'
   return 'done'
 }
 
-/** A project's deal (bid budget, actual budget, award chance): written back with the same upsert, money rules apply. */
+/** A project's deal (bid budget, actual budget, award chance): written back as the tools write it (update, else insert), money rules apply. */
 async function undoDeal(ctx: ExecCtx, r: HistoryRow, undone: Row[], kept: Row[]): Promise<'already' | void> {
   const project = r.project_id
   if (!project) return
@@ -399,7 +399,7 @@ async function undoDeal(ctx: ExecCtx, r: HistoryRow, undone: Row[], kept: Row[])
   if (!verdict || !maySet(deal[0], kind, rc).ok) { kept.push({ kind: 'projects', id: project, reason: 'not_allowed' }); return }
   const current = await ctx.db.select('project_deals', { columns: cols, where: [['project_id', 'eq', project]], limit: 1 })
   if (cols.every((c) => same(current[0]?.[c] ?? null, (diff[c] as Row).old))) return 'already'
-  const patch: Row = { project_id: project }
+  const patch: Row = {}
   const back: string[] = []
   for (const c of cols) {
     const d = diff[c] as Row
@@ -409,7 +409,7 @@ async function undoDeal(ctx: ExecCtx, r: HistoryRow, undone: Row[], kept: Row[])
   }
   if (!back.length) return
   try {
-    await ctx.db.upsert('project_deals', patch, 'project_id', ['id'])
+    await writeDeal(ctx.db, project, patch)
   } catch {
     kept.push({ kind: 'projects', id: project, reason: 'db_refused' })
     return

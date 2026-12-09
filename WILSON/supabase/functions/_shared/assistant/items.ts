@@ -66,6 +66,29 @@ function likeExact(text: string): string {
   return text.replace(/[\\%_]/g, (c) => `\\${c}`).replace(/\*/g, '_')
 }
 
+/**
+ * A project's deal figures: the row is updated, or inserted when there is none. Never an
+ * upsert: PostgREST's upsert sets project_id again in its DO UPDATE, and a person may update
+ * the three figures only (0143), so Postgres refuses every upsert there (42501), row or not.
+ * When someone makes the row in between (23505), it is updated once more.
+ */
+export async function writeDeal(db: PersonDb, project: string, fields: Row): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    const rows = await db.select('project_deals', { columns: ['id'], where: [['project_id', 'eq', project]], limit: 1 })
+    if (rows[0]) {
+      if (!(await db.update('project_deals', String(rows[0].id), fields, ['id']))) throw new DbRefused('rls', 'the deal could not be written', '42501')
+      return
+    }
+    try {
+      await db.insert('project_deals', { project_id: project, ...fields }, ['id'])
+      return
+    } catch (err) {
+      if (attempt === 0 && err instanceof DbRefused && err.code === 'conflict') continue
+      throw err
+    }
+  }
+}
+
 export function labelOf(kind: Kind, row: Row | null | undefined, ctx?: ExecCtx, verdict?: Verdict | null): string {
   const fd = kind.fields[kind.nameColumn]
   if (ctx && fd) {
@@ -450,7 +473,7 @@ export async function createItem(ctx: ExecCtx, input: Record<string, unknown>): 
   if (Object.keys(deal).length && madeProject) {
     // A new project's deal: the creator holds its manager seat (0020), so the database lets them.
     try {
-      await ctx.db.upsert('project_deals', { project_id: madeProject, ...deal }, 'project_id', ['id'])
+      await writeDeal(ctx.db, madeProject, deal)
       recordChange(ctx, { kind: 'projects', id: madeProject, project: madeProject, action: 'updated', fields: Object.keys(deal), label: labelOf(kind, made, ctx, verdict), undoable: true })
     } catch (err) {
       return { created: { kind: kind.name, id: made.id }, ...refuseDb(ctx, err, { kind: 'projects', id: madeProject }) }
@@ -533,7 +556,7 @@ export async function updateItem(ctx: ExecCtx, input: Record<string, unknown>): 
   }
   if (Object.keys(deal).length && project) {
     try {
-      await ctx.db.upsert('project_deals', { project_id: project, ...deal }, 'project_id', ['id'])
+      await writeDeal(ctx.db, project, deal)
     } catch (err) {
       if (changed.length) recordUpdate(ctx, kind, row, project, changed, verdict)
       return refuseDb(ctx, err, { kind: kind.name, id: String(row.id) })

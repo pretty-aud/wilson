@@ -11,7 +11,8 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { runTool } from '../../../supabase/functions/_shared/assistant/tools.ts'
 import { newState, loadPending, dropEarlierPending } from '../../../supabase/functions/_shared/assistant/state.ts'
 import { undoTurn } from '../../../supabase/functions/_shared/assistant/history.ts'
-import { forgetProbes } from '../../../supabase/functions/_shared/assistant/items.ts'
+import { forgetProbes, writeDeal } from '../../../supabase/functions/_shared/assistant/items.ts'
+import { DbRefused } from '../../../supabase/functions/_shared/assistant/door.ts'
 import { ALL_OFF } from '../../../supabase/functions/_shared/assistant/rules.ts'
 import { makeWorld, personDb, whoOf, newId, P, IDS, POISON, ALL_ON } from './fakeWorld.js'
 
@@ -592,5 +593,31 @@ describe('review round 1, flows', () => {
     expect(await t.call('update_item', { kind: 'tasks', id: IDS.tSam, fields: { start_date: '2026-02-31' } })).toMatchObject({ refused: 'bad_value' })
     expect(await t.call('reminders', { action: 'set', text: 'call Acme', when: '2026-12-10T09:00:00' })).toMatchObject({ refused: 'bad_value' })
     expect(await t.call('reminders', { action: 'set', text: 'call Acme', when: '2026-12-10T09:00:00+01:00' })).toHaveProperty('set')
+  })
+})
+
+describe('a deal is written as an update, else an insert: never an upsert (0143 grants by column)', () => {
+  it('control: the fake refuses what Postgres refuses, an upsert or a column outside the grant', async () => {
+    const db = personDb(world, whoOf(P.kim, { kind: 'app' }))
+    await expect(db.upsert('project_deals', { project_id: IDS.billboard, bid_budget: 1 }, 'project_id', ['id'])).rejects.toMatchObject({ sqlstate: '42501' })
+    await expect(db.update('project_deals', world.tables.project_deals[0].id, { project_id: IDS.zenith }, ['id'])).rejects.toMatchObject({ sqlstate: '42501' })
+  })
+  it('a figure on a project with a deal row is an UPDATE, on one without an INSERT', async () => {
+    const t = turn(world, P.kim)
+    expect(await t.call('update_item', { kind: 'projects', id: IDS.billboard, fields: { bid_budget: 7000 } })).not.toHaveProperty('refused')
+    expect(await t.call('update_item', { kind: 'projects', id: IDS.zenith, fields: { bid_budget: 5000 } })).not.toHaveProperty('refused')
+    const writes = t.db.log.filter(([verb, table]) => table === 'project_deals' && verb !== 'select').map(([verb]) => verb)
+    expect(writes).toEqual(['update', 'insert'])
+  })
+  it('a deal row made by someone in between (23505) is updated once more', async () => {
+    const db = personDb(world, whoOf(P.kim, { kind: 'app' }))
+    const insert = db.insert
+    db.insert = async (table, row, ret) => {
+      if (table !== 'project_deals') return insert(table, row, ret)
+      world.tables.project_deals.push({ id: newId(), project_id: row.project_id, bid_budget: null, actual_budget: null, award_chance: null })
+      throw new DbRefused('conflict', 'duplicate key value violates unique constraint', '23505')
+    }
+    await writeDeal(db, IDS.zenith, { bid_budget: 42 })
+    expect(world.tables.project_deals.filter((d) => d.project_id === IDS.zenith)).toEqual([expect.objectContaining({ bid_budget: 42 })])
   })
 })
