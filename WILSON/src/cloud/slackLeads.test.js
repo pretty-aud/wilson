@@ -86,3 +86,25 @@ describe('who counts', () => {
     expect(slack.calls).toEqual([])
   })
 })
+
+describe('review round 1: the guards added', () => {
+  it('a public channel, or a private one shared with another organisation, is never open, whoever is in it', async () => {
+    for (const info of [{ is_private: false }, { is_private: true, is_ext_shared: true }, { is_private: true, is_shared: true }]) {
+      acmeWorld({ identities: [link('sam')], members: [row('sam')] })
+      const slack = fakeSlack({ members: { [LEADS]: [BOT, 'U0SAM'] }, channels: { [LEADS]: { id: LEADS, name: 'leads', ...info } } })
+      expect((await checkLeads(makeSlackApi(TOKEN, slack.http), serviceAdmin(), conn, LEADS)).open).toBe(false)
+    }
+  })
+  it('one admin who cannot be reached never stops the brief reaching the others', async () => {
+    const { slack, admin } = setUp({ inChannel: ['U0SAM', 'U0KIM'], identities: [link('sam'), link('lee'), link('kim')], members: [row('sam'), row('lee'), row('kim', 'manager')] })
+    const base = slack.http
+    const http = async (req) => {
+      const args = Object.fromEntries(new URLSearchParams(req.body))
+      if (req.url.endsWith('chat.postMessage') && args.channel === 'U0SAM') return { status: 200, json: async () => ({ ok: false, error: 'user_not_found' }) }
+      return base(req)
+    }
+    const out = await deliverLeadsBrief(makeSlackApi(TOKEN, http), admin, conn, BRIEF)
+    expect(out).toEqual({ to: 'admins', count: 1 })
+    expect(slack.posts().map((p) => p.channel)).toEqual(['U0LEE'])
+  })
+})

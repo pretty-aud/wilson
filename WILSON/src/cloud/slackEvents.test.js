@@ -598,3 +598,17 @@ describe('review round 1', () => {
     expect([state.seen.size, quiet.turns.length]).toEqual([0, 0])
   })
 })
+
+describe('review round 1: the burst guard', () => {
+  it('refuses when it cannot count: no turn', async () => {
+    const assistant = fakeAssistant()
+    const { w } = acmeWorld({ secrets: sealed, ...linked() })
+    w.rpc('fn_rate_limit_hit', (a) => (a.p_bucket === 'slack-turn' ? { data: null, error: { message: 'down' } } : { data: false }))
+    const slack = fakeSlack({ users: { U0SAM: slackUser(PEOPLE.sam) } })
+    const pending = []
+    await handleSlackEvents(slackRequest(direct()), { admin: serviceAdmin(), http: slack.http, nowMs: () => NOW * 1000, waitUntil: (p) => pending.push(p), assistant: assistant.assistant })
+    await Promise.all(pending)
+    expect(assistant.turns).toHaveLength(0)
+    expect(slack.posts()).toEqual([{ channel: 'D0SAM', text: LINES.burst, thread: undefined }])
+  })
+})
