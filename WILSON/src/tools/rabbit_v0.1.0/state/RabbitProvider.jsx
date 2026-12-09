@@ -80,6 +80,9 @@ import { hasLocalServer, loadOtterSettings, saveOtterSettings } from '../../../l
 import { createNetworkShareCatalogue } from './networkShareCatalogue';
 import { desktopFileOps, DESKTOP_ACTION_SENTENCE } from '../storage/desktopFileOps';
 import { devFixtures } from '../../../dev/devFixtures';
+// 0151 (build 6): who may change the open project's folders (the folder tree below).
+import { usePermissions } from '../../../permissions/usePermissions';
+import { canOnProject } from '../../../permissions/projectRoleMatrix';
 import { probeInBrowser } from '../bins/binProbeFallback';
 import { previewKindFor, needsBrowserProbe, rowsToReprobeAfterRelink } from '../bins/binMedia';
 // Shot lists and edits (post-overhaul S3a, migration 0084). The pure half —
@@ -1812,6 +1815,31 @@ export function RabbitProvider({ children }) {
   //
   // It is warned about rather than swallowed. `sanitize`'s dropped-key
   // warning is the house precedent: the message names what to do about it.
+  //
+  // 0151 (build 6): and a folder write is not SENT for a person who may not
+  // change the project's folders. folders_insert asks can_write_project
+  // (0137), which a reviewer seat does not satisfy, while a reviewer creates
+  // and renames assets, scenes, shots, levels and experiences
+  // (can_write_production_items). Each such create or rename sent an insert
+  // the database refused, and the refusal was logged. Both writers below
+  // skip for a person without project.entity.write; the thing itself is saved
+  // as before, and its folder is made when someone who may write the project
+  // next renames it or adds a file to it. The rule is the cloud's, so the
+  // gate is asked only there (the Local Server and Drive are as they were);
+  // it is useProjectAccess()'s (projectRoleMatrix.js): the company role, the
+  // seat, the team, and `ready`, which also waits for who is signed in (the
+  // seat is read by that id). While any of them is still loading it answers
+  // yes (Session 23), so a member is never skipped for a moment. Read through
+  // a ref, so no writer's identity changes with it (F4).
+  const { role: appRole = null, ready: permsReady = false } = usePermissions() || {};
+  const folderWritesRef = useRef(true);
+  folderWritesRef.current = adapterMode !== 'supabase' || canOnProject({
+    appRole,
+    projectRole: myProjectRole,
+    isStaffed: projectIsStaffed,
+    ready: permsReady && projectRosterReady && authUserId != null,
+  }, 'project.entity.write');
+
   const mergeFolder = useCallback((row) => {
     if (!row) return;
     setBundle(prev => {
@@ -1825,6 +1853,10 @@ export function RabbitProvider({ children }) {
     // Feature-detect: Drive is read-only and a client older than this session
     // has no such method. Both are "no tree here", not an error.
     if (!adapter || !projectId || typeof adapter.ensureProjectFolders !== 'function') return null;
+    // 0151: not for a person who may not change the folders (above). Only a
+    // company admin or manager creates a project, and the gate always admits
+    // them, so createProject's call is never skipped.
+    if (!folderWritesRef.current) return null;
     try {
       const res = await adapter.ensureProjectFolders(projectId, project);
       const rows = res?.folders || res || [];
@@ -1848,6 +1880,10 @@ export function RabbitProvider({ children }) {
     const adapter = adapterRef.current;
     const projectId = activeProjectIdRef.current;
     if (!adapter || !projectId || typeof adapter.ensureEntityFolder !== 'function') return null;
+    // 0151: every create and every rename of the five kinds comes here (addAsset,
+    // updateAsset, entityMutators' add and update); a reviewer's is saved
+    // without a folder rather than refused one (above).
+    if (!folderWritesRef.current) return null;
     try {
       const fk = `${entityType}_id`;
       const had = (bundleRef.current?.folders || []).find(f => f && f[fk] && String(f[fk]) === String(entity?.id));
