@@ -26,6 +26,7 @@
 
 import { supabase } from '../../cloud/auth/supabaseClient'
 import { loadAssistantSettings, saveAssistantSettings } from '../../cloud/assistantSettingsApi'
+import { devFixtures } from '../../dev/devFixtures'
 
 // Not on this server yet: a missing table (42P01, PGRST205), function
 // (PGRST202, 42883) or column (42703, PGRST204).
@@ -137,4 +138,15 @@ export function briefText(brief) {
   return ''
 }
 
-export const overviewReads = createOverviewReads()
+const live = createOverviewReads()
+
+// Dev fixtures (dev builds only): the fixtures' in-memory stand-in answers in
+// place of the database, so the Overview can be seen with no database (the
+// fixtures' overviewFixtures.js: the same functions, the same rules).
+const fixtureReads = () => (import.meta.env.DEV ? devFixtures()?.overview ?? null : null)
+
+/** The Overview's own reads: the database, as the signed-in person. */
+export const overviewReads = Object.fromEntries(Object.keys(live).map((name) => [
+  name,
+  (...args) => (fixtureReads() || live)[name](...args),
+]))

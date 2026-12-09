@@ -62,6 +62,10 @@ const SEAMS = [
   'permissions/usePermissions.js',
   // The assistant's track, build 5: the notes pages answer from the fixtures.
   'pipeline/notes/notesApi.js',
+  // The assistant's track, build 4 (wave 3): the Overview's own reads answer
+  // from the fixtures, and the viewer's clock reads the fixture person's zone.
+  'pipeline/overview/overviewReads.js',
+  'pipeline/viewerClock.js',
   'tools/otter_v0.3.1/adapters/index.js',
   'tools/rabbit_v0.1.0/adapters/index.js',
   'tools/rabbit_v0.1.0/state/RabbitProvider.jsx',
@@ -108,6 +112,8 @@ describe('the dev fixtures switch is gated on import.meta.env.DEV', () => {
       ['components/AdminTerminal/MultiInviteDialog.jsx', /inviteMember\(/],
       // GW1: Check reach is the one function call of the gateway's API.
       ['cloud/gatewayApi.js', /callEdgeFunction\(/],
+      // The assistant's track, build 4 (wave 3): the viewer's clock reads the person's time zone.
+      ['pipeline/viewerClock.js', /\.from\('user_settings'\)/],
     ]
     for (const [f, call] of guarded) {
       const code = codeLines(read(join(SRC, f))).join('\n')
