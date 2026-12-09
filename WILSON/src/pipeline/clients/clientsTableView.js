@@ -57,6 +57,15 @@ const timeOf = (v) => { const t = Date.parse(v || ''); return Number.isFinite(t)
 export function clientsDescription({ rows = [], projectsOf = () => 0, revenueOf = null } = {}) {
   const columns = clientsTableColumns({ revenue: !!revenueOf })
   const firstAmount = (list) => (Array.isArray(list) && list.length ? Number(list[0].amount) || 0 : 0)
+  // Amounts are never ranked across currencies (the calculations file's
+  // rule): by the first currency's code, then by its amount within it; a
+  // client with none first going up.
+  const compareMoney = (x, y) => {
+    const a = Array.isArray(x) && x.length ? x[0] : null
+    const b = Array.isArray(y) && y.length ? y[0] : null
+    if (!a || !b) return (a ? 1 : 0) - (b ? 1 : 0)
+    return ORDER.compare(String(a.currency), String(b.currency)) || (Number(a.amount) || 0) - (Number(b.amount) || 0)
+  }
   const fields = [
     { key: 'name', label: FIELD_LABEL.name, filter: 'text', sortable: true },
     { key: 'industry', label: FIELD_LABEL.industry, filter: 'choice', sortable: true, groupable: true },
@@ -87,8 +96,8 @@ export function clientsDescription({ rows = [], projectsOf = () => 0, revenueOf 
   // Text case ignored, a missing value first going up; projects as numbers.
   function compare(key, a, b) {
     if (key === 'projects') return projectsOf(a) - projectsOf(b)
-    if (key === 'revenue_total' && revenueOf) return firstAmount(revenueOf(a).revenueTotal) - firstAmount(revenueOf(b).revenueTotal)
-    if (key === 'revenue_ytd' && revenueOf) return firstAmount(revenueOf(a).revenueThisYear) - firstAmount(revenueOf(b).revenueThisYear)
+    if (key === 'revenue_total' && revenueOf) return compareMoney(revenueOf(a).revenueTotal, revenueOf(b).revenueTotal)
+    if (key === 'revenue_ytd' && revenueOf) return compareMoney(revenueOf(a).revenueThisYear, revenueOf(b).revenueThisYear)
     if (key === 'created_at') return timeOf(a?.created_at) - timeOf(b?.created_at)
     return ORDER.compare(String(a?.[key] ?? ''), String(b?.[key] ?? ''))
   }

@@ -80,7 +80,8 @@
     color: var(--color-ink-3);
     pointer-events: none;
   }
-  .pipe-search-input { padding-left: 28px; width: 200px; }
+  /* (0,3,0): over the kit's small input's padding, (0,2,0) in the same layer. */
+  .pipe-search > .ui-input.pipe-search-input { padding-left: 28px; width: 200px; }
   .pipe-filters {
     display: flex;
     flex-direction: column;
@@ -137,7 +138,7 @@
     color: var(--color-ink-3);
     pointer-events: none;
   }
-  .pipe-pick-input { width: 100%; padding-left: 28px; }
+  .pipe-pick-search > .ui-input.pipe-pick-input { width: 100%; padding-left: 28px; }
   .pipe-pick-list { display: flex; flex-direction: column; max-height: 240px; overflow-y: auto; }
   .pipe-pick-row {
     display: flex;
@@ -149,7 +150,8 @@
     color: var(--color-ink);
   }
   .pipe-pick-row:hover,
-  .pipe-pick-row:focus-visible { background: var(--color-signal-tint); }
+  .pipe-pick-row:focus-visible,
+  .pipe-pick-row[data-enter="true"] { background: var(--color-signal-tint); }
   .pipe-pick-row[aria-selected="true"] { color: var(--color-signal-ink); }
   .pipe-pick-row[data-kind="create"],
   .pipe-pick-row[data-kind="clear"] { color: var(--color-ink-2); }
