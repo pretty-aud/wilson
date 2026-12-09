@@ -106,7 +106,7 @@ DECLARE
 BEGIN
   PERFORM set_config('request.jwt.claims', json_build_object('sub', p_user, 'role', 'authenticated',
     'app_metadata', json_build_object('workspace_id', p_ws, 'app_role', p_role))::text, true);
-  EXECUTE 'SELECT row(v.company_role, v.seat, v.is_staffed, v.can_open, v.can_write, v.can_comment, v.can_manage_roster,
+  EXECUTE 'SELECT row(v.company_role, v.seat, v.is_staffed, v.can_open, v.can_write, v.can_write_items, v.can_comment, v.can_manage_roster,
                       v.can_access_money, v.can_access_deal, v.can_access_notes, v.is_private, v.is_creator,
                       v.is_personal_space)::text
              FROM public.project_access_verdict($1) v' INTO r USING p_project;
@@ -208,34 +208,38 @@ SELECT is(public.t141_gate(NULL, NULL, 'can_open_pipeline'), 'false', 'D15 nobod
 
 -- ── E. project_access_verdict ───────────────────────────────────────────────
 SELECT is(public.t141_verdict('14100000-0000-0000-0000-000000000003', 'user', 'b1410000-0000-0000-0000-000000000001'),
-  '(user,manager,t,t,t,t,t,t,t,t,f,f,f)', 'E1 Billboard''s manager, a basic user company-wide');
--- A reviewer's write and comment columns are can_write_project's and can_comment_project's own answers (build 6
--- changes what a reviewer may write; the verdict follows the helper, whatever it says).
+  '(user,manager,t,t,t,t,t,t,t,t,t,f,f,f)', 'E1 Billboard''s manager, a basic user company-wide');
+-- A reviewer's write, item-write and comment columns are the helpers' own answers (build 6 changes what a
+-- reviewer may write; the verdict follows can_write_production_items once it exists, can_write_project until then).
 SELECT is(public.t141_verdict('14100000-0000-0000-0000-000000000004', 'user', 'b1410000-0000-0000-0000-000000000001'),
   '(user,reviewer,t,t,'
     || left(public.t141_gate('14100000-0000-0000-0000-000000000004', 'user', 'can_write_project', 'b1410000-0000-0000-0000-000000000001'), 1) || ','
+    || left(public.t141_gate('14100000-0000-0000-0000-000000000004', 'user',
+              CASE WHEN to_regprocedure('public.can_write_production_items(uuid)') IS NOT NULL
+                   THEN 'can_write_production_items' ELSE 'can_write_project' END,
+              'b1410000-0000-0000-0000-000000000001'), 1) || ','
     || left(public.t141_gate('14100000-0000-0000-0000-000000000004', 'user', 'can_comment_project', 'b1410000-0000-0000-0000-000000000001'), 1)
     || ',f,f,f,f,f,f,f)',
   'E2 a reviewer: opens; writes and comments as the helpers say; no money, no notes');
 SELECT is(public.t141_verdict('14100000-0000-0000-0000-000000000001', 'manager', 'b1410000-0000-0000-0000-000000000001'),
-  '(manager,manager,t,t,t,t,t,t,t,t,f,f,f)', 'E3 a company manager who manages it');
+  '(manager,manager,t,t,t,t,t,t,t,t,t,f,f,f)', 'E3 a company manager who manages it');
 SELECT is(public.t141_verdict('14100000-0000-0000-0000-000000000002', 'manager', 'b1410000-0000-0000-0000-000000000001'),
-  '(manager,,t,t,t,t,t,f,f,f,f,f,f)', 'E4 a company manager who does not: writes and staffs, sees no money');
+  '(manager,,t,t,t,t,t,t,f,f,f,f,f,f)', 'E4 a company manager who does not: writes and staffs, sees no money');
 SELECT is(public.t141_verdict('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'admin', 'aaaa1111-0000-0000-0000-000000000001'),
-  '(admin,,f,t,t,t,t,t,t,t,f,t,f)', 'E5 the admin on Zenith, which they made: nobody seated');
+  '(admin,,f,t,t,t,t,t,t,t,t,f,t,f)', 'E5 the admin on Zenith, which they made: nobody seated');
 SELECT is(public.t141_verdict('14100000-0000-0000-0000-000000000002', 'manager', 'b1410000-0000-0000-0000-000000000002'),
-  '(manager,manager,t,t,t,t,t,t,t,t,t,t,f)', 'E6 Private, as its creator');
+  '(manager,manager,t,t,t,t,t,t,t,t,t,t,t,f)', 'E6 Private, as its creator');
 SELECT is(public.t141_verdict('14100000-0000-0000-0000-000000000006', 'user', 'b1410000-0000-0000-0000-000000000003'),
-  '(user,manager,t,t,t,t,f,t,t,t,t,t,t)', 'E7 a personal space, as its owner');
+  '(user,manager,t,t,t,t,t,f,t,t,t,t,t,t)', 'E7 a personal space, as its owner');
 SELECT is(public.t141_verdict('14100000-0000-0000-0000-000000000006', 'user', 'b1410000-0000-0000-0000-000000000002'),
-  '(,,f,f,f,f,f,f,f,f,f,f,f)', 'E8 Private, as someone who cannot open it: nothing at all');
+  '(,,f,f,f,f,f,f,f,f,f,f,f,f)', 'E8 Private, as someone who cannot open it: nothing at all');
 SELECT is(public.t141_verdict('14100000-0000-0000-0000-000000000006', 'user', '00000000-0000-0000-0000-00000000dead'),
   public.t141_verdict('14100000-0000-0000-0000-000000000006', 'user', 'b1410000-0000-0000-0000-000000000002'),
   'E9 and the same answer as for a project that does not exist (no oracle)');
 SELECT is(public.t141_verdict('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'admin', 'b1410000-0000-0000-0000-000000000001', '22222222-2222-2222-2222-222222222222'),
-  '(,,f,f,f,f,f,f,f,f,f,f,f)', 'E10 another company''s admin: nothing');
+  '(,,f,f,f,f,f,f,f,f,f,f,f,f)', 'E10 another company''s admin: nothing');
 SELECT is(public.t141_verdict('14100000-0000-0000-0000-00000000000a', 'user', 'b1410000-0000-0000-0000-000000000004'),
-  '(,,f,f,f,f,f,f,f,f,f,f,f)', 'E11 a trashed project, as its manager: cannot open it');
+  '(,,f,f,f,f,f,f,f,f,f,f,f,f)', 'E11 a trashed project, as its manager: cannot open it');
 
 RESET ROLE;
 
@@ -330,7 +334,7 @@ RESET ROLE;
 ALTER FUNCTION public.project_access_verdict(uuid) SECURITY DEFINER;
 SET LOCAL ROLE authenticated;
 SELECT isnt(public.t141_verdict('14100000-0000-0000-0000-000000000006', 'user', 'b1410000-0000-0000-0000-000000000002'),
-  '(,,f,f,f,f,f,f,f,f,f,f,f)', 'F9 control: as a definer the verdict opens Private for someone who cannot (E8 would fail)');
+  '(,,f,f,f,f,f,f,f,f,f,f,f,f)', 'F9 control: as a definer the verdict opens Private for someone who cannot (E8 would fail)');
 RESET ROLE;
 
 SELECT * FROM finish();

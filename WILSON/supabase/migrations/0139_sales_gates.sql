@@ -14,7 +14,9 @@
 --   §3  can_open_pipeline(): an admin or company manager of the caller's company by the live row, or a person who holds
 --       the manager seat on at least one live project of that company that they can see.
 --   §4  project_access_verdict(project): one row of the caller's standing on a project, each column the answer of the
---       helper the rules themselves call. SECURITY INVOKER: "can open" is the caller's own projects_select.
+--       helper the rules themselves call. SECURITY INVOKER: "can open" is the caller's own projects_select. Its
+--       can_write_items follows can_write_production_items (build 6's, a later file) once that function exists, and
+--       can_write_project until then, so the later file adds its function and nobody restates this one.
 --
 -- One transaction, re-runnable, no enum. Suite 141_sales_gates.sql.
 -- =============================================================================
@@ -140,6 +142,7 @@ RETURNS TABLE (
   is_staffed         boolean,
   can_open           boolean,
   can_write          boolean,
+  can_write_items    boolean,
   can_comment        boolean,
   can_manage_roster  boolean,
   can_access_money   boolean,
@@ -155,9 +158,10 @@ SECURITY INVOKER
 SET search_path = public
 AS $$
 DECLARE
-  v_ws  uuid := public.current_workspace_id();
-  v_me  uuid := auth.uid();
-  v_row record;
+  v_ws    uuid := public.current_workspace_id();
+  v_me    uuid := auth.uid();
+  v_row   record;
+  v_items boolean;
 BEGIN
   SELECT p.is_private, p.created_by, p.personal_owner_id
     INTO v_row
@@ -165,8 +169,14 @@ BEGIN
    WHERE p.id = p_project;
   IF NOT FOUND OR v_me IS NULL OR v_ws IS NULL THEN
     RETURN QUERY SELECT p_project, NULL::text, NULL::text, false, false, false, false, false, false, false, false,
-                        false, false, false;
+                        false, false, false, false;
     RETURN;
+  END IF;
+  -- The production items' write rule: build 6's function once it exists, the central write rule until then.
+  IF to_regprocedure('public.can_write_production_items(uuid)') IS NOT NULL THEN
+    EXECUTE 'SELECT public.can_write_production_items($1)' INTO v_items USING p_project;
+  ELSE
+    v_items := public.can_write_project(p_project);
   END IF;
   RETURN QUERY SELECT
     p_project,
@@ -178,6 +188,7 @@ BEGIN
     COALESCE(public.project_is_staffed(p_project), false),
     true,
     COALESCE(public.can_write_project(p_project), false),
+    COALESCE(v_items, false),
     COALESCE(public.can_comment_project(p_project), false),
     COALESCE(public.can_manage_project_roster(p_project), false),
     COALESCE(public.can_access_project_money(p_project), false),
@@ -217,9 +228,10 @@ COMMENT ON FUNCTION public.can_open_pipeline() IS
   'lists is decided by each table''s own rule.';
 COMMENT ON FUNCTION public.project_access_verdict(uuid) IS
   '0139: the caller''s standing on one project in one row: company role (live), seat, staffed, can open (the caller''s '
-  'own projects_select), and the answers of can_write_project, can_comment_project, can_manage_project_roster, '
-  'can_access_project_money, can_access_project_deal, can_access_project_notes. A project the caller cannot open '
-  'answers can_open false and nothing else. SECURITY INVOKER: it adds no rule of its own.';
+  'own projects_select), and the answers of can_write_project, can_write_production_items (can_write_project until '
+  'that function exists), can_comment_project, can_manage_project_roster, can_access_project_money, '
+  'can_access_project_deal, can_access_project_notes. A project the caller cannot open answers can_open false and '
+  'nothing else. SECURITY INVOKER: it adds no rule of its own.';
 
 -- §6 Post-conditions -------------------------------------------------------------------------
 DO $$
