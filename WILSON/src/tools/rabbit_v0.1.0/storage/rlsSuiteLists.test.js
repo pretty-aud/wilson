@@ -96,7 +96,8 @@ describe('rls.yml\'s failure-replay list', () => {
     // The assistant track's 0139: suite 141, no table; 0140: suite 142, no table; 0141: suite 143, clients, in
     // RLS_TABLES (client_links maps to it in COVERED_BY).
     // Build 6's 0150: suite 156, no table.
-    expect(listed.slice(-15)).toEqual(['130_moth_tag_nominations.sql', '131_moth_relationships.sql', '132_moth_mention_reservations.sql', '133_moth_history_s3.sql', '134_boards.sql', '135_board_elements.sql', '136_folder_trash_and_moves.sql', '137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '143_clients.sql', '156_assigned_to.sql'])
+    // Build 6's 0151: suites 157 and 158, no table.
+    expect(listed.slice(-15)).toEqual(['132_moth_mention_reservations.sql', '133_moth_history_s3.sql', '134_boards.sql', '135_board_elements.sql', '136_folder_trash_and_moves.sql', '137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '143_clients.sql', '156_assigned_to.sql', '157_reviewer_rule.sql', '158_no_team_rule.sql'])
   })
 })
 
@@ -146,7 +147,7 @@ describe('scripts/tap-all.mjs picks suites by number', () => {
     const files = readdirSync(SUITE_DIR)
     const picked = pickSuites(files)
     expect(picked).toHaveLength(files.filter((f) => f.endsWith('.sql')).length)
-    expect(picked.slice(-16)).toEqual(['129_moth_tag_assignments.sql', '130_moth_tag_nominations.sql', '131_moth_relationships.sql', '132_moth_mention_reservations.sql', '133_moth_history_s3.sql', '134_boards.sql', '135_board_elements.sql', '136_folder_trash_and_moves.sql', '137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '143_clients.sql', '156_assigned_to.sql'])
+    expect(picked.slice(-16)).toEqual(['131_moth_relationships.sql', '132_moth_mention_reservations.sql', '133_moth_history_s3.sql', '134_boards.sql', '135_board_elements.sql', '136_folder_trash_and_moves.sql', '137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '143_clients.sql', '156_assigned_to.sql', '157_reviewer_rule.sql', '158_no_team_rule.sql'])
     expect(picked.indexOf('10_task_dependencies.sql')).toBeLessThan(picked.indexOf('11_task_links.sql'))
   })
 })
