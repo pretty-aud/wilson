@@ -22,6 +22,7 @@ import { PROJECT } from './data/project'
 import { createNotesFixtures } from './notesFixtures'
 import { createAssistantAdminFixtures } from './assistantAdminFixtures'
 import { createPipelineFixtures, seedPipelineWorld } from './pipelineFixtures'
+import { createOverviewFixtures } from './overviewFixtures'
 import { BUILTIN } from '../../lib/aiModels'
 
 // `variant: 'game'` (the page loaded with `?fixtures=game`) switches Salt
@@ -153,6 +154,15 @@ export function buildDevFixtures({ variant = null, bins = null, connection = nul
       userId, appRole, projectId: PROJECT.id, workspaceId: WORKSPACE_ID,
       members: store.members, seats: store.projectMembers,
     }),
+
+    /**
+     * The assistant's track, build 4: the Overview's own reads
+     * (src/pipeline/overview/overviewReads.js reads `overview`): reminders,
+     * written next steps and the gates from the pipeline dataset (`pipeline`),
+     * the last change from the project rows, quiet days through the Admin
+     * terminal's settings stand-in (`assistantAdmin`).
+     */
+    overview: createOverviewFixtures({ me: userId, isAdmin: appRole === 'admin', companyId: WORKSPACE_ID, projects: () => store.projects }),
   }
 }
 
