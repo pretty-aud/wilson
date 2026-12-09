@@ -98,11 +98,12 @@ describe('rls.yml\'s failure-replay list', () => {
     // project_deals (project_payments and project_links map to it); 0144: suite 146, project_notes (client_notes and
     // company_notes map to it); 0145: suite 147, project_personal_notes (its versions map to it); 0146: suite 148,
     // workspace_assistant_settings (the state, next steps, reminders, Slack channel links and pending requests map to it).
+    // 0147: suite 149, no public table (the kept amounts are in rabbit_private).
     // Build 6's 0150: suite 156, no table.
     // Build 6's 0151: suites 157 and 158, no table.
     // 0162 (Slack): suites 172 to 175, workspace_slack, slack_identities, slack_events_seen and slack_channels,
     // each in RLS_TABLES; workspace_slack_secrets maps to 172 in COVERED_BY.
-    expect(listed.slice(-15)).toEqual(['144_workspace_table_views.sql', '145_project_deals.sql', '146_project_notes.sql', '147_project_personal_notes.sql', '148_workspace_assistant_settings.sql', '156_assigned_to.sql', '157_reviewer_rule.sql', '158_no_team_rule.sql', '164_assistant_record.sql', '165_assistant_grid.sql', '172_workspace_slack.sql', '173_slack_identities.sql', '174_slack_events_seen.sql', '175_slack_channels.sql', '180_assistant_files.sql'])
+    expect(listed.slice(-15)).toEqual(['145_project_deals.sql', '146_project_notes.sql', '147_project_personal_notes.sql', '148_workspace_assistant_settings.sql', '149_budget_total_emptied.sql', '156_assigned_to.sql', '157_reviewer_rule.sql', '158_no_team_rule.sql', '164_assistant_record.sql', '165_assistant_grid.sql', '172_workspace_slack.sql', '173_slack_identities.sql', '174_slack_events_seen.sql', '175_slack_channels.sql', '180_assistant_files.sql'])
   })
 })
 
@@ -152,7 +153,7 @@ describe('scripts/tap-all.mjs picks suites by number', () => {
     const files = readdirSync(SUITE_DIR)
     const picked = pickSuites(files)
     expect(picked).toHaveLength(files.filter((f) => f.endsWith('.sql')).length)
-    expect(picked.slice(-16)).toEqual(['143_clients.sql', '144_workspace_table_views.sql', '145_project_deals.sql', '146_project_notes.sql', '147_project_personal_notes.sql', '148_workspace_assistant_settings.sql', '156_assigned_to.sql', '157_reviewer_rule.sql', '158_no_team_rule.sql', '164_assistant_record.sql', '165_assistant_grid.sql', '172_workspace_slack.sql', '173_slack_identities.sql', '174_slack_events_seen.sql', '175_slack_channels.sql', '180_assistant_files.sql'])
+    expect(picked.slice(-16)).toEqual(['144_workspace_table_views.sql', '145_project_deals.sql', '146_project_notes.sql', '147_project_personal_notes.sql', '148_workspace_assistant_settings.sql', '149_budget_total_emptied.sql', '156_assigned_to.sql', '157_reviewer_rule.sql', '158_no_team_rule.sql', '164_assistant_record.sql', '165_assistant_grid.sql', '172_workspace_slack.sql', '173_slack_identities.sql', '174_slack_events_seen.sql', '175_slack_channels.sql', '180_assistant_files.sql'])
     expect(picked.indexOf('10_task_dependencies.sql')).toBeLessThan(picked.indexOf('11_task_links.sql'))
   })
 })

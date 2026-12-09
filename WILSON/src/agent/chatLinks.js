@@ -6,9 +6,9 @@
 //   [[nav:pipeline|Pipeline]]          the Dashboard's Pipeline tab
 //   [[nav:client:<uuid>|Acme]]         the Pipeline, with that client's panel
 //   [[nav:project:<uuid>|Billboard]]   the project, in R.A.B.B.I.T.
-// The Pipeline's event is wilson:open-pipeline, { client?, project? } (the
-// Pipeline's own); a project opens through wilson:open-rabbit-item, as
-// M.O.T.H.'s links do.
+// The Pipeline opens through its own openPipeline (src/pipeline/), which the
+// pane reads when it mounts or hears the event; a project opens through
+// wilson:open-rabbit-item, as M.O.T.H.'s links do.
 //
 // The Pipeline's side panels tell the chat box which client or project is
 // open with wilson:open-item, { kind: 'clients' | 'projects', id } or null on
@@ -16,26 +16,25 @@
 // =============================================================================
 
 import { OPEN_RABBIT_ITEM } from '../tools/rabbit_v0.1.0/state/linkedThings'
+import { openPipeline } from '../pipeline/openPipeline'
 
-export const OPEN_PIPELINE = 'wilson:open-pipeline'
 export const OPEN_ITEM = 'wilson:open-item'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
  * Follow one of the assistant's links. Answers true when it was one of them.
- * `navigateTo` changes the page; the events do the rest.
+ * The app goes to the Dashboard on the Pipeline's event, and to R.A.B.B.I.T.
+ * on the item's.
  */
-export function followAssistantLink(parts, { navigateTo, target = typeof window !== 'undefined' ? window : null } = {}) {
+export function followAssistantLink(parts, { target = typeof window !== 'undefined' ? window : null, open = openPipeline } = {}) {
   const [where, id] = parts || []
   if (where === 'pipeline') {
-    navigateTo?.('dashboard')
-    target?.dispatchEvent(new CustomEvent(OPEN_PIPELINE, { detail: {} }))
+    open({}, target)
     return true
   }
   if (where === 'client' && UUID.test(id || '')) {
-    navigateTo?.('dashboard')
-    target?.dispatchEvent(new CustomEvent(OPEN_PIPELINE, { detail: { client: id.toLowerCase() } }))
+    open({ clientId: id.toLowerCase() }, target)
     return true
   }
   if (where === 'project' && UUID.test(id || '')) {

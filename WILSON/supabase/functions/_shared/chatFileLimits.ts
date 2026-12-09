@@ -43,6 +43,8 @@ export const CHAT_FILE_LIMITS = Object.freeze({
   totalBytes: 60 * MB,
   /** Characters of a text file that a turn reads; the rest is cut. */
   textChars: 400000,
+  /** Characters of all the text files of one turn together that the server reads. */
+  textCharsTogether: 300000,
   /** Hours a stored file is kept before the sweep removes it. */
   keepHours: 24,
   /** Files one person may have stored at once (those of the last keepHours). */
@@ -55,6 +57,7 @@ export type ChatFileLimits = {
   readonly files: number
   readonly totalBytes: number
   readonly textChars: number
+  readonly textCharsTogether: number
   readonly keepHours: number
   readonly dayFiles: number
 }
@@ -166,8 +169,9 @@ export function chatFileWords(limits: ChatFileLimits = CHAT_FILE_LIMITS) {
     imageTooLarge: (name: string) => `${name} is over ${chatFileSize(limits.imageBytes)}, the limit for an image.`,
     tooMany: `At most ${countWord(limits.files)} files can go with one message.`,
     tooMuch: `These files are over ${chatFileSize(limits.totalBytes)} together.`,
-    textCut: `first ${figures(limits.textChars)} characters`,
+    textCutTogether: `Only the first ${figures(limits.textCharsTogether)} characters of the text files together are read.`,
     signedOut: 'Sign in to your workspace to attach files.',
+    dayFull: `You have ${countWord(limits.dayFiles)} files in the chat from the last day, the most it holds. Each leaves a day after it was attached.`,
   }
 }
 
