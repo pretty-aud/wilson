@@ -235,5 +235,17 @@ verify_jwt = false
 [functions.gateway-reach]
 verify_jwt = false
 
+# The Slack side (migration 0162). slack-events is called by Slack, not by a
+# person: there is no sign-in token to verify, and in-function checks stand in
+# (the company found by Slack's team id, the request by that company's own
+# signing secret over the raw body, a flood guard that fails closed).
+# slack-settings is the Admin terminal's Slack card: adminGuard (a live admin,
+# the two-factor step-up), the same gateway opt-out as every function here.
+[functions.slack-events]
+verify_jwt = false
+
+[functions.slack-settings]
+verify_jwt = false
+
 [analytics]
 enabled = false

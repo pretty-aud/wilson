@@ -121,8 +121,9 @@ GRANT EXECUTE ON FUNCTION public.t139_as(uuid, uuid, text), public.t139_plan(tex
 SELECT is(
   (SELECT count(*)::int FROM pg_policies
     WHERE COALESCE(qual, '') || COALESCE(with_check, '') LIKE '%SELECT %has_active_membership(%current_workspace_id()) AS has_active_membership)%'),
-  209,
-  '209 policies ask has_active_membership once per statement, inside a sub-select (186; 0141''s seven, 0142''s four, 0143''s twelve)');
+  210,
+  -- slack_channels_select (0162) asks it in the sub-select.
+  '210 policies ask has_active_membership once per statement, inside a sub-select (186; 0141''s seven, 0142''s four, 0143''s twelve, 0162''s one)');
 -- 2
 SELECT is(public.t139_per_row(), 'public.auth_events.auth_events_insert, public.workspace_members.ws_members_admin_write, public.workspace_members.ws_members_select',
   'exactly three still ask per row: auth_events_insert, and workspace_members'' two read-side policies');
@@ -151,8 +152,8 @@ SELECT is(
 -- 7
 SELECT is(
   (SELECT count(*)::int FROM pg_policies WHERE COALESCE(qual, '') || COALESCE(with_check, '') LIKE '%has_active_membership(%'),
-  212,
-  '212 policies call it at all (189; 0141''s seven, 0142''s four, 0143''s twelve)');
+  213,
+  '213 policies call it at all (189; 0141''s seven, 0142''s four, 0143''s twelve, 0162''s one)');
 
 -- ── B. The plans ───────────────────────────────────────────────────────────────
 INSERT INTO public.tasks (id, project_id, workspace_id, title) VALUES
