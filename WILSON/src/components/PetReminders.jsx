@@ -11,7 +11,7 @@
 // in, or not on this server yet: nothing is shown.
 // =============================================================================
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 // Loaded when first needed, so the pet does not make a database client by being drawn.
 const OVERVIEW_READS = () => import('../pipeline/overview/overviewReads').then((m) => m.overviewReads)
@@ -32,11 +32,13 @@ export default function PetReminders({ enabled, isDarkPage, reads = null, now = 
   const [rows, setRows] = useState([])
   const [busy, setBusy] = useState(null)
   const [words, setWords] = useState(null)
+  // Marked done here: an older read that lands after Done never brings one back.
+  const finished = useRef(new Set())
 
   const load = useCallback(async () => {
     try {
       const r = reads ?? await OVERVIEW_READS()
-      setRows(dueForPet(await r.myOpenReminders(), now()))
+      setRows(dueForPet(await r.myOpenReminders(), now()).filter((x) => !finished.current.has(x.id)))
     } catch {
       setRows([]) // not on this server, or not readable now: the pet says nothing
     }
@@ -55,6 +57,7 @@ export default function PetReminders({ enabled, isDarkPage, reads = null, now = 
     try {
       const r = reads ?? await OVERVIEW_READS()
       await r.setReminderDone(id, new Date(now()).toISOString())
+      finished.current.add(id)
       setRows((list) => list.filter((r) => r.id !== id))
     } catch (err) {
       setWords(err?.message || 'The reminder could not be changed.')

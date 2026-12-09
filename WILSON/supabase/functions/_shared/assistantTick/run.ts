@@ -94,7 +94,7 @@ export async function makeBrief(db: TickDb, slack: CompanySlack | null, company:
   const due = briefDue(company.settings, now)
   if (!due.due) return 0
   const data = await db.briefData(company.workspace_id)
-  const brief = buildBrief(data, due, now, company.settings.quiet_days)
+  const brief = buildBrief(data, due, now, company.settings.quiet_days, company.settings.allow_money === true)
   const saved = await db.saveBrief(company.workspace_id, { text: brief.text, kind: brief.kind, day: brief.day }, due.since)
   if (!saved) return 0 // already made today: neither saved nor sent again
   if (slack) await slack.deliverBrief(brief.text)
@@ -124,13 +124,15 @@ export async function runTick(deps: TickDeps): Promise<StepOutcome[]> {
   for (const company of companies) {
     const ws = company.workspace_id
     const now = deps.now()
+    await step(out, ws, 'tidy', () => deps.db.tidy(ws), deps.log)
+    // Everything that sends or writes for the company waits for its assistant to be switched on.
+    if (company.settings?.assistant_on !== true) continue
     let slack: CompanySlack | null = null
     try {
       slack = await deps.slack.slackFor(ws)
     } catch {
       slack = null // when Slack cannot be read, nothing is sent
     }
-    await step(out, ws, 'tidy', () => deps.db.tidy(ws), deps.log)
     await step(out, ws, 'reminders', () => sendReminders(deps.db, slack, ws), deps.log)
     await step(out, ws, 'brief', () => makeBrief(deps.db, slack, company, now), deps.log)
     for (const extra of deps.extra ?? []) await step(out, ws, extra.name, () => extra.run(company, now), deps.log)

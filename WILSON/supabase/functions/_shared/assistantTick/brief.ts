@@ -124,10 +124,13 @@ function more(n: number): string[] {
   return n > LIST_MAX ? [`- and ${n - LIST_MAX} more`] : []
 }
 
-export type Brief = { kind: BriefKind; day: string; text: string; figures: PipelineOverview['headline'] }
+export type Brief = { kind: BriefKind; day: string; text: string; figures: PipelineOverview['headline'] | null }
 
-/** The brief's text. Every figure is pipelineCompute's. */
-export function buildBrief(data: BriefData, due: Extract<BriefDue, { due: true }>, now: Date, quietDays: unknown): Brief {
+/**
+ * The brief's text. Every figure is pipelineCompute's. With the company's
+ * money switch off (`money` false) no amount, total or payment is in it.
+ */
+export function buildBrief(data: BriefData, due: Extract<BriefDue, { due: true }>, now: Date, quietDays: unknown, money: boolean): Brief {
   const o = pipelineOverview(
     { deals: data.deals, payments: data.payments, lastChanges: data.lastChanges, reminders: [], quietDays },
     { now, timeZone: due.timeZone },
@@ -138,32 +141,34 @@ export function buildBrief(data: BriefData, due: Extract<BriefDue, { due: true }
   lines.push('')
   if (h.projectCount === 0) {
     lines.push('No project has a stage yet, so there is nothing in the pipeline.')
-    return { kind: due.kind, day: due.day, text: lines.join('\n'), figures: h }
+    return { kind: due.kind, day: due.day, text: lines.join('\n'), figures: money ? h : null }
   }
   lines.push(`Active projects: ${h.activeCount}. Open bids: ${h.openBidCount}.`)
-  lines.push(`Bid pipeline: ${fmtTotals(h.bidPipeline)}.`)
-  lines.push(`Revenue this year: ${fmtTotals(h.revenueThisYear)}.`)
-  lines.push(`Outstanding: ${fmtTotals(h.outstanding)}.` +
-    (h.overdueCount > 0 ? ` Overdue: ${h.overdueCount} (${fmtTotals(h.overdue)}).` : ' Nothing overdue.'))
+  if (money) {
+    lines.push(`Bid pipeline: ${fmtTotals(h.bidPipeline)}.`)
+    lines.push(`Revenue this year: ${fmtTotals(h.revenueThisYear)}.`)
+    lines.push(`Outstanding: ${fmtTotals(h.outstanding)}.` +
+      (h.overdueCount > 0 ? ` Overdue: ${h.overdueCount} (${fmtTotals(h.overdue)}).` : ' Nothing overdue.'))
+  }
 
-  const week = o.week.filter((w) => w.kind !== 'reminder')
+  const week = o.week.filter((w) => w.kind !== 'reminder' && (money || w.kind !== 'payment'))
   lines.push('')
   lines.push(`This week, through ${o.weekEnd}:`)
   if (week.length === 0) lines.push('- nothing due')
   for (const w of week.slice(0, LIST_MAX)) {
-    const amount = w.amount !== null && w.currency ? ` (${fmtMoney({ currency: w.currency, amount: w.amount })})` : ''
+    const amount = money && w.amount !== null && w.currency ? ` (${fmtMoney({ currency: w.currency, amount: w.amount })})` : ''
     lines.push(`- ${w.date}${w.overdue ? ', overdue' : ''}: ${plain(w.text)}${amount}`)
   }
   lines.push(...more(week.length))
 
   if (due.kind === 'weekly') {
     lines.push('')
-    lines.push('Open bids, largest first:')
+    lines.push(money ? 'Open bids, largest first:' : 'Open bids:')
     if (o.bids.length === 0) lines.push('- none')
     for (const b of o.bids.slice(0, LIST_MAX)) {
-      const bid = b.bid_budget !== null ? fmtMoney({ currency: b.currency, amount: b.bid_budget }) : 'no bid budget'
+      const bid = !money ? '' : b.bid_budget !== null ? `: ${fmtMoney({ currency: b.currency, amount: b.bid_budget })}` : ': no bid budget'
       const chance = b.award_chance !== null ? `, ${b.award_chance}%` : ''
-      lines.push(`- ${plain(b.title) || 'Untitled project'} (${STAGE_LABELS[b.sales_stage!]}): ${bid}${chance}`)
+      lines.push(`- ${plain(b.title) || 'Untitled project'} (${STAGE_LABELS[b.sales_stage!]})${bid}${chance}`)
     }
     lines.push(...more(o.bids.length))
   }
@@ -175,11 +180,12 @@ export function buildBrief(data: BriefData, due: Extract<BriefDue, { due: true }
     lines.push(...more(o.quiet.items.length))
   }
 
-  if (o.nextSteps.length > 0) {
+  const steps = o.nextSteps.filter((n) => money || (n.amount === null && n.payment_id === null))
+  if (steps.length > 0) {
     lines.push('')
     lines.push('Next steps from the data:')
-    for (const n of o.nextSteps.slice(0, LIST_MAX)) lines.push(`- ${plain(n.title)}: ${plain(n.text)}`)
-    lines.push(...more(o.nextSteps.length))
+    for (const n of steps.slice(0, LIST_MAX)) lines.push(`- ${plain(n.title)}: ${plain(n.text)}`)
+    lines.push(...more(steps.length))
   }
-  return { kind: due.kind, day: due.day, text: lines.join('\n'), figures: h }
+  return { kind: due.kind, day: due.day, text: lines.join('\n'), figures: money ? h : null }
 }

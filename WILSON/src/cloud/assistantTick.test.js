@@ -106,7 +106,7 @@ describe('the door', () => {
 
 // ── 2. When a brief is due ─────────────────────────────────────────────────
 
-const BASE = { brief_daily: true, brief_weekly: false, brief_hour: 8, brief_weekday: 1, brief_timezone: 'Europe/London' }
+const BASE = { brief_daily: true, brief_weekly: false, brief_hour: 8, brief_weekday: 1, brief_timezone: 'Europe/London', assistant_on: true, allow_money: true }
 // 2026-12-09 is a Wednesday (weekday 3). London is UTC+0 in December.
 const AT = (iso) => new Date(iso)
 
@@ -147,6 +147,9 @@ describe('when a brief is due', () => {
     expect(startOfLocalDay(2026, 3, 29, 'Europe/London').toISOString()).toBe('2026-03-29T00:00:00.000Z')
     expect(startOfLocalDay(2026, 3, 30, 'Europe/London').toISOString()).toBe('2026-03-29T23:00:00.000Z')
     expect(startOfLocalDay(2026, 12, 9, 'Asia/Tokyo').toISOString()).toBe('2026-12-08T15:00:00.000Z')
+    // Santiago skips midnight on 2026-09-06: the day starts at 01:00 there (UTC-3), 04:00 UTC.
+    expect(startOfLocalDay(2026, 9, 6, 'America/Santiago').toISOString()).toBe('2026-09-06T04:00:00.000Z')
+    expect(startOfLocalDay(2026, 9, 7, 'America/Santiago').toISOString()).toBe('2026-09-07T03:00:00.000Z')
   })
 })
 
@@ -164,7 +167,7 @@ describe('the brief\'s words', () => {
   it('every figure is pipelineCompute\'s', () => {
     const now = AT('2026-12-09T09:00:00Z')
     const due = briefDue(BASE, now)
-    const brief = buildBrief({ deals: DEALS, payments: PAYMENTS, lastChanges: [] }, due, now, 14)
+    const brief = buildBrief({ deals: DEALS, payments: PAYMENTS, lastChanges: [] }, due, now, 14, true)
     const o = pipelineOverview({ deals: DEALS, payments: PAYMENTS, lastChanges: [], reminders: [], quietDays: 14 }, { now, timeZone: 'Europe/London' })
     expect(brief.figures).toEqual(o.headline)
     expect(brief.text).toContain('Bid pipeline: $80,000.00.')
@@ -176,9 +179,20 @@ describe('the brief\'s words', () => {
   it('the weekly one lists the open bids', () => {
     const now = AT('2026-12-09T09:00:00Z')
     const due = briefDue({ ...BASE, brief_weekly: true, brief_weekday: 3 }, now)
-    const brief = buildBrief({ deals: DEALS, payments: [], lastChanges: [] }, due, now, 14)
+    const brief = buildBrief({ deals: DEALS, payments: [], lastChanges: [] }, due, now, 14, true)
     expect(brief.text).toContain('Open bids, largest first:')
     expect(brief.text).toContain('- Zenith spot (Bidding): $80,000.00, 60%')
+  })
+
+  it('with the money switch off, no amount, total or payment is in it (control: on, they are)', () => {
+    const now = AT('2026-12-09T09:00:00Z')
+    const due = briefDue({ ...BASE, brief_weekly: true, brief_weekday: 3 }, now)
+    const off = buildBrief({ deals: DEALS, payments: PAYMENTS, lastChanges: [] }, due, now, 14, false)
+    expect(off.text).not.toMatch(/[0-9],[0-9]{3}|[0-9][.][0-9]{2}|Bid pipeline|Revenue|Outstanding|Overdue|Deposit|Invoice|Chase/)
+    expect(off.figures).toBeNull()
+    expect(off.text).toContain('- Zenith spot (Bidding), 60%')
+    const on = buildBrief({ deals: DEALS, payments: PAYMENTS, lastChanges: [] }, due, now, 14, true)
+    expect(on.text).toMatch(/[0-9],[0-9]{3}[.][0-9]{2}/)
   })
 
   it('a title is put in as plain words, never markup or a new line', () => {
@@ -187,7 +201,7 @@ describe('the brief\'s words', () => {
 
   it('no stage anywhere: one plain line', () => {
     const now = AT('2026-12-09T09:00:00Z')
-    const brief = buildBrief({ deals: [], payments: [], lastChanges: [] }, briefDue(BASE, now), now, 14)
+    const brief = buildBrief({ deals: [], payments: [], lastChanges: [] }, briefDue(BASE, now), now, 14, true)
     expect(brief.text).toContain('nothing in the pipeline')
   })
 
@@ -347,6 +361,12 @@ describe('the brief, once a day', () => {
     expect(state.briefs).toHaveLength(0)
   })
 
+  it('the money switch reaches the brief from the company settings', async () => {
+    const { db, state } = fakeDb()
+    await makeBrief(db, null, { workspace_id: 'ws-acme', settings: { ...BASE, allow_money: false } }, AT('2026-12-09T09:00:00Z'))
+    expect(state.briefs[0].text).not.toMatch(/Bid pipeline/)
+  })
+
   it('Slack off: the brief is only saved', async () => {
     const { db, state } = fakeDb()
     expect(await makeBrief(db, null, { workspace_id: 'ws-acme', settings: BASE }, AT('2026-12-09T09:00:00Z'))).toBe(1)
@@ -365,6 +385,19 @@ describe('one tick', () => {
     expect(state.briefs).toHaveLength(1)
   })
 
+  it('a company whose assistant is off: only tidy runs; nothing read for Slack, claimed or saved', async () => {
+    const { db, state } = fakeDb({ companies: async () => [{ workspace_id: 'ws-acme', settings: { ...BASE, assistant_on: false } }] })
+    const slackFor = vi.fn(async () => fakeSlack().company)
+    const out = await runTick({ db, slack: { slackFor }, now: () => AT('2026-12-09T09:00:00Z') })
+    expect(out.map((o) => o.step)).toEqual(['tidy'])
+    expect(slackFor).not.toHaveBeenCalled()
+    expect(state.calls.filter((c) => c[0] !== 'tidy')).toEqual([])
+    // Control: switched on, the other steps run.
+    const { db: db2 } = fakeDb()
+    const out2 = await runTick({ db: db2, slack: { slackFor }, now: () => AT('2026-12-09T09:00:00Z') })
+    expect(out2.map((o) => o.step)).toEqual(['tidy', 'reminders', 'brief'])
+  })
+
   it('a Slack port that cannot be read sends nothing', async () => {
     const { db, state } = fakeDb()
     await runTick({ db, slack: { slackFor: async () => { throw new Error('x') } }, now: () => AT('2026-12-09T09:00:00Z') })
@@ -375,7 +408,9 @@ describe('one tick', () => {
     const calls = []
     const client = { rpc: async (fn, args) => { calls.push([fn, args]); return { data: fn === 'assistant_tick_companies' ? [] : null, error: null } } }
     const db = tickDb(client)
-    await db.tidy('ws-1'); await db.dueReminders('ws-1'); await db.claimReminder('ws-1', 'r'); await db.saveBrief('ws-1', {}, 'x')
+    await db.tidy('ws-1'); await db.dueReminders('ws-1'); await db.claimReminder('ws-1', 'r'); await db.releaseReminder('ws-1', 'r')
+    await db.reminderSent('ws-1', 'r'); await db.briefData('ws-1'); await db.saveBrief('ws-1', {}, 'x')
+    expect(calls).toHaveLength(7)
     for (const [fn, args] of calls) {
       expect(fn).toMatch(/^assistant_tick_/)
       expect(args.p_workspace).toBe('ws-1')

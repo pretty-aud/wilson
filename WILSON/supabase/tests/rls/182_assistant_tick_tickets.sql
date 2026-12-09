@@ -1,5 +1,5 @@
 -- =============================================================================
--- 182_assistant_tick_ticket.sql: the assistant's hourly tick (0170).
+-- 182_assistant_tick_tickets.sql: the assistant's hourly tick (0170).
 --
 -- A. Structure: the address table and the tickets are closed to every client
 --    role (row security on and forced; the server role reads, nobody writes);
@@ -15,7 +15,7 @@
 -- =============================================================================
 
 BEGIN;
-SELECT plan(28);
+SELECT plan(29);
 
 -- ── A. Structure ─────────────────────────────────────────────────────────────
 
@@ -69,11 +69,12 @@ SELECT is((SELECT count(*) FROM public.assistant_tick_tickets), 0::bigint, 'B2 a
 -- ── C. With an address (never sent: this transaction is rolled back) ─────────
 
 INSERT INTO public.assistant_tick_address (url) VALUES ('https://tick.example.invalid/functions/v1/assistant-tick');
-SELECT ok(
-  CASE WHEN to_regprocedure('net.http_post(text, jsonb, jsonb, jsonb, integer)') IS NULL
-       THEN public.assistant_tick_fire() = 'no_net' AND (SELECT count(*) FROM public.assistant_tick_tickets) = 0
-       ELSE public.assistant_tick_fire() = 'fired' AND (SELECT count(*) FROM public.assistant_tick_tickets) = 1 END,
-  'C1 with an address the knock writes one ticket (none, and says no_net, where pg_net is absent)');
+SELECT is(public.assistant_tick_fire(),
+  CASE WHEN to_regprocedure('net.http_post(text, jsonb, jsonb, jsonb, integer)') IS NULL THEN 'no_net' ELSE 'fired' END,
+  'C1 with an address the knock fires (says no_net where pg_net is absent)');
+SELECT is((SELECT count(*) FROM public.assistant_tick_tickets),
+  CASE WHEN to_regprocedure('net.http_post(text, jsonb, jsonb, jsonb, integer)') IS NULL THEN 0::bigint ELSE 1::bigint END,
+  'C1b and writes exactly one ticket (none where pg_net is absent)');
 SELECT throws_ok($$ INSERT INTO public.assistant_tick_address (singleton, url) VALUES (false, 'https://x.example.invalid/functions/v1/assistant-tick') $$,
   '23514'::char(5), NULL, 'C2 the address table holds one row at most');
 SELECT throws_ok($$ UPDATE public.assistant_tick_address SET url = 'http://tick.example.invalid/functions/v1/assistant-tick' $$,
