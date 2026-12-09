@@ -11,13 +11,16 @@
 //     step for each tool, then one done line; a refusal before the turn is the
 //     server's JSON answer, with its status;
 //   * Undo answers { turn, undone, kept, text }, in the server's words;
-//   * the bucket keeps 0168's write rule: the person's own first folder, the
-//     path's shape, the size, and the day's 50 files.
+//   * the bucket keeps 0168's rules: the person's own first folder, the
+//     path's shape, the sizes (never empty; a picture at most 7 MB), the
+//     day's 50 files, and a file readable for a day.
 //
 // What the canned assistant says is chosen from the message, by script:
 //   * files attached: what it counted in each;
-//   * a stage ("move ... to Active", "... next stage") or an award chance
-//     ("award chance 60%"): the change, made through the Pipeline's in-memory
+//   * an ask with a verb, never a question, for a stage ("move Salt Hours to
+//     Active", "... to the next stage") or an award chance ("set the award
+//     chance of Salt Hours to 60%"), for the project the message names or the
+//     one open on screen: the change, made through the Pipeline's in-memory
 //     data (build 3's stand-in) as the person, whose gate decides. A person
 //     outside the project's money audience is refused by role, in the
 //     server's sentence. Undo puts each value back where the row still holds
@@ -49,15 +52,28 @@ export function nextStage(stage) {
   return at >= 0 && at < STAGES.indexOf('delivered') ? STAGES[at + 1] : null
 }
 
-/** What a message asks to change, by script: a stage (named, or 'next'), an award chance. Null: nothing. */
+/**
+ * What a message asks to change, by script: a stage (named, or 'next'), an award chance. Null: nothing.
+ * Only an ask with a verb is acted on, and never a question ("What stage is Salt Hours at?"). The stage
+ * named last wins ("from Bidding to Active" is Active), as a whole word ("inactive" names none).
+ */
 export function parseAsk(message) {
   const text = String(message || '').toLowerCase()
-  const named = STAGES.find((s) => text.includes(s)) || null
-  const stage = /\bstage\b|\bmove\b/.test(text) ? (named || 'next') : null
-  const m = text.match(/\bchance\b\D{0,20}(\d{1,4})/)
+  if (text.includes('?') || !/\b(move|set|put|change|make)\b/.test(text)) return null
+  let named = null
+  let at = -1
+  for (const s of STAGES) {
+    const last = [...text.matchAll(new RegExp(`\\b${s}\\b`, 'g'))].pop()
+    if (last && last.index > at) { named = s; at = last.index }
+  }
+  const stage = named || (/\bnext stage\b/.test(text) ? 'next' : null)
+  const m = text.match(/\bchance\b\D{0,60}(\d{1,4})/)
   const chance = m ? Number(m[1]) : null
   return stage || chance != null ? { stage, chance } : null
 }
+
+/** Where a changed value stands now: still the turn's, back where it was, or changed by someone since. */
+const stateOf = (value, turnValue, before) => (value === turnValue ? 'turn' : value === before ? 'before' : 'other')
 
 const jsonAnswer = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
@@ -107,6 +123,8 @@ export function createAssistantFixtures({
   const turns = new Map()
   const mine = (path) => !!userId && parseChatFilePath(path)?.userId === userId
   const filesToday = () => [...stored.entries()].filter(([p, f]) => mine(p) && clock() - f.at < DAY_MS).length
+  // 0168's read rule: the person's own file, for a day; after that it is not there for them, swept or not.
+  const readable = (path) => mine(path) && stored.has(path) && clock() - stored.get(path).at < DAY_MS
 
   // ── The canned turns ──────────────────────────────────────────────────────
 
@@ -131,6 +149,7 @@ export function createAssistantFixtures({
     }
   }
 
+  /** The project a change is for: one the message names, else the one open on screen, else none (never a guess). */
   function target(message, open) {
     const text = String(message || '').toLowerCase()
     const named = (projects() || [])
@@ -138,15 +157,19 @@ export function createAssistantFixtures({
       .sort((a, b) => b.title.length - a.title.length)[0]
     if (named) return named.id
     if (open?.kind === 'projects' && isUuid(open.id)) return open.id
-    return fixtureProjectId
+    return null
   }
 
   async function change(turn, ask, projectId) {
     const pipe = pipeline()
     if (!pipe) return { steps: [{ type: 'step', tool: 'pipeline', ok: false }], text: TOOL_REFUSALS.not_ready, refusals: [{ code: 'not_ready' }] }
-    const row = projectId ? await pipe.getProjectSales(projectId) : null
+    if (!projectId) {
+      const example = (projects() || []).find((p) => p?.id === fixtureProjectId)?.title
+      return { steps: [], text: `Which project? Name it as it is written${example ? ` (for example ${example})` : ''}, or open it, and ask again.` }
+    }
+    const row = await pipe.getProjectSales(projectId)
     if (!row) {
-      return { steps: [{ type: 'step', tool: 'get_project', ok: false }], text: TOOL_REFUSALS.not_found, refusals: [{ code: 'not_found', kind: 'projects', ...(projectId ? { id: projectId } : {}) }] }
+      return { steps: [{ type: 'step', tool: 'get_project', ok: false }], text: TOOL_REFUSALS.not_found, refusals: [{ code: 'not_found', kind: 'projects', id: projectId }] }
     }
     const name = String(row.title || 'The project')
     const link = `[[nav:project:${row.id}|${name}]]`
@@ -179,7 +202,7 @@ export function createAssistantFixtures({
           steps.push({ type: 'step', tool: 'set_project_stage', ok: true })
           made.push({
             change: { kind: 'projects', id: row.id, project: row.id, action: 'updated', fields: ['sales_stage'], label: name },
-            check: async () => (await pipe.getProjectSales(row.id))?.sales_stage === to,
+            now: async () => stateOf((await pipe.getProjectSales(row.id))?.sales_stage ?? null, to, from),
             put: () => pipe.setProjectStage(row.id, from),
           })
           said.push(`Moved ${link} ${from ? `from ${STAGE_LABELS[from]} ` : ''}to ${STAGE_LABELS[to]}.`)
@@ -191,7 +214,7 @@ export function createAssistantFixtures({
     if (ask.chance != null) {
       if (!Number.isInteger(ask.chance) || ask.chance < 0 || ask.chance > 100) {
         steps.push({ type: 'step', tool: 'save_deal', ok: false })
-        refusals.push({ code: 'bad_value', kind: 'project_deals' })
+        refusals.push({ code: 'bad_value', kind: 'projects', id: row.id })
         said.push(`${TOOL_REFUSALS.bad_value} An award chance is from 0 to 100%.`)
       } else {
         const deal = await pipe.getDeal(row.id)
@@ -199,22 +222,24 @@ export function createAssistantFixtures({
         if (before === ask.chance) said.push(`The award chance of ${link} is already ${ask.chance}%.`)
         else {
           try {
-            const saved = await pipe.saveDeal(row.id, { award_chance: ask.chance })
+            await pipe.saveDeal(row.id, { award_chance: ask.chance })
             steps.push({ type: 'step', tool: 'save_deal', ok: true })
+            // As the server records a deal's figures: on the project, as an update.
             made.push({
-              change: { kind: 'project_deals', id: saved?.id || deal?.id || row.id, project: row.id, action: deal ? 'updated' : 'created', fields: ['award_chance'], label: name },
-              check: async () => (await pipe.getDeal(row.id))?.award_chance === ask.chance,
+              change: { kind: 'projects', id: row.id, project: row.id, action: 'updated', fields: ['award_chance'], label: name },
+              now: async () => stateOf((await pipe.getDeal(row.id))?.award_chance ?? null, ask.chance, before),
               put: () => pipe.saveDeal(row.id, { award_chance: before }),
             })
             said.push(`Set the award chance of ${link} to ${ask.chance}%${before != null ? ` (it was ${before}%)` : ''}.`)
           } catch {
-            refused('save_deal', 'project_deals', deal?.id || row.id)
+            refused('save_deal', 'projects', row.id)
           }
         }
       }
     }
     if (made.length) turns.set(turn, { owner: userId, made, undone: false })
-    return { steps, text: said.join(' '), changes: made.map((m) => m.change), refusals, reload: made.length ? [row.id] : [] }
+    // A project is a live kind: the screens hear of it by themselves, so nothing is reloaded (as the server).
+    return { steps, text: said.join(' '), changes: made.map((m) => m.change), refusals, reload: [] }
   }
 
   async function plain() {
@@ -243,7 +268,7 @@ export function createAssistantFixtures({
     const message = typeof body?.message === 'string' ? body.message : ''
     if (!userId) refusal = refusalBody('not_signed_in')
     else if (!isUuid(body?.conversation) || !message.trim() || message.length > MESSAGE_MAX) refusal = refusalBody('bad_request')
-    else if ((Array.isArray(body.files) ? body.files : []).some((f) => !mine(f?.ref) || !stored.has(f.ref))) refusal = refusalBody('file_not_found')
+    else if ((Array.isArray(body.files) ? body.files : []).some((f) => !readable(f?.ref))) refusal = refusalBody('file_not_found')
     if (refusal) {
       const res = jsonAnswer(refusal.status, refusal.body)
       return { ok: true, status: res.status, res }
@@ -279,13 +304,19 @@ export function createAssistantFixtures({
     t.undone = true
     const undone = []
     const kept = []
+    let already = 0
     for (const m of [...t.made].reverse()) {
-      let back = false
-      try {
-        if (await m.check()) { await m.put(); back = true }
-      } catch { back = false }
-      ;(back ? undone : kept).push({ kind: m.change.kind, id: m.change.id, project: m.change.project })
+      const ref = { kind: m.change.kind, id: m.change.id, project: m.change.project }
+      let state = 'other'
+      try { state = await m.now() } catch { state = 'other' }
+      if (state === 'before') { already += 1; continue }
+      if (state === 'turn') {
+        try { await m.put(); undone.push(ref); continue } catch { /* kept, below */ }
+      }
+      kept.push(ref)
     }
+    // As the server: nothing taken back now, and what there was already back where it was, is "already undone".
+    if (!undone.length && already > 0 && !kept.length) return no('already_undone')
     const n = undone.length
     const text = `Took back ${n} change${n === 1 ? '' : 's'}.${kept.length ? ` ${kept.length} could not be taken back: they were changed since, or need someone else.` : ''}`
     return { ok: true, status: 200, data: { turn: newId(), undone, kept, text } }
@@ -317,6 +348,8 @@ export function createAssistantFixtures({
         if (opts.contentType && opts.contentType !== parsed.kind.type) return bucketError(415, 'mime type not supported')
         const size = Number(body?.size) || 0
         if (size > CHAT_FILE_LIMITS.fileBytes) return bucketError(413, 'The object exceeded the maximum allowed size')
+        // 0168's assistant_file_ok: never empty, and a picture at most 7 MB.
+        if (size <= 0 || (parsed.kind.cls === 'image' && size > CHAT_FILE_LIMITS.imageBytes)) return bucketError(403, 'new row violates row-level security policy')
         if (stored.has(path)) return bucketError(409, 'The resource already exists')
         if (filesToday() >= CHAT_FILE_LIMITS.dayFiles) return bucketError(403, 'new row violates row-level security policy')
         stored.set(path, { blob: body, size, at: clock() })

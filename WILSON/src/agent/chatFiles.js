@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase } from '../cloud/auth/supabaseClient'
 import { callEdgeFunction } from '../cloud/edgeFunctions'
-import { devFixtures } from '../dev/devFixtures'
+import { devFixtures, devFixturesActive } from '../dev/devFixtures'
 import {
   CHAT_FILES_BUCKET, CHAT_FILE_LIMITS, chatFileKind, chatFileKindOfBytes, chatFilePath,
   chatFileRefusal, chatFilesRefusal, chatFileWords,
@@ -26,10 +26,12 @@ import {
 
 const newId = () => globalThis.crypto.randomUUID()
 
-// Dev fixtures (dev builds only): the in-memory bucket and sweep stand in for the cloud's.
+// Dev fixtures (dev builds only): the in-memory bucket and sweep stand in for the cloud's. With the fixtures on
+// and them missing (they failed to load) there is no bucket and no sweep, and nothing is sent.
 const fixtureChat = () => (import.meta.env.DEV && devFixtures()?.assistant) || null
-const chatClient = () => fixtureChat()?.client || supabase
-const sweepCall = () => fixtureChat()?.call || callEdgeFunction
+const noSweep = async () => ({ ok: false, status: 0, code: 'network', data: null, words: null })
+const chatClient = () => fixtureChat()?.client || (import.meta.env.DEV && devFixturesActive() ? null : supabase)
+const sweepCall = () => fixtureChat()?.call || (import.meta.env.DEV && devFixturesActive() ? noSweep : callEdgeFunction)
 
 /** The sentence for an upload that did not land. */
 export function uploadFailedWords(name) {

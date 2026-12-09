@@ -13,12 +13,14 @@
 // =============================================================================
 
 import { callEdgeFunction } from '../cloud/edgeFunctions'
-import { devFixtures } from '../dev/devFixtures'
+import { devFixtures, devFixturesActive } from '../dev/devFixtures'
 
 export const ASSISTANT_FUNCTION = 'assistant-chat'
 
-// Dev fixtures (dev builds only): the canned assistant answers in place of the server.
-const serverCall = () => (import.meta.env.DEV && devFixtures()?.assistant?.call) || callEdgeFunction
+// Dev fixtures (dev builds only): the canned assistant answers in place of the server. With the fixtures on and
+// no canned assistant (they failed to load) nothing is sent: the road is on there only for the canned one.
+const noServer = async () => ({ ok: false, status: 0, code: 'network', data: null, words: null })
+const serverCall = () => (import.meta.env.DEV && devFixtures()?.assistant?.call) || (import.meta.env.DEV && devFixturesActive() ? noServer : callEdgeFunction)
 
 /** The browser waits this long for a turn's last line (the server stops itself well before). */
 export const TURN_WAIT_MS = 10 * 60 * 1000

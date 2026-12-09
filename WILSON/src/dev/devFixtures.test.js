@@ -134,6 +134,20 @@ describe('the dev fixtures switch is gated on import.meta.env.DEV', () => {
     expect(bad.indexOf('import.meta.env.DEV && devFixtures()')).toBeGreaterThan(bad.search(/supabase\.auth\.getSession\(\)/))
   })
 
+  it('build 8: in the chat box\'s seams the cloud client and the server\'s caller are named only on a guarded line', () => {
+    // A helper defined at the top passes the guard-before-call check above even if a later function called
+    // the client directly (review round 1); here every line that names either one must name DEV.
+    // Read outside quotes: a module path such as '../../supabase/functions/…' names neither.
+    const names = (l) => /\bsupabase\b|\bcallEdgeFunction\b/.test(l.replace(/'[^']*'/g, "''"))
+    const unguarded = (src) => codeLines(src).filter((l) => names(l) && !/^\s*import\b/.test(l) && !l.includes('import.meta.env.DEV'))
+    for (const f of ['agent/assistantClient.js', 'agent/chatFiles.js', 'agent/useDueReminders.js']) {
+      expect(codeLines(read(join(SRC, f))).some((l) => names(l) && l.includes('import.meta.env.DEV')), f).toBe(true)
+      expect(unguarded(read(join(SRC, f))), f).toEqual([])
+    }
+    // The control: a direct call further down is caught.
+    expect(unguarded("import { supabase } from 'x'\nconst c = () => (import.meta.env.DEV && devFixtures()) || supabase\nconst link = await supabase.rpc('slack_identity_mine')")).toHaveLength(1)
+  })
+
   it('the badge is mounted in App.jsx behind DEV, and App.jsx keeps its three chrome bars', () => {
     const app = read(join(SRC, 'App.jsx'))
     expect(app).toContain('{import.meta.env.DEV && <DevFixturesBadge />}')

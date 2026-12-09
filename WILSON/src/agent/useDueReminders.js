@@ -15,10 +15,11 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase } from '../cloud/auth/supabaseClient'
-import { devFixtures } from '../dev/devFixtures'
+import { devFixtures, devFixturesActive } from '../dev/devFixtures'
 
-// Dev fixtures (dev builds only): the person's reminders come from the fixtures' store.
-const remindersClient = () => (import.meta.env.DEV && devFixtures()?.assistant?.client) || supabase
+// Dev fixtures (dev builds only): the person's reminders come from the fixtures' store. With the fixtures on and
+// it missing (they failed to load) there is nothing to read, and nothing is sent.
+const remindersClient = () => (import.meta.env.DEV && devFixtures()?.assistant?.client) || (import.meta.env.DEV && devFixturesActive() ? null : supabase)
 
 export const REMINDER_CHECK_MS = 5 * 60 * 1000
 const SHOWN_AT_ONCE = 5
@@ -44,7 +45,7 @@ export function useDueReminders({ enabled, userId, client = remindersClient(), n
 
   const load = useCallback(async () => {
     const mine = ++seq.current
-    if (!enabled || !userId) { setDue([]); return }
+    if (!enabled || !userId || !clientRef.current) { setDue([]); return }
     try {
       // Slack linked: the reminder goes to the person's direct messages, not here.
       const link = await clientRef.current.rpc('slack_identity_mine')
@@ -81,6 +82,7 @@ export function useDueReminders({ enabled, userId, client = remindersClient(), n
   /** Done: the reminder leaves the pet at once; a failed write brings it back at the next read. */
   const done = useCallback(async (id) => {
     setDue((list) => list.filter((r) => r.id !== id))
+    if (!clientRef.current) return
     try {
       await clientRef.current.from('reminders').update({ done_at: new Date(nowRef.current()).toISOString() }).eq('id', id)
     } catch { /* read again later */ }
