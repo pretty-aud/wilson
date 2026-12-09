@@ -20,6 +20,14 @@
 // slide under it. It sits at the kit's z-index 60, above the entity detail
 // popups (z-50) it is opened from; it was z-[70] to clear their nested
 // pickers (z-[60]) too, which close when History is opened.
+//
+// The assistant's track, build 5: the list is lifted into `HistoryList` below,
+// with no change in what the drawer draws, so that one list draws here, in a
+// client's or a project's History tab and in the Pipeline's Recent activity
+// (src/pipeline/notes/). It stays in this file because the lane's stylesheet
+// guard (views/rabbitTimelineCss.test.js) holds every `rb-hist-` class to the
+// file that writes it. An entry names who made it, and from where
+// (`whoLabel`: by hand, through the assistant, in Slack, scheduled).
 // =============================================================================
 
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -33,7 +41,7 @@ import { useRabbit } from '../state/RabbitProvider'
 import { usePermissions } from '../../../permissions/usePermissions'
 import {
   ENTITY_LABELS, entryActionMeta, ACTION_META, RESTORE_META,
-  diffLines, snapshotSummary, formatHistoryTimestamp, actorName, historyEntryShown,
+  diffLines, snapshotSummary, formatHistoryTimestamp, whoLabel, historyEntryShown,
 } from './editHistoryFormat'
 import { canRevertEntry, revertActionLabel } from './editHistoryRevert'
 // UI overhaul B3: the turning icons and the action badge's colours are
@@ -75,12 +83,6 @@ export default function EditHistoryDrawer({ entityType, entityId, entityLabel, o
   const mayRevert = cloudMode
     && typeof revertHistoryEntry === 'function'
     && can('rabbit.history.revert')
-
-  // VW1m review round 1 (R1-2), Q-N8 interim: a task's entry whose only
-  // changes were its link columns (the older apps' copy, which the cloud
-  // writes when a kind's first item changes) says nothing true, and is left
-  // out (historyEntryShown); the 100-row note still counts what was read.
-  const shown = entries.filter(historyEntryShown)
 
   const handleRevert = useCallback(async (entry) => {
     if (revertingId != null) return
@@ -129,39 +131,97 @@ export default function EditHistoryDrawer({ entityType, entityId, entityLabel, o
             Edit history is only recorded in cloud (supabase) mode. The
             current adapter ({adapterMode}) does not capture changes.
           </Banner>
-        ) : error ? (
-          <Banner tone="danger">Could not load history: {error}</Banner>
-        ) : loading && entries.length === 0 ? (
-          <Loading label="Loading history" />
-        ) : entries.length === 0 ? (
-          <EmptyState compact title="No recorded changes in the last 90 days." />
-        ) : shown.length === 0 ? (
-          // VW1m review round 2 (R2-6): entries were read, and every one only
-          // changed the links (R1-2): said as that, not as no history, and
-          // with the 100-row note when the read was cut there.
-          <>
-            <EmptyState compact title="No changes to show."
-              body="The entries recorded here only changed the links that older versions of the app read." />
-            {entries.length >= 100 && <LatestNote />}
-          </>
         ) : (
-          <>
-            {revertError && <Banner tone="danger">Revert failed: {revertError}</Banner>}
-            {shown.map(entry => (
-              <HistoryEntry
-                key={entry.id}
-                entry={entry}
-                onRevert={mayRevert && canRevertEntry(entry) ? handleRevert : null}
-                reverting={revertingId === entry.id}
-                disabled={revertingId != null}
-              />
-            ))}
-            {entries.length >= 100 && <LatestNote />}
-          </>
+          <HistoryList
+            entries={entries}
+            loading={loading}
+            error={error}
+            onRevert={mayRevert ? handleRevert : null}
+            revertingId={revertingId}
+            revertError={revertError}
+          />
         )}
       </div>
     </Drawer>
   )
+}
+
+/**
+ * The history list, lifted out of the drawer (build 5) with its states and
+ * words unchanged: the read's error, its first load, nothing recorded, nothing
+ * to show, then one entry per row. Its callers each read their own rows.
+ *
+ *   entries      the rows read, newest first
+ *   onRevert     (entry) => Promise; null draws no Revert at all
+ *   canRevert    which entries get a Revert (default: the four kinds the
+ *                provider can put back, editHistoryRevert.js)
+ *   emptyTitle   the words when nothing was recorded
+ *   readLimit    the read's own cap: at it, the "latest 100" note shows
+ *   linesOf, summaryOf, labelOf
+ *                an entry's change lines, its one-line summary and the name
+ *                of the thing it changed (a list over many things); the
+ *                defaults are the drawer's
+ */
+export function HistoryList({
+  entries = [],
+  loading = false,
+  error = null,
+  onRevert = null,
+  canRevert = canRevertEntry,
+  revertingId = null,
+  revertError = null,
+  emptyTitle = 'No recorded changes in the last 90 days.',
+  readLimit = 100,
+  linesOf = diffLines,
+  summaryOf = defaultSummary,
+  labelOf = null,
+}) {
+  // VW1m review round 1 (R1-2), Q-N8 interim: a task's entry whose only
+  // changes were its link columns (the older apps' copy, which the cloud
+  // writes when a kind's first item changes) says nothing true, and is left
+  // out (historyEntryShown); the 100-row note still counts what was read.
+  const shown = entries.filter(historyEntryShown)
+  const cut = entries.length >= readLimit
+
+  if (error) return <Banner tone="danger">Could not load history: {error}</Banner>
+  if (loading && entries.length === 0) return <Loading label="Loading history" />
+  if (entries.length === 0) return <EmptyState compact title={emptyTitle} />
+  if (shown.length === 0) {
+    // VW1m review round 2 (R2-6): entries were read, and every one only
+    // changed the links (R1-2): said as that, not as no history, and
+    // with the 100-row note when the read was cut there.
+    return (
+      <>
+        <EmptyState compact title="No changes to show."
+          body="The entries recorded here only changed the links that older versions of the app read." />
+        {cut && <LatestNote />}
+      </>
+    )
+  }
+  return (
+    <>
+      {revertError && <Banner tone="danger">Revert failed: {revertError}</Banner>}
+      {shown.map(entry => (
+        <HistoryEntry
+          key={entry.id}
+          entry={entry}
+          onRevert={onRevert && canRevert(entry) ? onRevert : null}
+          reverting={revertingId === entry.id}
+          disabled={revertingId != null}
+          lines={linesOf(entry)}
+          summary={summaryOf(entry)}
+          label={labelOf ? labelOf(entry) : null}
+        />
+      ))}
+      {cut && <LatestNote />}
+    </>
+  )
+}
+
+// A created or deleted row names itself by its headline field; an edit by
+// its lines.
+function defaultSummary(entry) {
+  return entry.action !== 'update' ? snapshotSummary(entry) : null
 }
 
 // The read stops at 100 rows (listEditHistory). Counted on what was READ,
@@ -175,11 +235,9 @@ function LatestNote() {
   )
 }
 
-function HistoryEntry({ entry, onRevert, reverting, disabled }) {
+function HistoryEntry({ entry, onRevert, reverting, disabled, lines, summary, label }) {
   // entryActionMeta classifies soft-delete transitions as Deleted / Restored.
   const meta = entryActionMeta(entry) || { label: entry.action }
-  const lines = diffLines(entry)
-  const summary = entry.action !== 'update' ? snapshotSummary(entry) : null
 
   return (
     <div className="rounded-control px-3 py-2.5 flex flex-col gap-1.5 rb-hist-entry">
@@ -192,7 +250,7 @@ function HistoryEntry({ entry, onRevert, reverting, disabled }) {
           {meta.label}
         </span>
         <span className="text-dense font-semibold truncate flex-1 rb-hist-actor">
-          {actorName(entry)}
+          {whoLabel(entry)}
         </span>
         <span className="text-dense font-mono tabular-nums flex-shrink-0 rb-hist-when">
           {formatHistoryTimestamp(entry.created_at)}
@@ -203,6 +261,12 @@ function HistoryEntry({ entry, onRevert, reverting, disabled }) {
           </IconButton>
         )}
       </div>
+
+      {label && (
+        <div className="text-dense truncate rb-hist-summary" title={label}>
+          {label}
+        </div>
+      )}
 
       {summary && (
         <div className="text-dense truncate rb-hist-summary" title={summary}>
