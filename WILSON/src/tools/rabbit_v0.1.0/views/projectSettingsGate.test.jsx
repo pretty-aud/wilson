@@ -6,7 +6,7 @@
 // The database's rule: projects_update asks can_write_project, which a
 // reviewer seat never satisfied and which, since 0151, a company user does not
 // satisfy on a project with no team. The Control panel still OPENS for both
-// (project.settings.open: reviewers by Audrey's ruling, and the no-team line
+// (project.settings.open: reviewers by the owner's ruling, and the no-team line
 // on purpose), but every field wrote through ctx.updateProject with no gate,
 // as did the Summary's status: the value snapped back with nothing said.
 // Pinned here, the real Summary over a mocked provider:
