@@ -180,6 +180,9 @@
   /* B3c-KR-1: a drawer that reads a log or a form beside the page — R.A.B.B.I.T.'s
      edit history and its Timeline settings (review TL-24: "this surface wants 420"). */
   --panel-xl: 420px;
+  /* The Pipeline's client and project panels: a property list, a project's
+     deal and its payments (three dates on a line) beside the clients table. */
+  --panel-xxl: 560px;
   --dialog-confirm: 400px;
   --dialog-form: 560px;
   --dialog-reading: 720px;
@@ -2356,6 +2359,7 @@ select option {
   .ui-drawer[data-width="md"] { width: var(--panel-md); }
   .ui-drawer[data-width="lg"] { width: var(--panel-lg); }
   .ui-drawer[data-width="xl"] { width: var(--panel-xl); }
+  .ui-drawer[data-width="xxl"] { width: var(--panel-xxl); }
   .ui-drawer-head {
     display: flex;
     align-items: center;
