@@ -1,0 +1,367 @@
+// =============================================================================
+// assistantFixtures.js — the pet's chat box on the dev fixtures (the
+// assistant's track, build 8): a canned assistant in the place of the server
+// (the Edge Function assistant-chat), the private bucket the chat's files go
+// into, the day's sweep, and the reminders the pet shows. Nothing here asks a
+// model, and nothing leaves the page.
+//
+// It speaks the server's contract, so the chat box's own code runs over it
+// unchanged (src/agent/assistantClient.js, chatFiles.js, useDueReminders.js):
+//   * a turn answers one JSON object per line: a ping that names the turn, a
+//     step for each tool, then one done line; a refusal before the turn is the
+//     server's JSON answer, with its status;
+//   * Undo answers { turn, undone, kept, text }, in the server's words;
+//   * the bucket keeps 0168's write rule: the person's own first folder, the
+//     path's shape, the size, and the day's 50 files.
+//
+// What the canned assistant says is chosen from the message, by script:
+//   * files attached: what it counted in each;
+//   * a stage ("move ... to Active", "... next stage") or an award chance
+//     ("award chance 60%"): the change, made through the Pipeline's in-memory
+//     data (build 3's stand-in) as the person, whose gate decides. A person
+//     outside the project's money audience is refused by role, in the
+//     server's sentence. Undo puts each value back where the row still holds
+//     what the turn wrote, as the server does;
+//   * anything else: a plain answer that says what it can do here.
+// =============================================================================
+
+import { CHAT_FILES_BUCKET, CHAT_FILE_LIMITS, parseChatFilePath, chatFileSize } from '../../../supabase/functions/_shared/chatFileLimits.ts'
+import { BEFORE_TURN, TOOL_REFUSALS, WHO_CAN } from '../../../supabase/functions/_shared/assistant/refusals.ts'
+import { STAGES, STAGE_LABELS } from '../../../supabase/functions/_shared/pipelineCompute.ts'
+
+const ASSISTANT = 'assistant-chat'
+const SWEEP = 'assistant-files-sweep'
+/** The server's bound on one message (assistant-chat's MESSAGE_MAX). */
+const MESSAGE_MAX = 20000
+const DAY_MS = CHAT_FILE_LIMITS.keepHours * 60 * 60 * 1000
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const isUuid = (v) => typeof v === 'string' && UUID.test(v)
+const newId = () => globalThis.crypto.randomUUID()
+const plural = (n, word) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`
+
+/** The plain answer's first sentence (a built bundle is checked for it: src/dev/devFixtures.test.js). */
+export const CANNED_INTRO = 'On the fixtures a stand-in answers for the assistant, from a script: no model is asked, and nothing leaves this page.'
+
+/** The stage after this one, or null at the end of the road. */
+export function nextStage(stage) {
+  if (stage == null) return STAGES[0]
+  const at = STAGES.indexOf(stage)
+  return at >= 0 && at < STAGES.indexOf('delivered') ? STAGES[at + 1] : null
+}
+
+/** What a message asks to change, by script: a stage (named, or 'next'), an award chance. Null: nothing. */
+export function parseAsk(message) {
+  const text = String(message || '').toLowerCase()
+  const named = STAGES.find((s) => text.includes(s)) || null
+  const stage = /\bstage\b|\bmove\b/.test(text) ? (named || 'next') : null
+  const m = text.match(/\bchance\b\D{0,20}(\d{1,4})/)
+  const chance = m ? Number(m[1]) : null
+  return stage || chance != null ? { stage, chance } : null
+}
+
+const jsonAnswer = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+
+/** A refusal before the turn, as the server answers it. */
+function refusalBody(code) {
+  const r = BEFORE_TURN[code] || BEFORE_TURN.server_error
+  return { status: r.status, body: { error: code, message: r.sentence } }
+}
+
+/** The stream of a turn: each line as the server writes it, `pace` apart, until the reader stops. */
+function streamOf(first, rest, pace) {
+  const encoder = new TextEncoder()
+  let stopped = false
+  const put = (controller, e) => { if (!stopped) controller.enqueue(encoder.encode(`${JSON.stringify(e)}\n`)) }
+  return new ReadableStream({
+    async start(controller) {
+      put(controller, first)
+      const lines = await rest()
+      for (const e of lines) {
+        if (pace > 0) await new Promise((r) => setTimeout(r, pace))
+        put(controller, e)
+      }
+      if (!stopped) controller.close()
+    },
+    cancel() { stopped = true },
+  })
+}
+
+/**
+ * @param {object} p
+ * @param {string|null} p.userId         the fixture person
+ * @param {() => object|null} [p.pipeline] build 3's stand-in for src/pipeline/data (its methods), or null
+ * @param {() => {id:string,title:string}[]} [p.projects] the projects a message may name
+ * @param {string|null} [p.fixtureProjectId] the project a change goes to when none is named or open
+ * @param {() => object[]} [p.reminders]  the person's own reminders ({ id, body, due_at, done_at })
+ * @param {(id:string, at:string) => boolean} [p.markReminderDone]
+ * @param {() => number} [p.clock]
+ * @param {number} [p.pace]               milliseconds between a turn's lines, so the wait can be seen
+ */
+export function createAssistantFixtures({
+  userId, pipeline = () => null, projects = () => [], fixtureProjectId = null,
+  reminders = () => [], markReminderDone = () => false, clock = () => Date.now(), pace = 450,
+} = {}) {
+  /** The bucket: path -> { blob, size, at }. */
+  const stored = new Map()
+  /** The turns that changed something: turn -> { owner, made: [{ change, check, put }], undone }. */
+  const turns = new Map()
+  const mine = (path) => !!userId && parseChatFilePath(path)?.userId === userId
+  const filesToday = () => [...stored.entries()].filter(([p, f]) => mine(p) && clock() - f.at < DAY_MS).length
+
+  // ── The canned turns ──────────────────────────────────────────────────────
+
+  async function readFiles(refs) {
+    const said = []
+    for (const f of refs) {
+      const kept = stored.get(f.ref)
+      const kind = parseChatFilePath(f.ref).kind
+      const name = String(f.name || 'The file')
+      if (kind.cls === 'text') {
+        const text = await kept.blob.text()
+        const lines = text.split(/\r\n|\r|\n/).filter((l) => l.trim()).length
+        said.push(`${name}: ${plural(lines, 'line')} of text, ${plural(text.length, 'character')}.`)
+      } else {
+        said.push(`${name}: ${kind.cls === 'pdf' ? 'a PDF' : 'a picture'} of ${chatFileSize(kept.size)}.`)
+      }
+    }
+    const them = refs.length === 1 ? 'it' : 'them'
+    return {
+      steps: refs.map(() => ({ type: 'step', tool: 'read_file', ok: true })),
+      text: `I read ${refs.length === 1 ? 'the file' : `the ${refs.length} files`} you attached. ${said.join(' ')} Here I only count what is in ${them}; the assistant on the server reads ${them} with the model.`,
+    }
+  }
+
+  function target(message, open) {
+    const text = String(message || '').toLowerCase()
+    const named = (projects() || [])
+      .filter((p) => p?.id && p.title && text.includes(String(p.title).toLowerCase()))
+      .sort((a, b) => b.title.length - a.title.length)[0]
+    if (named) return named.id
+    if (open?.kind === 'projects' && isUuid(open.id)) return open.id
+    return fixtureProjectId
+  }
+
+  async function change(turn, ask, projectId) {
+    const pipe = pipeline()
+    if (!pipe) return { steps: [{ type: 'step', tool: 'pipeline', ok: false }], text: TOOL_REFUSALS.not_ready, refusals: [{ code: 'not_ready' }] }
+    const row = projectId ? await pipe.getProjectSales(projectId) : null
+    if (!row) {
+      return { steps: [{ type: 'step', tool: 'get_project', ok: false }], text: TOOL_REFUSALS.not_found, refusals: [{ code: 'not_found', kind: 'projects', ...(projectId ? { id: projectId } : {}) }] }
+    }
+    const name = String(row.title || 'The project')
+    const link = `[[nav:project:${row.id}|${name}]]`
+    const tool = ask.stage ? 'set_project_stage' : 'save_deal'
+    // The gate of the project's money and of its stage: an admin, or this project's manager.
+    if (!(await pipe.canAccessProjectDeal(row.id))) {
+      return {
+        steps: [{ type: 'step', tool, ok: false }],
+        text: `I could not change ${link}. ${TOOL_REFUSALS.not_allowed} ${WHO_CAN.money}`,
+        refusals: [{ code: 'not_allowed', kind: 'projects', id: row.id }],
+      }
+    }
+    const made = []
+    const said = []
+    const steps = []
+    const refusals = []
+    const refused = (toolName, kind, id) => {
+      steps.push({ type: 'step', tool: toolName, ok: false })
+      refusals.push({ code: 'db_refused', kind, id })
+      said.push(TOOL_REFUSALS.db_refused)
+    }
+    if (ask.stage) {
+      const from = row.sales_stage ?? null
+      const to = ask.stage === 'next' ? nextStage(from) : ask.stage
+      if (!to) said.push(`${link} is ${STAGE_LABELS[from]}: there is no stage after it.`)
+      else if (to === from) said.push(`${link} is already ${STAGE_LABELS[to]}.`)
+      else {
+        try {
+          await pipe.setProjectStage(row.id, to)
+          steps.push({ type: 'step', tool: 'set_project_stage', ok: true })
+          made.push({
+            change: { kind: 'projects', id: row.id, project: row.id, action: 'updated', fields: ['sales_stage'], label: name },
+            check: async () => (await pipe.getProjectSales(row.id))?.sales_stage === to,
+            put: () => pipe.setProjectStage(row.id, from),
+          })
+          said.push(`Moved ${link} ${from ? `from ${STAGE_LABELS[from]} ` : ''}to ${STAGE_LABELS[to]}.`)
+        } catch {
+          refused('set_project_stage', 'projects', row.id)
+        }
+      }
+    }
+    if (ask.chance != null) {
+      if (!Number.isInteger(ask.chance) || ask.chance < 0 || ask.chance > 100) {
+        steps.push({ type: 'step', tool: 'save_deal', ok: false })
+        refusals.push({ code: 'bad_value', kind: 'project_deals' })
+        said.push(`${TOOL_REFUSALS.bad_value} An award chance is from 0 to 100%.`)
+      } else {
+        const deal = await pipe.getDeal(row.id)
+        const before = deal?.award_chance ?? null
+        if (before === ask.chance) said.push(`The award chance of ${link} is already ${ask.chance}%.`)
+        else {
+          try {
+            const saved = await pipe.saveDeal(row.id, { award_chance: ask.chance })
+            steps.push({ type: 'step', tool: 'save_deal', ok: true })
+            made.push({
+              change: { kind: 'project_deals', id: saved?.id || deal?.id || row.id, project: row.id, action: deal ? 'updated' : 'created', fields: ['award_chance'], label: name },
+              check: async () => (await pipe.getDeal(row.id))?.award_chance === ask.chance,
+              put: () => pipe.saveDeal(row.id, { award_chance: before }),
+            })
+            said.push(`Set the award chance of ${link} to ${ask.chance}%${before != null ? ` (it was ${before}%)` : ''}.`)
+          } catch {
+            refused('save_deal', 'project_deals', deal?.id || row.id)
+          }
+        }
+      }
+    }
+    if (made.length) turns.set(turn, { owner: userId, made, undone: false })
+    return { steps, text: said.join(' '), changes: made.map((m) => m.change), refusals, reload: made.length ? [row.id] : [] }
+  }
+
+  async function plain() {
+    const pipe = pipeline()
+    let tail = 'Attach a file, and I say what I counted in it.'
+    const row = pipe && fixtureProjectId ? await pipe.getProjectSales(fixtureProjectId).catch(() => null) : null
+    if (row) {
+      const to = nextStage(row.sales_stage ?? null) || 'active'
+      tail = `Ask me to move [[nav:project:${row.id}|${row.title}]] to ${STAGE_LABELS[to]}, or to set its award chance to 60%: I make the change if your role allows it, and Undo takes it back. ${tail}`
+    }
+    return { steps: [], text: `${CANNED_INTRO} ${tail}` }
+  }
+
+  async function compose(turn, body) {
+    const refs = Array.isArray(body.files) ? body.files : []
+    if (refs.length) return readFiles(refs)
+    const ask = parseAsk(body.message)
+    if (ask) return change(turn, ask, target(body.message, body.open))
+    return plain()
+  }
+
+  // ── The two calls of the chat box, and the sweep ──────────────────────────
+
+  function turnCall(body) {
+    let refusal = null
+    const message = typeof body?.message === 'string' ? body.message : ''
+    if (!userId) refusal = refusalBody('not_signed_in')
+    else if (!isUuid(body?.conversation) || !message.trim() || message.length > MESSAGE_MAX) refusal = refusalBody('bad_request')
+    else if ((Array.isArray(body.files) ? body.files : []).some((f) => !mine(f?.ref) || !stored.has(f.ref))) refusal = refusalBody('file_not_found')
+    if (refusal) {
+      const res = jsonAnswer(refusal.status, refusal.body)
+      return { ok: true, status: res.status, res }
+    }
+    const turn = newId()
+    const stream = streamOf({ type: 'ping', turn }, async () => {
+      let r
+      try {
+        r = await compose(turn, body)
+      } catch {
+        // As the server: part way through, changes may already have been made.
+        const stopped = 'Something went wrong on the server. Some changes may have been made: check what changed before asking again.'
+        return [{ type: 'done', turn, text: stopped, changes: [], undo: null, refusals: [], warnings: [], actions: [], pending: null, reload: [], more: false, error: { code: 'server_error', message: stopped } }]
+      }
+      const changes = r.changes || []
+      return [...(r.steps || []), {
+        type: 'done', turn, text: r.text, changes,
+        undo: changes.length ? { turn, count: changes.length } : null,
+        refusals: r.refusals || [], warnings: [], actions: [], pending: null, reload: r.reload || [], more: false, error: null,
+      }]
+    }, pace)
+    const res = new Response(stream, { status: 200, headers: { 'content-type': 'application/x-ndjson; charset=utf-8' } })
+    return { ok: true, status: 200, res }
+  }
+
+  async function undoCall(body) {
+    const no = (code) => { const r = refusalBody(code); return { ok: false, status: r.status, code, data: r.body, words: null } }
+    if (!userId) return no('not_signed_in')
+    if (!isUuid(body?.turn)) return no('bad_request')
+    const t = turns.get(body.turn)
+    if (!t || t.owner !== userId) return no('turn_not_found')
+    if (t.undone) return no('already_undone')
+    t.undone = true
+    const undone = []
+    const kept = []
+    for (const m of [...t.made].reverse()) {
+      let back = false
+      try {
+        if (await m.check()) { await m.put(); back = true }
+      } catch { back = false }
+      ;(back ? undone : kept).push({ kind: m.change.kind, id: m.change.id, project: m.change.project })
+    }
+    const n = undone.length
+    const text = `Took back ${n} change${n === 1 ? '' : 's'}.${kept.length ? ` ${kept.length} could not be taken back: they were changed since, or need someone else.` : ''}`
+    return { ok: true, status: 200, data: { turn: newId(), undone, kept, text } }
+  }
+
+  /** callEdgeFunction's place: (name, body, opts) answered as it answers. */
+  async function call(name, body, opts = {}) {
+    if (name === ASSISTANT && body?.action === 'turn' && opts.raw) return turnCall(body)
+    if (name === ASSISTANT && body?.action === 'undo') return undoCall(body)
+    if (name === SWEEP) {
+      let removed = 0
+      for (const [p, f] of stored) if (clock() - f.at >= DAY_MS) { stored.delete(p); removed += 1 }
+      return { ok: true, status: 200, data: { removed } }
+    }
+    return { ok: false, status: 404, code: 'http_404', data: null, words: null }
+  }
+
+  // ── The client's part: the bucket, two functions, the reminders ───────────
+
+  const bucketError = (status, message) => ({ data: null, error: { statusCode: String(status), status, message } })
+
+  function bucket(name) {
+    const wrong = name !== CHAT_FILES_BUCKET
+    return {
+      async upload(path, body, opts = {}) {
+        if (wrong) return bucketError(400, 'Bucket not found')
+        const parsed = parseChatFilePath(path)
+        if (!parsed || !mine(path)) return bucketError(403, 'new row violates row-level security policy')
+        if (opts.contentType && opts.contentType !== parsed.kind.type) return bucketError(415, 'mime type not supported')
+        const size = Number(body?.size) || 0
+        if (size > CHAT_FILE_LIMITS.fileBytes) return bucketError(413, 'The object exceeded the maximum allowed size')
+        if (stored.has(path)) return bucketError(409, 'The resource already exists')
+        if (filesToday() >= CHAT_FILE_LIMITS.dayFiles) return bucketError(403, 'new row violates row-level security policy')
+        stored.set(path, { blob: body, size, at: clock() })
+        return { data: { path, id: parsed.fileId, fullPath: `${name}/${path}` }, error: null }
+      },
+      async remove(paths) {
+        if (wrong) return bucketError(400, 'Bucket not found')
+        const gone = (paths || []).filter((p) => mine(p) && stored.delete(p))
+        return { data: gone.map((p) => ({ name: p })), error: null }
+      },
+    }
+  }
+
+  async function rpc(name) {
+    if (name === 'assistant_files_today') return { data: filesToday(), error: null }
+    // No Slack is linked on the fixtures: the pet shows the person's due reminders.
+    if (name === 'slack_identity_mine') return { data: [], error: null }
+    return { data: null, error: { code: 'PGRST202', message: `${name} is not on the fixtures.` } }
+  }
+
+  /** The reminders table as useDueReminders asks it: select, is, lte, order, limit; update, eq. */
+  function from(table) {
+    const tests = []
+    let order = null
+    let limit = Infinity
+    let patch = null
+    const run = () => {
+      if (table !== 'reminders') return { data: null, error: { code: '42P01', message: `${table} is not on the fixtures.` } }
+      const rows = (reminders() || []).filter((r) => r && tests.every((t) => t(r)))
+      if (patch) return { data: rows.filter((r) => markReminderDone(r.id, patch.done_at)).map((r) => ({ id: r.id })), error: null }
+      if (order) rows.sort((a, b) => (Date.parse(a[order.col]) - Date.parse(b[order.col])) * (order.ascending ? 1 : -1))
+      return { data: rows.slice(0, limit).map((r) => ({ id: r.id, body: r.body, due_at: r.due_at })), error: null }
+    }
+    const q = {
+      select() { return q },
+      is(col, v) { tests.push((r) => (r[col] ?? null) === v); return q },
+      lte(col, v) { tests.push((r) => Date.parse(r[col]) <= Date.parse(v)); return q },
+      eq(col, v) { tests.push((r) => r[col] === v); return q },
+      order(col, { ascending = true } = {}) { order = { col, ascending }; return q },
+      limit(n) { limit = n; return q },
+      update(p) { patch = p; return q },
+      then(ok, bad) { return Promise.resolve().then(run).then(ok, bad) },
+    }
+    return q
+  }
+
+  return { call, client: { storage: { from: bucket }, rpc, from } }
+}

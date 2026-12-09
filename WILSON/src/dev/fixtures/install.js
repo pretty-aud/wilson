@@ -9,7 +9,7 @@
 // what lets `vite build` drop the whole directory.
 // =============================================================================
 
-import { installDevFixtures } from '../devFixtures'
+import { installDevFixtures, devFixtures } from '../devFixtures'
 import { createStore, clone, now, findById, applyGameVariant, applyMemberVariant, applyWorkspaceManagerVariant, applyNetworkStorageVariant, applyMothTagsVariant, fixturePerson, fixtureVariant, binsFixtureMode, connectionFixtureMode, storageFixtureMode } from './store'
 import { createRabbitFixturesAdapter } from './rabbitFixturesAdapter'
 import { createOtterFixturesHandler } from './otterFixturesRoutes'
@@ -20,6 +20,7 @@ import { createAIFileStoreFixture, aiFilesFixtureMode } from './aiFileStoreFixtu
 import { PERMISSIONS, PROFILE, WORKSPACE_ID } from './data/workspace'
 import { PROJECT } from './data/project'
 import { createNotesFixtures } from './notesFixtures'
+import { createAssistantFixtures } from './assistantFixtures'
 import { BUILTIN } from '../../lib/aiModels'
 
 // `variant: 'game'` (the page loaded with `?fixtures=game`) switches Salt
@@ -138,6 +139,25 @@ export function buildDevFixtures({ variant = null, bins = null, connection = nul
     notes: createNotesFixtures({
       userId, appRole, projectId: PROJECT.id, workspaceId: WORKSPACE_ID,
       members: store.members, seats: store.projectMembers,
+    }),
+
+    /**
+     * The assistant's track, build 8: the chat box's canned assistant (no server, no model), its in-memory
+     * bucket and the reminders the pet shows (src/agent/assistantClient.js, chatFiles.js and
+     * useDueReminders.js read `assistant`). Its changes go through the Pipeline's stand-in, read at call time.
+     */
+    assistant: createAssistantFixtures({
+      userId, fixtureProjectId: PROJECT.id,
+      pipeline: () => devFixtures()?.pipeline?.api ?? null,
+      projects: () => store.projects.filter((p) => !p.deleted_at).map((p) => ({ id: p.id, title: p.title })),
+      // The person's own reminders (their owner alone reads them), in the Pipeline's rows; Done writes done_at there.
+      reminders: () => (devFixtures()?.pipeline?.world?.reminders || []).filter((r) => r.user_id === userId),
+      markReminderDone: (id, at) => {
+        const r = (devFixtures()?.pipeline?.world?.reminders || []).find((x) => x.id === id && x.user_id === userId)
+        if (!r) return false
+        r.done_at = at
+        return true
+      },
     }),
   }
 }

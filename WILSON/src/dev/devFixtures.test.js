@@ -43,6 +43,12 @@ const outsideDev = files.filter((p) => !rel(p).startsWith('dev/'))
 
 /** The seams: every production file allowed to consult the switch. */
 const SEAMS = [
+  // The assistant's track, build 8: on the fixtures the chat box takes the new road (the switch), and a
+  // canned assistant, an in-memory bucket and the fixtures' reminders answer its calls.
+  'agent/assistantClient.js',
+  'agent/assistantSwitch.js',
+  'agent/chatFiles.js',
+  'agent/useDueReminders.js',
   'cloud/adminApi.js',
   // FX12 (2026-10-25): the AI file store's list and sweep (the Admin
   // Terminal's card) answer from the fixtures; the deletes never run there.
@@ -108,6 +114,10 @@ describe('the dev fixtures switch is gated on import.meta.env.DEV', () => {
       ['components/AdminTerminal/MultiInviteDialog.jsx', /inviteMember\(/],
       // GW1: Check reach is the one function call of the gateway's API.
       ['cloud/gatewayApi.js', /callEdgeFunction\(/],
+      // Build 8: a turn and Undo; the bucket (and its sweep); the Slack link check before the reminders.
+      ['agent/assistantClient.js', /\bcall\(ASSISTANT_FUNCTION/],
+      ['agent/chatFiles.js', /\.storage\.from\(/],
+      ['agent/useDueReminders.js', /\.rpc\('slack_identity_mine'\)/],
     ]
     for (const [f, call] of guarded) {
       const code = codeLines(read(join(SRC, f))).join('\n')
@@ -202,7 +212,12 @@ describe('the dev fixtures switch is gated on import.meta.env.DEV', () => {
       'tools/rabbit_v0.1.0/state/mentionTokens',
       // The assistant's track, build 5: the notes pages' in-memory store (memoryNotesApi.js, pure, no imports),
       // which saves only at the revision the writer started from, as note_save does.
-      'pipeline/notes/memoryNotesApi']
+      'pipeline/notes/memoryNotesApi',
+      // The assistant's track, build 8: the canned assistant keeps the server's words and rules from the
+      // shared files the server itself reads (each pure, no imports): the chat files' limits and path, the
+      // refusals' sentences, and the stages.
+      'supabase/functions/_shared/chatFileLimits.ts', 'supabase/functions/_shared/assistant/refusals.ts',
+      'supabase/functions/_shared/pipelineCompute.ts']
     for (const f of devFiles.filter(inFixturesDir)) {
       const external = (read(f).match(/from '(\.\.\/){2,}[^']+'/g) || [])
         .map((m) => m.slice(6, -1).replace(/^(\.\.\/)+/, ''))
@@ -230,6 +245,10 @@ describe('the dev fixtures switch is gated on import.meta.env.DEV', () => {
     expect(importsSomething(read(join(SRC, 'tools/rabbit_v0.1.0/state/tableViewsModel.js')))).toBe(false)
     // The assistant's track, build 5, proven the same way: the notes pages' in-memory store imports nothing.
     expect(importsSomething(read(join(SRC, 'pipeline/notes/memoryNotesApi.js')))).toBe(false)
+    // Build 8, proven the same way: the three shared files the canned assistant reads import nothing.
+    for (const shared of ['chatFileLimits.ts', 'assistant/refusals.ts', 'pipelineCompute.ts']) {
+      expect(importsSomething(read(resolve(SRC, '..', 'supabase/functions/_shared', shared))), shared).toBe(false)
+    }
     // The FX2 loosening, proven the same way. VW1b (2026-10-17): taskItemsModel
     // imports assetTypes.js and only it (her Q-N1b sorts by an asset's own
     // type, in the Assets table's order), which imports nothing — so neither
@@ -265,7 +284,9 @@ describe('the dev fixtures switch is gated on import.meta.env.DEV', () => {
     if (!existsSync(dist)) return
     const built = readdirSync(dist).filter((n) => /\.(js|css)$/.test(n)).map((n) => readFileSync(join(dist, n), 'utf8')).join('\n')
     expect(built.length).toBeGreaterThan(100000)
-    for (const needle of ['VITE_DEV_FIXTURES', 'wilson.dev-fixtures', 'Lantern & Ash', 'Salt Hours', 'f1c70000-', 'DevFixturesBadge', 'dev-fixtures-badge', 'Dev fixtures', 'devFixtures', 'fixturesAdapter', 'otterFixtures']) {
+    for (const needle of ['VITE_DEV_FIXTURES', 'wilson.dev-fixtures', 'Lantern & Ash', 'Salt Hours', 'f1c70000-', 'DevFixturesBadge', 'dev-fixtures-badge', 'Dev fixtures', 'devFixtures', 'fixturesAdapter', 'otterFixtures',
+      // Build 8: the canned assistant's own sentence.
+      'a stand-in answers for the assistant']) {
       expect(built, needle).not.toContain(needle)
     }
   })

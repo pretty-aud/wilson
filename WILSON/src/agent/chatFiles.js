@@ -10,17 +10,26 @@
 // A chip's states: reading, uploading, ready, refused (never uploaded, never
 // sent), failed (with Try again). Send waits while any chip is reading or
 // uploading.
+//
+// On the dev fixtures (dev builds only) the bucket and the sweep are the
+// fixtures' in-memory ones (the fixtures' assistantFixtures.js).
 // =============================================================================
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase } from '../cloud/auth/supabaseClient'
 import { callEdgeFunction } from '../cloud/edgeFunctions'
+import { devFixtures } from '../dev/devFixtures'
 import {
   CHAT_FILES_BUCKET, CHAT_FILE_LIMITS, chatFileKind, chatFileKindOfBytes, chatFilePath,
   chatFileRefusal, chatFilesRefusal, chatFileWords,
 } from '../../supabase/functions/_shared/chatFileLimits.ts'
 
 const newId = () => globalThis.crypto.randomUUID()
+
+// Dev fixtures (dev builds only): the in-memory bucket and sweep stand in for the cloud's.
+const fixtureChat = () => (import.meta.env.DEV && devFixtures()?.assistant) || null
+const chatClient = () => fixtureChat()?.client || supabase
+const sweepCall = () => fixtureChat()?.call || callEdgeFunction
 
 /** The sentence for an upload that did not land. */
 export function uploadFailedWords(name) {
@@ -63,7 +72,7 @@ export async function readChatFile(file) {
  * Upload one checked file into the person's own folder. Answers its path, or
  * throws an Error whose message is the sentence to show.
  */
-export async function uploadChatFile({ userId, conversation, file, kind, client = supabase }) {
+export async function uploadChatFile({ userId, conversation, file, kind, client = chatClient() }) {
   const name = String(file?.name || 'This file')
   let path
   try { path = chatFilePath(userId, conversation, newId(), kind) } catch { throw new Error(chatFileWords().signedOut) }
@@ -99,7 +108,7 @@ export async function uploadChatFile({ userId, conversation, file, kind, client 
 }
 
 /** Remove the person's own files from the bucket. Best effort: the sweep takes what is left once it is a day old. */
-export async function deleteChatFiles(refs, client = supabase) {
+export async function deleteChatFiles(refs, client = chatClient()) {
   const list = (refs || []).filter(Boolean)
   if (!list.length) return
   try { await client.storage.from(CHAT_FILES_BUCKET).remove(list) } catch { /* the sweep's */ }
@@ -110,7 +119,7 @@ let lastSweep = -Infinity
  * Ask the server to remove chat files that turned a day old, at most once an
  * hour from one window. Fire and forget: nothing waits on it.
  */
-export function pingChatFilesSweep({ now = Date.now(), call = callEdgeFunction } = {}) {
+export function pingChatFilesSweep({ now = Date.now(), call = sweepCall() } = {}) {
   if (now - lastSweep < 60 * 60 * 1000) return false
   lastSweep = now
   Promise.resolve(call('assistant-files-sweep', {}, { timeoutMs: 30000 })).catch(() => {})
