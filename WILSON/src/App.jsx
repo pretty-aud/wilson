@@ -47,6 +47,7 @@ import RateCardPageRoot from './components/RateCard'
 import TeamMembersPageRoot from './components/TeamMembers/TeamMembersPage'
 import ProjectFilesExplorer from './components/Resources/ProjectFilesExplorer'
 import DashboardPageRoot from './components/Dashboard/DashboardPage'
+import { notePipelineRequest } from './pipeline/openPipeline'
 import AdminTerminalPage from './components/AdminTerminal/AdminTerminalPage'
 import HelpPageRoot from './components/HelpPage'
 import UpdatePrompt from './components/UpdatePrompt'
@@ -1961,11 +1962,13 @@ export default function App() {
   useEffect(() => {
     const toDashboard = () => { navigateToRef.current('dashboard'); };
     window.addEventListener('wilson:open-dashboard-note', toDashboard);
-    // The Pipeline tab (src/pipeline/openPipeline.js), asked for the same way.
-    window.addEventListener('wilson:open-pipeline', toDashboard);
+    // The Pipeline tab (src/pipeline/openPipeline.js), asked for the same way;
+    // the request waits there until the Pipeline takes it.
+    const toPipeline = (e) => { notePipelineRequest(e?.detail); navigateToRef.current('dashboard'); };
+    window.addEventListener('wilson:open-pipeline', toPipeline);
     return () => {
       window.removeEventListener('wilson:open-dashboard-note', toDashboard);
-      window.removeEventListener('wilson:open-pipeline', toDashboard);
+      window.removeEventListener('wilson:open-pipeline', toPipeline);
     };
   }, []);
   useEffect(() => {
