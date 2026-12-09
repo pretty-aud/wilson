@@ -47,9 +47,12 @@ const SEAMS = [
   // FX12 (2026-10-25): the AI file store's list and sweep (the Admin
   // Terminal's card) answer from the fixtures; the deletes never run there.
   'cloud/aiFiles.js',
+  // The assistant's track, build 7: the Admin terminal's Assistant section (settings, usage, Slack).
+  'cloud/assistantSettingsApi.js',
   'cloud/auth/InviteMemberDialog.jsx',
   // GW1 (2026-10-10): the file gateway's calls answer from the fixtures.
   'cloud/gatewayApi.js',
+  'cloud/slackSettingsApi.js',
   // MO1: `?storage=network`, a company on its office server.
   'cloud/workspaceStorage.js',
   'components/AdminTerminal/MultiInviteDialog.jsx',
@@ -114,6 +117,9 @@ describe('the dev fixtures switch is gated on import.meta.env.DEV', () => {
       ['components/AdminTerminal/MultiInviteDialog.jsx', /inviteMember\(/],
       // GW1: Check reach is the one function call of the gateway's API.
       ['cloud/gatewayApi.js', /callEdgeFunction\(/],
+      // The assistant's track, build 7: Slack's server function, and the settings' table.
+      ['cloud/slackSettingsApi.js', /callEdgeFunction\(/],
+      ['cloud/assistantSettingsApi.js', /\.from\('workspace_assistant_settings'\)/],
       // The assistant's track, build 4 (wave 3): the viewer's clock reads the person's time zone.
       ['pipeline/viewerClock.js', /\.from\('user_settings'\)/],
     ]
