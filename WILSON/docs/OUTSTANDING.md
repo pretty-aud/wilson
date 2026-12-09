@@ -2408,8 +2408,8 @@ the Timeline, the Local Server's money gate, P1-32b, the docs) —
   push their undo step with no visit check, and `addTeamAssignment` merges
   into whatever project is open.** INFERRED (review round 1, R1-07; worded
   by round 2, R2-09). `linkTasks`, `linkPhases` and `unlinkTasks` (the
-  dependency drags), `addTaskLink` and `removeTaskLink` lack S5c R2-07's
-  `visit` guard: a project switched mid-request gets the step on the NEW
+  dependency drags), and until build 6 `addTaskLink` and `removeTaskLink`, lack S5c R2-07's
+  `visit` guard (build 6 gave those two the guard): a project switched mid-request gets the step on the NEW
   project's stack, and its Ctrl+Z deletes the first project's edge by id.
   `addTeamAssignment` pushes no undo step; it merges its row after its await
   with no visit check, so a switch mid-request puts the first project's
@@ -5268,7 +5268,8 @@ word *"Yes, fix it here"* (2026-11-13). What is below was left.
 - **F4-05 · A change to the project open in R.A.B.B.I.T. is a new value for every reader of the provider.** MEASURED
   (rabbit C1's other half; F4 took the state that moves on its own clock out of the value, `state/rabbitLive.js`):
   one task renamed on the Assets tab is one commit in which all seven readers mounted there run, 574 component
-  renders (`state/volatileState.rerender.test.jsx`, pinned at that number so it moves with the code); in the running
+  renders (`state/volatileState.rerender.test.jsx`, pinned at that number so it moves with the code; 635 since build 6
+  gave each asset row an Assigned to cell and two greyed-control wrappers); in the running
   app (development build, the Assets tab open, every page entered) a new value with nothing on the tab changed drew
   17 readers and 2,237 components in 119 to 123 ms. Not only a write makes one (review round 2, E-1, by
   reading; F4's commit `f7b20e87` said a write): the Bins tab's gateway refresh, every 60 s while the tab is open

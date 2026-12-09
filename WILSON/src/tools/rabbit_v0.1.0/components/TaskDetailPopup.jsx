@@ -428,6 +428,8 @@ export default function TaskDetailPopup({ taskId, ctx, onClose }) {
                       mode="readonly"
                       taskTitle={fileNameOverride || null}
                       taskId={task.id}
+                      canWrite={canWrite}
+                      writeReason={writeReason}
                       onFileAdded={() => ctx?.refreshManagedFiles?.()}
                     />
                   </CollapsibleSection>

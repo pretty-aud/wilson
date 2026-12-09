@@ -127,13 +127,19 @@ export default function FileManager({
   onFileAdded,
   onFileDeleted,
   onFileUpdated,
+  // Build 6: a window that knows its task's project's gate (the Dashboard's
+  // task window) hands it; otherwise the open project's gate is read.
+  canWrite: canWriteGiven,
+  writeReason: writeReasonGiven,
 }) {
   const ctx = useRabbit()
   // Build 6 (0151): a file is the central rule's to add, delete or annotate
   // (project.entity.write): a reviewer never could, and since 0151 a company
   // user on a project with no team cannot. Greyed with the reason (Session 29),
   // and every write funnel refuses too. The Local Server stays open (noRoles).
-  const { canWrite, writeReason } = useProjectAccess()
+  const access = useProjectAccess()
+  const canWrite = canWriteGiven ?? access.canWrite
+  const writeReason = writeReasonGiven ?? access.writeReason
   const canWriteRef = useRef(canWrite)
   canWriteRef.current = canWrite
   const [viewMode, setViewMode] = useState('table')
