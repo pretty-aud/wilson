@@ -221,8 +221,9 @@ describe('each card says what it is doing', () => {
     expect(await screen.findByText('The assistant’s usage could not be read.')).toBeTruthy()
   })
 
-  it('leaves the company notes slot for the Notes update', async () => {
+  it('carries the company notes page in its card (the Notes update mounted it)', async () => {
     render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
-    expect(await screen.findByText('The company notes page arrives with the Notes update.')).toBeTruthy()
+    expect(await screen.findByText('The assistant reads this in every conversation and keeps it current.')).toBeTruthy()
+    expect(screen.queryByText('The company notes page arrives with the Notes update.')).toBeNull()
   })
 })

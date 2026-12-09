@@ -57,6 +57,10 @@ export const ERROR_CODES = Object.freeze({
   // client: an admin opening another person's personal space in Files.
   'WIL-4114': 'An admin opened someone else\'s personal space',
   'WIL-4115': 'An admin moved a former member\'s personal files into a project',
+  // The assistant, clients and Pipeline (0145): personal_note_read_as_admin writes it before it reads.
+  'WIL-4120': 'An admin opened someone else\'s notes page on a project',
+  // 0146: fn_assistant_settings_log writes it when an admin changes the assistant's settings (the fields, never a value).
+  'WIL-4121': 'An admin changed the assistant\'s settings',
   // The Slack side (0162): written by the slack-settings Edge Function (service
   // role, adminGuard), never by a client. context carries the hints, the Slack
   // workspace's id and the ids of a link, never a value.

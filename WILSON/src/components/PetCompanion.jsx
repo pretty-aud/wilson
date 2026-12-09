@@ -9,7 +9,8 @@ import {
 } from 'lucide-react'
 import { PetSprite, EggSprite, DreamCloud, PET_BREEDS } from './sprites/index'
 import AnswerLink from './AnswerLink'
-import PetReminders from './PetReminders'
+import { AttachButton, FileChips, SentFiles, ReplyExtras } from '../agent/ChatBoxParts'
+import { carriesFiles } from '../lib/dropGuard'
 
 export default function PetCompanion({
   petData, companionOpen, onCompanionToggle,
@@ -54,8 +55,17 @@ export default function PetCompanion({
   agentLoading = false,
   canUndo = false,
   onUndo,
+  // The assistant on the server (build 8): files, Undo, the yes card, Continue,
+  // Open D.O.G. Null on the old talk-only road. O.T.T.E.R.'s agent mode never
+  // uses it: its lesson editor keeps its approve-first view.
+  assistant = null,
+  // The person's own due reminders (build 8's useDueReminders), with Done.
+  dueReminders = [],
+  onReminderDone,
 }) {
   const chatEndRef = useRef(null)
+  const [dragging, setDragging] = useState(false)
+  const road = assistant && !agentMode ? assistant : null
 
   // Determine which messages/input to use based on mode
   const activeMessages = agentMode ? agentMessages : chatMessages
@@ -81,7 +91,9 @@ export default function PetCompanion({
   const canChat = !isEgg
   const canFeed = pm && isAlive && !petData?.sleepingSince
   const canPet = pm && (isEgg || isAlive)
-  const canThumb = !agentMode && (isAlive || isGhost || !pm) && chatMessages.some(m => m.role === 'assistant') && !feedbackJustRated
+  // Not on the assistant's road: a rating stores a piece of the question and the
+  // answer in the pet's cloud row, and the chat keeps no transcript on the server.
+  const canThumb = !agentMode && !road && (isAlive || isGhost || !pm) && chatMessages.some(m => m.role === 'assistant') && !feedbackJustRated
 
   const effectiveState = flashFeed || flashPet ? 'happy' : state
 
@@ -135,11 +147,36 @@ export default function PetCompanion({
   // Header title based on mode
   const headerTitle = agentMode ? `Work with ${name}` : `Chat with ${name}`
 
+  const theme = { accent, isDarkPage }
+  // A file dropped or pasted on the panel goes to the chips. The drop is marked
+  // as handled here, so the window's drop guard (lib/dropGuard.js) leaves it;
+  // a file dropped anywhere else still does nothing.
+  const panelFileHandlers = road ? {
+    onDragOver: (e) => { if (!carriesFiles(e)) return; e.preventDefault(); if (!dragging) setDragging(true) },
+    onDragLeave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false) },
+    onDrop: (e) => {
+      if (!carriesFiles(e)) return
+      e.preventDefault()
+      setDragging(false)
+      if (!road.attachBlocked) road.files.add(e.dataTransfer?.files)
+    },
+    onPaste: (e) => {
+      const pasted = e.clipboardData?.files
+      if (!pasted?.length) return
+      e.preventDefault()
+      if (!road.attachBlocked) road.files.add(pasted)
+    },
+  } : {}
+  const hasExtras = (m) => !!(m.turn || m.changes?.length || m.warnings?.length || m.pending || m.actions?.length || m.more || m.errorText || m.undoState || m.undoError || m.checkChanges)
+  const canSend = road
+    ? !road.files.busy && (!!activeInput?.trim() || road.files.ready)
+    : !!activeInput?.trim()
+
   return (
     <>
       {/* Chat popup — hidden while egg */}
       {companionOpen && !isEgg && (
-        <div className={`fixed right-[5.5rem] w-[350px] h-[450px] ${bgPanel} border-2 rounded-sm shadow-[4px_4px_0px_0px_rgba(0,0,0,0.3)] z-30 flex flex-col slide-in-right`} style={{ borderColor: accent, bottom: `calc(${bottomOffset} + 72px)` }}>
+        <div {...panelFileHandlers} data-chat-panel="" className={`fixed right-[5.5rem] w-[350px] h-[450px] ${bgPanel} border-2 rounded-sm shadow-[4px_4px_0px_0px_rgba(0,0,0,0.3)] z-30 flex flex-col slide-in-right`} style={{ borderColor: accent, borderStyle: dragging ? 'dashed' : 'solid', bottom: `calc(${bottomOffset} + 72px)` }}>
           <div className={`${bgHeader} border-b-2 px-3 py-2 flex items-center justify-between shrink-0 rounded-t-sm`} style={{ borderColor: accent }}>
             <span className="text-sm font-bold font-mono" style={{ color: headerText }}>{headerTitle}</span>
             <div className="flex items-center gap-1">
@@ -167,7 +204,16 @@ export default function PetCompanion({
                 <span>Sign in to your workspace to {agentMode ? 'use the agent' : `chat with ${name}`}.</span>
               </div>
             )}
-            <PetReminders enabled={!isEgg && !aiUnavailable} isDarkPage={isDarkPage} />
+            {!isEgg && !agentMode && dueReminders.length > 0 && (
+              <div className="space-y-1" aria-live="polite" aria-label="Due reminders">
+                {dueReminders.map((r) => (
+                  <div key={r.id} className="flex items-start gap-2 px-2 py-1.5 border rounded-control text-caption" style={{ borderColor: accent, color: accent }}>
+                    <span className="flex-1">Reminder: {r.body}</span>
+                    <button type="button" onClick={() => onReminderDone?.(r.id)} className="underline underline-offset-2 hover:opacity-70">Done</button>
+                  </div>
+                ))}
+              </div>
+            )}
             {!isEgg && activeMessages.length === 0 && !aiUnavailable && (
               <div className="text-center py-6 text-sm font-mono" style={{ color: accent, opacity: 0.3 }}>
                 {agentMode ? `Tell ${name} what to edit or create` : `Say hello to ${name}!`}
@@ -178,12 +224,20 @@ export default function PetCompanion({
                 <div className={`max-w-[80%] px-3 py-2 rounded-sm text-sm ${
                   msg.role === 'user' ? `${userBubbleBg} font-mono` : `${botBubbleBg} border ${botBubbleText}`
                 }`}>
-                  {msg.role === 'user' ? msg.content : (() => {
+                  {msg.role === 'user' ? (<>{msg.content}<SentFiles files={msg.files} /></>) : (() => {
                     const navParts = renderChatContent(msg.content)
+                    const extras = road && hasExtras(msg) && (
+                      <ReplyExtras
+                        msg={msg} last={i === activeMessages.length - 1} busy={activeLoading}
+                        onUndo={road.onUndo} onReply={road.onReply} onContinue={road.onContinue} onOpenDog={road.onOpenDog}
+                        theme={theme}
+                      />
+                    )
                     if (!navParts) {
                       return (
                         <div className="companion-chat-md">
                           <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{msg.content}</ReactMarkdown>
+                          {extras}
                         </div>
                       )
                     }
@@ -196,6 +250,7 @@ export default function PetCompanion({
                             <ReactMarkdown key={pi} remarkPlugins={[remarkGfm]} components={{ ...mdComponents, p: ({ children }) => <span>{children}</span> }}>{part.value}</ReactMarkdown>
                           )
                         )}
+                        {extras}
                       </div>
                     )
                   })()}
@@ -213,6 +268,10 @@ export default function PetCompanion({
             )}
             <div ref={chatEndRef} />
           </div>
+          {/* The files waiting to go (the assistant's road) */}
+          {canChat && road && (
+            <FileChips chips={road.files.chips} onRemove={road.files.remove} onRetry={road.files.retry} theme={theme} />
+          )}
           {/* Input bar */}
           {canChat && (
             <div className="p-2 border-t-2 shrink-0 flex gap-2" style={{ borderColor: accent }}>
@@ -225,7 +284,10 @@ export default function PetCompanion({
                 style={{ borderColor: `${accent}40` }}
                 disabled={activeLoading}
               />
-              <button onClick={activeOnSend} disabled={activeLoading || !activeInput?.trim() || aiUnavailable} className="p-2 rounded-sm hover:opacity-80 disabled:opacity-40 transition-colors" style={{ background: accent, color: isDarkPage ? '#1c1917' : '#fff' }}>
+              {road && (
+                <AttachButton onFiles={road.files.add} blocked={road.attachBlocked} disabled={activeLoading} theme={theme} />
+              )}
+              <button onClick={activeOnSend} disabled={activeLoading || !canSend || aiUnavailable} className="p-2 rounded-sm hover:opacity-80 disabled:opacity-40 transition-colors" style={{ background: accent, color: isDarkPage ? '#1c1917' : '#fff' }} aria-label="Send">
                 <Send className="w-4 h-4" />
               </button>
             </div>
@@ -259,13 +321,13 @@ export default function PetCompanion({
               </button>
             )}
             <div className="flex-1" />
-            {/* Thumbs — only in chat mode */}
-            {!agentMode && (canThumb || isGhost || !pm) && (
+            {/* Thumbs — only in chat mode, on the old road */}
+            {!agentMode && !road && (canThumb || isGhost || !pm) && (
               <button onClick={() => onThumbRating('up')} disabled={!canThumb} className={`p-1.5 rounded-sm border-2 transition-colors disabled:opacity-30 disabled:cursor-not-allowed`} style={{ borderColor: thumbFlash === 'up' ? accent : `${accent}40`, background: thumbFlash === 'up' ? accent : 'transparent', color: thumbFlash === 'up' ? (isDarkPage ? '#1c1917' : '#fff') : accent }}>
                 <ThumbsUp className="w-3.5 h-3.5" />
               </button>
             )}
-            {!agentMode && (canThumb || isGhost || !pm) && (
+            {!agentMode && !road && (canThumb || isGhost || !pm) && (
               <button onClick={() => onThumbRating('down')} disabled={!canThumb} className={`p-1.5 rounded-sm border-2 transition-colors disabled:opacity-30 disabled:cursor-not-allowed`} style={{ borderColor: thumbFlash === 'down' ? accent : `${accent}40`, background: thumbFlash === 'down' ? accent : 'transparent', color: thumbFlash === 'down' ? (isDarkPage ? '#1c1917' : '#fff') : accent }}>
                 <ThumbsDown className="w-3.5 h-3.5" />
               </button>

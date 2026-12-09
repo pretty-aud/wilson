@@ -157,10 +157,10 @@ export default function EditHistoryDrawer({ entityType, entityId, entityLabel, o
  *                provider can put back, editHistoryRevert.js)
  *   emptyTitle   the words when nothing was recorded
  *   readLimit    the read's own cap: at it, the "latest 100" note shows
- *   linesOf, summaryOf, labelOf
- *                an entry's change lines, its one-line summary and the name
- *                of the thing it changed (a list over many things); the
- *                defaults are the drawer's
+ *   linesOf, summaryOf, labelOf, revertLabelOf
+ *                an entry's change lines, its one-line summary, the name of
+ *                the thing it changed (a list over many things) and its
+ *                Revert's words; the defaults are the drawer's
  */
 export function HistoryList({
   entries = [],
@@ -175,6 +175,7 @@ export function HistoryList({
   linesOf = diffLines,
   summaryOf = defaultSummary,
   labelOf = null,
+  revertLabelOf = revertActionLabel,
 }) {
   // VW1m review round 1 (R1-2), Q-N8 interim: a task's entry whose only
   // changes were its link columns (the older apps' copy, which the cloud
@@ -211,6 +212,7 @@ export function HistoryList({
           lines={linesOf(entry)}
           summary={summaryOf(entry)}
           label={labelOf ? labelOf(entry) : null}
+          revertLabel={revertLabelOf(entry)}
         />
       ))}
       {cut && <LatestNote />}
@@ -235,7 +237,7 @@ function LatestNote() {
   )
 }
 
-function HistoryEntry({ entry, onRevert, reverting, disabled, lines, summary, label }) {
+function HistoryEntry({ entry, onRevert, reverting, disabled, lines, summary, label, revertLabel }) {
   // entryActionMeta classifies soft-delete transitions as Deleted / Restored.
   const meta = entryActionMeta(entry) || { label: entry.action }
 
@@ -256,7 +258,7 @@ function HistoryEntry({ entry, onRevert, reverting, disabled, lines, summary, la
           {formatHistoryTimestamp(entry.created_at)}
         </span>
         {onRevert && (
-          <IconButton size="sm" title={revertActionLabel(entry)} onClick={() => onRevert(entry)} disabled={disabled}>
+          <IconButton size="sm" title={revertLabel} onClick={() => onRevert(entry)} disabled={disabled}>
             <RotateCcw aria-hidden="true" className="rb-hist-spin" data-spinning={reverting ? 'true' : 'false'} />
           </IconButton>
         )}

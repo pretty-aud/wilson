@@ -165,6 +165,12 @@ verify_jwt = false
 [functions.storage-gc]
 verify_jwt = false
 
+# assistant-files-sweep (0168): removes the pet chat's files once they are a
+# day old, through the Storage API. Any active member's chat box calls it;
+# _shared/memberGuard.ts validates in-function, as ai-proxy does.
+[functions.assistant-files-sweep]
+verify_jwt = false
+
 # assistant-tick (0170): the assistant's hourly work. Knocked on by the
 # database's own timer with a single-use ticket, never by a person: the
 # ticket is checked in the function (assistant-tick/handler.ts).

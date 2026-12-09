@@ -11,6 +11,7 @@ import { documentKindFor, NEW_ATTACHMENT_IS_CORE } from '../../tools/rabbit_v0.1
 import { callAI } from '../../cloud/aiProxy';
 import { textFromMessage } from '../../cloud/anthropicStream';
 import { uploadAIFile, deleteAIFiles, holdAIFiles, FILES_BETA } from '../../cloud/aiFiles';
+import { takeDogHandOff, contextAfterHandOff, DOG_HANDOFF_EVENT } from '../../agent/dogHandOff';
 import { createAIFileCache, ownerOf, liveOwners, retryWithLiveFiles } from './aiFileCache';
 import { modelFor, tuningFor } from '../../lib/activeModel';
 import ModelPicker from '../../components/settings/ModelPicker';
@@ -886,6 +887,28 @@ Generate 3 color themes for this deck.`;
     // Reset the input so the same file can be uploaded again if removed
     e.target.value = '';
   }, [uploadedFiles.length, setUploadError]);
+
+  // The assistant's "Open D.O.G. with this" (src/agent/dogHandOff.js): its text
+  // goes into the deck context box, after what is there, and its files into
+  // the files, one at a time as a pick would. Nothing is generated: the
+  // person presses Generate, with their own prompt boxes.
+  const handleFileUploadRef = useRef(handleFileUpload);
+  handleFileUploadRef.current = handleFileUpload;
+  useEffect(() => {
+    let alive = true;
+    const take = async () => {
+      const handOff = takeDogHandOff();
+      if (!handOff) return;
+      if (handOff.context) setSystemPrompt(prev => contextAfterHandOff(prev, handOff.context));
+      for (const file of handOff.files || []) {
+        if (!alive) return;
+        await handleFileUploadRef.current({ target: { files: [file] } });
+      }
+    };
+    take();
+    window.addEventListener(DOG_HANDOFF_EVENT, take);
+    return () => { alive = false; window.removeEventListener(DOG_HANDOFF_EVENT, take); };
+  }, []);
 
   const removeFile = useCallback((fileId) => {
     setUploadedFiles(prev => prev.filter(f => f.id !== fileId));

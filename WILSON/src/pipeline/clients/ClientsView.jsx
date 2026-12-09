@@ -99,8 +99,14 @@ export default function ClientsView({ shown = true }) {
     let alive = true
     ;(async () => {
       try {
-        const mayAsk = isAdmin || (await data.listMyManagerSeats(perms.userId)).length > 0
-        if (!mayAsk) { if (alive) setDeals({ status: 'none', rows: [], error: null }); return }
+        let mayAsk = isAdmin
+        if (!mayAsk) {
+          // Not knowing whether they manage a project is not a money failure
+          // to show them: no revenue, and no words about it.
+          try { mayAsk = (await data.listMyManagerSeats(perms.userId, perms.workspaceId)).length > 0 } catch { mayAsk = false }
+        }
+        if (!alive) return
+        if (!mayAsk) { setDeals({ status: 'none', rows: [], error: null }); return }
         const rows = await data.listPipelineDeals()
         if (alive) setDeals({ status: 'ready', rows, error: null })
       } catch (err) {
@@ -109,7 +115,7 @@ export default function ClientsView({ shown = true }) {
       }
     })()
     return () => { alive = false }
-  }, [data, shown, perms.ready, isAdmin, perms.userId, liveDeals, reloads])
+  }, [data, shown, perms.ready, isAdmin, perms.userId, perms.workspaceId, liveDeals, reloads])
   const clock = useViewerClock()
   const figures = useMemo(
     () => (deals.status === 'ready' ? clientFigures(deals.rows, clock) : null),
