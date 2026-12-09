@@ -67,7 +67,7 @@ describe('SlackIdentitySection', () => {
   it('"No" declines', async () => {
     db.answer = async () => ({ data: 'declined', error: null })
     render(<SlackIdentitySection />)
-    fireEvent.click(await screen.findByRole('button', { name: 'No' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^No, the Slack account in Acme Studio/ }))
     expect(await screen.findByText(/Removed\./)).toBeTruthy()
     expect(db.calls[1][1]).toEqual({ p_slack_user_id: 'U0ACME0LEE', p_yes: false })
   })

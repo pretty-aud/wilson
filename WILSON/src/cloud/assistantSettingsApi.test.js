@@ -101,6 +101,14 @@ describe('saving the settings', () => {
     expect(r.ok).toBe(false)
     expect(r.words).toMatch(/Only an admin/)
   })
+  it('two first changes at once: the INSERT that loses the race updates the new row instead', async () => {
+    calls.answers.push({ data: [], error: null })
+    calls.answers.push({ data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } })
+    calls.answers.push({ data: [{ ...DEFAULT_SETTINGS, brief_daily: true }], error: null })
+    const r = await saveAssistantSettings('w-1', { brief_daily: true })
+    expect(r).toMatchObject({ ok: true, settings: { brief_daily: true } })
+    expect(calls.list.map((c) => c.ops.find((o) => o[0] === 'update' || o[0] === 'insert')[0])).toEqual(['update', 'insert', 'update'])
+  })
   it('quiet days refuses 0 and 91 (and a fraction) without asking the database', async () => {
     for (const n of [0, 91, 2.5, -1, '14']) {
       const r = await saveAssistantSettings('w-1', { quiet_days: n })

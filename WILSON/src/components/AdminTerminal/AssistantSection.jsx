@@ -98,10 +98,10 @@ function nameOf(members, userId) {
 }
 
 /** The grey rows, the read's failure with Try again, or the card's own content. */
-function CardState({ state, words, onRetry, rows = 2, children }) {
+function CardState({ state, words, onRetry, rows = 2, quiet = false, children }) {
   if (state === 'error') {
     return (
-      <Banner tone="danger" Icon={AlertTriangle} action={<Button Icon={RefreshCw} onClick={onRetry}>Try again</Button>}>
+      <Banner tone="danger" live={!quiet} Icon={AlertTriangle} action={<Button Icon={RefreshCw} onClick={onRetry}>Try again</Button>}>
         {words}
       </Banner>
     )
@@ -183,7 +183,7 @@ export default function AssistantSection({ isActive, workspaceId, wm }) {
               <p className="at-note">{sw.means}</p>
               {sw.key === 'assistant_on' && s?.assistant_on_at && (
                 <p className="at-note">
-                  {on ? 'Turned on' : 'Turned off'} by {nameOf(wm?.members, s.assistant_on_by)} on {fmtDay(s.assistant_on_at)}.
+                  Last switched {on ? 'on' : 'off'} by {nameOf(wm?.members, s.assistant_on_by)} on {fmtDay(s.assistant_on_at)}.
                 </p>
               )}
             </div>
@@ -196,7 +196,7 @@ export default function AssistantSection({ isActive, workspaceId, wm }) {
 
       <Card title="Briefs">
         <p className="at-card-desc">A daily or weekly summary of every deal, for admins only.</p>
-        <CardState state={state} words={loadWords} onRetry={load} rows={3}>
+        <CardState state={state} words={loadWords} onRetry={load} rows={3} quiet>
           <Switch checked={!!s?.brief_daily} onChange={(v) => change('briefs', { brief_daily: v })} disabled={!!busy.briefs} label="Daily brief" />
           <Switch checked={!!s?.brief_weekly} onChange={(v) => change('briefs', { brief_weekly: v })} disabled={!!busy.briefs} label="Weekly brief" />
           <Field label="Hour">
@@ -206,7 +206,7 @@ export default function AssistantSection({ isActive, workspaceId, wm }) {
             <Select value={String(s?.brief_weekday ?? 1)} options={WEEKDAYS} onChange={(v) => change('briefs', { brief_weekday: Number(v) })} disabled={!!busy.briefs} aria-label="Day of the weekly brief" />
           </Field>
           <Field label="Time zone">
-            <Select value={s?.brief_timezone ?? null} options={TIMEZONES} placeholder="Not set" onChange={(v) => change('briefs', { brief_timezone: v })} disabled={!!busy.briefs} aria-label="Time zone" />
+            <Select value={s?.brief_timezone ?? null} options={s?.brief_timezone && !TIMEZONES.includes(s.brief_timezone) ? [s.brief_timezone, ...TIMEZONES] : TIMEZONES} placeholder="Not set" onChange={(v) => change('briefs', { brief_timezone: v })} disabled={!!busy.briefs} aria-label="Time zone" />
           </Field>
           <p className="at-note">{NOT_TIMED_YET}</p>
           {refusal('briefs')}
@@ -215,7 +215,7 @@ export default function AssistantSection({ isActive, workspaceId, wm }) {
 
       <Card title="Memory">
         <p className="at-card-desc">How often the assistant refreshes the AI memory of each project and each client.</p>
-        <CardState state={state} words={loadWords} onRetry={load} rows={3}>
+        <CardState state={state} words={loadWords} onRetry={load} rows={3} quiet>
           <Field label="Projects">
             <Select value={s?.memory_projects ?? 'off'} options={MEMORY_OPTIONS} onChange={(v) => change('memory', { memory_projects: v })} disabled={!!busy.memory} aria-label="Projects" />
           </Field>
@@ -235,7 +235,7 @@ export default function AssistantSection({ isActive, workspaceId, wm }) {
 
       <Card title="Quiet days">
         <p className="at-card-desc">A current project with no change for this long is listed as quiet in the Pipeline.</p>
-        <CardState state={state} words={loadWords} onRetry={load} rows={1}>
+        <CardState state={state} words={loadWords} onRetry={load} rows={1} quiet>
           <Field label="Quiet after">
             <QuietDaysControl value={s?.quiet_days ?? 14} onChange={(n) => change('quiet', { quiet_days: n })} disabled={!!busy.quiet} />
           </Field>
@@ -342,7 +342,7 @@ function UsageCard({ isActive, workspaceId, members }) {
             >
               {sum.people.map((p) => (
                 <Row key={p.userId || 'none'}>
-                  <Td>{p.userId ? nameOf(members, p.userId) : 'WILSON (scheduled)'}</Td>
+                  <Td>{p.userId ? nameOf(members, p.userId) : 'No person (scheduled)'}</Td>
                   <Td numeric>{fmtNum(p.requests)}</Td>
                   <Td numeric>{fmtNum(p.tokensIn)}</Td>
                   <Td numeric>{fmtNum(p.tokensOut)}</Td>

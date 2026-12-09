@@ -190,15 +190,19 @@ describe('the Slack card', () => {
 })
 
 describe('the Leads channel card', () => {
-  it('says the contract\'s hint about money in the channel', async () => {
+  it('says the leads channel\'s rule in its corrected words', async () => {
     render(<AssistantSlackCards isActive />)
-    expect(await screen.findByText(/This channel sees every client and project and receives the briefs\. Money is shown in it only while everyone in it is a linked admin\./)).toBeTruthy()
+    expect(await screen.findByText(/^The brief and deal details appear in this channel only while everyone in it is a linked admin\. Otherwise WILSON still takes new leads here, answers by direct message, and sends the brief to each admin directly\.$/)).toBeTruthy()
+    expect(screen.queryByText(/sees every client and project/)).toBeNull()
   })
 
-  it('says when people who are not admins keep money out of it', async () => {
-    fake.answers.status = status({ leads: { channelId: 'C1', name: 'acme-leads', moneyAllowed: false, notAdmins: 2 } })
-    render(<AssistantSlackCards isActive />)
-    expect(await screen.findByText('2 people in this channel are not admins, so WILSON shows no money in it.')).toBeTruthy()
+  it('says when people who are not admins send the brief to direct messages (either name of the flag)', async () => {
+    for (const leads of [{ moneyAllowed: false, notAdmins: 2 }, { open: false, notAdmins: 2 }]) {
+      fake.answers.status = status({ leads: { channelId: 'C1', name: 'acme-leads', ...leads } })
+      render(<AssistantSlackCards isActive />)
+      expect(await screen.findByText('2 people in this channel are not admins, so the brief goes to each admin by direct message.')).toBeTruthy()
+      cleanup()
+    }
   })
 
   it('lists the synced channels and saves a choice', async () => {

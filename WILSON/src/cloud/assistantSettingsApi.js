@@ -66,7 +66,7 @@ export function settingsRefusalWords(error) {
   const msg = String(error.message || '')
   if (MISSING.has(code)) return NOT_ON_SERVER
   if (/aal2|two[- ]factor|authenticator|\bmfa\b/i.test(msg)) return STEP_UP
-  if (code === '42501' || code === '23505') {
+  if (code === '42501') {
     const raw = /row-level security|violates|permission denied|policy|relation|column|function/i.test(msg)
     return !raw && msg.trim() ? msg.trim() : REFUSED
   }
@@ -121,6 +121,17 @@ export async function saveAssistantSettings(workspaceId, patch) {
       .from('workspace_assistant_settings')
       .insert(body)
       .select(cols)
+    if (ins.error?.code === '23505') {
+      // Another change made the row first: the UPDATE now has a row to change.
+      const again = await supabase
+        .from('workspace_assistant_settings')
+        .update(body)
+        .eq('workspace_id', workspaceId)
+        .select(cols)
+      if (again.error) return { ok: false, words: settingsRefusalWords(again.error) }
+      if (Array.isArray(again.data) && again.data.length) return { ok: true, settings: { ...DEFAULT_SETTINGS, ...again.data[0] } }
+      return { ok: false, words: REFUSED }
+    }
     if (ins.error) return { ok: false, words: settingsRefusalWords(ins.error) }
     if (Array.isArray(ins.data) && ins.data.length) return { ok: true, settings: { ...DEFAULT_SETTINGS, ...ins.data[0] } }
     return { ok: false, words: REFUSED }

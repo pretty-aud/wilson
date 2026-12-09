@@ -34,7 +34,11 @@ export default function SlackIdentitySection() {
     if (r.ok) setRows(r.rows.filter((x) => x.state === 'waiting'))
   }, [])
 
-  useEffect(() => { if (userId) load() }, [userId, load])
+  // A new person in the same window starts from nothing: no proposal or answer of the last one stays.
+  useEffect(() => {
+    setRows([]); setSaid(null); setWords(null)
+    if (userId) load()
+  }, [userId, load])
 
   async function answer(row, yes) {
     setBusy(row.slack_user_id)
@@ -60,11 +64,13 @@ export default function SlackIdentitySection() {
           description={`Your Slack account in ${row.team_name || 'your company’s Slack'} was matched to you by your email. Is it yours? WILSON will then act for you in Slack, with your own rights.`}
         >
           <Button onClick={() => answer(row, true)} disabled={!!busy} loading={busy === row.slack_user_id}>Yes, it is mine</Button>
-          <Button onClick={() => answer(row, false)} disabled={!!busy}>No</Button>
+          <Button onClick={() => answer(row, false)} disabled={!!busy} aria-label={`No, the Slack account in ${row.team_name || 'Slack'} is not mine`}>No</Button>
         </Row>
       ))}
-      {words && <Note>{words}</Note>}
-      {said && <Note>{said}</Note>}
+      <div role="status">
+        {words && <Note>{words}</Note>}
+        {said && <Note>{said}</Note>}
+      </div>
     </Section>
   )
 }

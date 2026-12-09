@@ -423,12 +423,12 @@ export default function SettingsPage({
               {/* Session 9: TOTP management (locked #9 — required for
                   admins, offered to everyone). */}
               <MfaSecuritySection />
-              {/* A Slack account an email match proposed: confirmed once by the person (draws nothing otherwise). */}
-              <SlackIdentitySection />
               {/* Session 31: Sign out. Belongs on the identity tab, next to the
                   password and 2FA. Ships with the pet teardown in App.jsx —
                   see the header of SessionSection for why they are one change. */}
               <SessionSection />
+              {/* A Slack account an email match proposed: confirmed once by the person (draws nothing otherwise). */}
+              <SlackIdentitySection />
             </>
           )}
 

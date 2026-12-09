@@ -67,6 +67,9 @@ export default function AssistantSlackCards({ isActive }) {
   const [busy, setBusy] = useState(null) // 'save' | 'test' | 'enable' | 'sync' | 'leads'
   const [result, setResult] = useState(null) // { ok, words }
   const [copied, setCopied] = useState(false)
+  // Bumped at each save: the two secret fields mount afresh, so no copy of a secret survives in a field's
+  // own memory (the kit Input keeps the value it had on focus, for Escape).
+  const [fieldsKey, setFieldsKey] = useState(0)
 
   const [channels, setChannels] = useState(null)
   const [channelsError, setChannelsError] = useState(null)
@@ -108,10 +111,11 @@ export default function AssistantSlackCards({ isActive }) {
     setResult(null)
     const r = await run()
     if (!mounted.current) return
-    setBusy(null)
-    if (!r.ok) { setResult({ ok: false, words: r.words }); return }
+    if (!r.ok) { setBusy(null); setResult({ ok: false, words: r.words }); return }
     setResult({ ok: true, words: saidOnSuccess(r.data) })
-    load()
+    // Read again before anything else may be chosen, so a late answer never overwrites a newer choice.
+    await load()
+    if (mounted.current) setBusy(null)
   }
 
   function save() {
@@ -121,6 +125,7 @@ export default function AssistantSlackCards({ isActive }) {
     // Emptied BEFORE the request: from here on the only copy is in flight.
     setBotToken('')
     setSigningSecret('')
+    setFieldsKey((k) => k + 1)
     act('save', () => slackSaveSecrets({ botToken: token || undefined, signingSecret: secret || undefined }), () => 'Tested and saved.')
   }
 
@@ -166,6 +171,8 @@ export default function AssistantSlackCards({ isActive }) {
   const connected = !!status && status.state !== 'not_connected'
   const line = status ? slackStatusLine(status) : null
   const leads = status?.leads ?? null
+  // "Open": every member is a linked admin. The flag's name may still be the contract's first one.
+  const leadsOpen = leads ? (leads.open ?? leads.moneyAllowed ?? null) : null
 
   return (
     <>
@@ -233,6 +240,7 @@ export default function AssistantSlackCards({ isActive }) {
               hint={status.tokenHint ? `Saved: ${hint(status.tokenHint)}. It is never shown again.` : 'Slack shows it under OAuth & Permissions after you install the app. It starts with xoxb-.'}
             >
               <Input
+                key={`token-${fieldsKey}`}
                 type="password"
                 value={botToken}
                 onChange={setBotToken}
@@ -247,6 +255,7 @@ export default function AssistantSlackCards({ isActive }) {
               hint={status.signingSecretHint ? `Saved: ${hint(status.signingSecretHint)}. It is never shown again.` : 'Slack shows it under Basic Information, App Credentials.'}
             >
               <Input
+                key={`secret-${fieldsKey}`}
                 type="password"
                 value={signingSecret}
                 onChange={setSigningSecret}
@@ -290,8 +299,8 @@ export default function AssistantSlackCards({ isActive }) {
 
       <Card title="Leads channel">
         <p className="at-card-desc">
-          This channel sees every client and project and receives the briefs. Money is shown in it only while
-          everyone in it is a linked admin.
+          The brief and deal details appear in this channel only while everyone in it is a linked admin. Otherwise
+          WILSON still takes new leads here, answers by direct message, and sends the brief to each admin directly.
         </p>
         {loading && !status && <Loading rows={1} columns={2} label="Reading the channels" />}
         {status && !connected && <p className="at-none">Connect Slack first, then sync people and channels.</p>}
@@ -310,15 +319,20 @@ export default function AssistantSlackCards({ isActive }) {
               value={leads?.channelId ?? null}
               onChange={chooseLeads}
               placeholder="No leads channel"
-              options={channels.map((c) => ({ value: c.slack_channel_id, label: `#${c.name}${c.is_private ? ' (private)' : ''}` }))}
+              options={[
+                ...channels.map((c) => ({ value: c.slack_channel_id, label: `#${c.name}${c.is_private ? ' (private)' : ''}` })),
+                // A saved channel the last sync did not see still shows as chosen.
+                ...(leads?.channelId && !channels.some((c) => c.slack_channel_id === leads.channelId)
+                  ? [{ value: leads.channelId, label: `#${leads.name || 'unknown channel'}` }] : []),
+              ]}
               disabled={!!busy}
               aria-label="Leads channel"
             />
           </Field>
         )}
-        {leads?.moneyAllowed === false && leads.notAdmins > 0 && (
+        {leadsOpen === false && leads.notAdmins > 0 && (
           <p className="at-note">
-            {leads.notAdmins} {leads.notAdmins === 1 ? 'person in this channel is not an admin' : 'people in this channel are not admins'}, so WILSON shows no money in it.
+            {leads.notAdmins} {leads.notAdmins === 1 ? 'person in this channel is not an admin' : 'people in this channel are not admins'}, so the brief goes to each admin by direct message.
           </p>
         )}
         {leadsError && <Banner tone="danger" Icon={AlertTriangle}>{leadsError}</Banner>}

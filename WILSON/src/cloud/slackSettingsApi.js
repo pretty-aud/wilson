@@ -60,7 +60,8 @@ const FALLBACK = {
 async function call(body) {
   const r = await callEdgeFunction(FN, body, { timeoutMs: CEILING_MS })
   if (r.ok) return { ok: true, data: r.data }
-  const detail = typeof r.data?.detail === 'string' && r.data.detail.trim() ? r.data.detail.trim() : null
+  // The server's own sentence is trusted for its 4xx and 502/503 refusals; a 500's text is never shown.
+  const detail = r.status !== 500 && typeof r.data?.detail === 'string' && r.data.detail.trim() ? r.data.detail.trim() : null
   const words = WORDS[r.code] || detail || FALLBACK[r.code] || r.words
     || `Slack’s settings could not be reached (${r.status || 'no answer'}). Try again.`
   return { ok: false, status: r.status, code: r.code, words }

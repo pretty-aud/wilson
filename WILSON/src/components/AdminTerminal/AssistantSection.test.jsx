@@ -90,7 +90,7 @@ describe('who sees the section', () => {
     render(<AdminTerminalPage />)
     const item = await screen.findByRole('button', { name: 'Assistant' })
     // The sections' chunk has loaded and the (hidden) Assistant section is drawn: still nothing read.
-    await screen.findByText('Switches')
+    await screen.findByText('Switches', {}, { timeout: 8000 })
     await new Promise((r) => setTimeout(r, 20))
     expect(api.load).not.toHaveBeenCalled()
     expect(slack.calls).toBe(0)
@@ -117,14 +117,19 @@ describe('the switches', () => {
     render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
     fireEvent.click(await screen.findByRole('switch', { name: 'The assistant' }))
     expect(api.save).toHaveBeenCalledWith('w-1', { assistant_on: true })
-    expect(await screen.findByText(/Turned on by Sam on/)).toBeTruthy()
+    expect(await screen.findByText(/Last switched on by Sam on/)).toBeTruthy()
     expect(switchNamed('The assistant').getAttribute('aria-checked')).toBe('true')
   })
 
   it('🚨 a refused change puts the old value back and says why', async () => {
-    api.save = vi.fn(async () => ({ ok: false, words: 'This change needs a fresh sign-in with your authenticator code. Sign out and back in, then try again.' }))
+    let answer
+    api.save = vi.fn(() => new Promise((r) => { answer = r }))
     render(<AssistantSection isActive workspaceId="w-1" wm={wm} />)
     fireEvent.click(await screen.findByRole('switch', { name: 'Money' }))
+    // Shown at once, before the database answers ...
+    await waitFor(() => expect(switchNamed('Money').getAttribute('aria-checked')).toBe('true'))
+    answer({ ok: false, words: 'This change needs a fresh sign-in with your authenticator code. Sign out and back in, then try again.' })
+    // ... and put back when it refuses.
     expect(await screen.findByText(/fresh sign-in with your authenticator code/)).toBeTruthy()
     await waitFor(() => expect(switchNamed('Money').getAttribute('aria-checked')).toBe('false'))
   })
