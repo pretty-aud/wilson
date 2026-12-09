@@ -14,7 +14,7 @@
 -- =============================================================================
 
 BEGIN;
-SELECT plan(35);
+SELECT plan(39);
 
 SELECT * FROM tests.rls_setup();
 
@@ -83,6 +83,16 @@ SELECT is((SELECT array_agg(id) FROM public.assistant_tick_memory_candidates('11
 SELECT is((SELECT count(*)::int FROM public.assistant_tick_memory_candidates('11111111-1111-1111-1111-111111111111', 'project', now(), 0)), 0, 'A3 no allowance, nothing');
 SELECT is((SELECT array_agg(id) FROM public.assistant_tick_next_steps_candidates('11111111-1111-1111-1111-111111111111', now(), 20)),
   ARRAY['18410000-0000-0000-0000-000000000001'::uuid], 'A4 next steps due: the same rule');
+
+SELECT public.assistant_tick_mark_tried('11111111-1111-1111-1111-111111111111', 'next_steps', '18410000-0000-0000-0000-000000000001');
+SELECT is((SELECT count(*)::int FROM public.assistant_tick_next_steps_candidates('11111111-1111-1111-1111-111111111111', now() - interval '1 minute', 20)), 0,
+  'A5 a project tried this turn is not asked again before its next turn');
+SELECT is((SELECT count(*)::int FROM public.assistant_tick_next_steps_candidates('11111111-1111-1111-1111-111111111111', now() + interval '1 minute', 20)), 1,
+  'A6 its next turn: asked again');
+SELECT is((SELECT count(*)::int FROM public.assistant_tick_memory_candidates('11111111-1111-1111-1111-111111111111', 'project', now() - interval '1 minute', 20)), 1,
+  'A7 a mark for one job leaves the other jobs alone');
+SELECT is(public.t184_err($$SELECT public.assistant_tick_mark_tried('11111111-1111-1111-1111-111111111111', 'anything', '18410000-0000-0000-0000-000000000001')$$), '22023',
+  'A8 a job that is not one of the three is refused');
 
 -- ── B. The material ──────────────────────────────────────────────────────────
 

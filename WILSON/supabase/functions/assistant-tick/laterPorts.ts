@@ -61,9 +61,15 @@ export function laterModel(admin: ServiceClient): LaterModel {
 
 export function laterBooks(admin: ServiceClient): LaterBooks {
   return {
-    start: (workspaceId, info) => startRecord(admin, {
-      workspaceId, actorUserId: null, kind: 'turn', surface: 'scheduled', turnId: null, model: info.model, keySource: info.keySource,
-    }),
+    // The record says what leaves BEFORE it leaves: no complete line, no call.
+    start: async (workspaceId, info) => {
+      const id = await startRecord(admin, {
+        workspaceId, actorUserId: null, kind: 'turn', surface: 'scheduled', turnId: null, model: info.model, keySource: info.keySource,
+      })
+      if (id === null) return null
+      const described = await endRecord(admin, id, { classes: info.classes, item_ids: info.items, money: info.money })
+      return described ? id : null
+    },
     end: async (id, patch) => { await endRecord(admin, id, patch) },
     usage: (workspaceId, info) => logModelUsage(admin, {
       workspaceId, actorUserId: null, tag: 'assistant.scheduled', turnId: null, model: info.model, keySource: info.keySource,
@@ -105,5 +111,8 @@ export function laterDb(client: RpcClient): LaterDb {
       list(await call(client, 'assistant_tick_next_steps_material', { p_workspace: ws, p_project: id, p_money: sw.money, p_notes: sw.notes })) as Material[],
     saveNextSteps: async (ws, id, items) =>
       (await call(client, 'assistant_tick_save_next_steps', { p_workspace: ws, p_project: id, p_items: items })) === true,
+    markTried: async (ws, job, id) => {
+      await call(client, 'assistant_tick_mark_tried', { p_workspace: ws, p_job: job, p_id: id })
+    },
   }
 }

@@ -44,7 +44,7 @@ $f$;
 
 -- ── A. The reach list ────────────────────────────────────────────────────────
 
-SELECT is((SELECT array_agg(p.oid::regprocedure::text ORDER BY p.oid::regprocedure::text)
+SELECT is((SELECT array_agg(p.oid::regprocedure::text ORDER BY p.oid::regprocedure::text COLLATE "C")
              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
             WHERE n.nspname = 'public' AND p.proname LIKE 'assistant\_tick\_%'),
   ARRAY[
@@ -54,6 +54,7 @@ SELECT is((SELECT array_agg(p.oid::regprocedure::text ORDER BY p.oid::regprocedu
     'assistant_tick_companies()',
     'assistant_tick_due_reminders(uuid)',
     'assistant_tick_fire()',
+    'assistant_tick_mark_tried(uuid,text,uuid)',
     'assistant_tick_memory_candidates(uuid,text,timestamp with time zone,integer)',
     'assistant_tick_memory_material(uuid,text,uuid,boolean,boolean,boolean)',
     'assistant_tick_next_steps_candidates(uuid,timestamp with time zone,integer)',
@@ -64,8 +65,9 @@ SELECT is((SELECT array_agg(p.oid::regprocedure::text ORDER BY p.oid::regprocedu
     'assistant_tick_save_brief(uuid,jsonb,timestamp with time zone)',
     'assistant_tick_save_memory(uuid,text,uuid,bigint,text)',
     'assistant_tick_save_next_steps(uuid,uuid,jsonb)',
-    'assistant_tick_tidy(uuid)'],
-  'A1 the reach list is exactly these seventeen functions');
+    'assistant_tick_tidy(uuid)',
+    'assistant_tick_tried_at(uuid,text,uuid)'],
+  'A1 the reach list is exactly these nineteen functions');
 SELECT is((SELECT count(*)::int FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
             WHERE n.nspname = 'public' AND p.proname LIKE 'assistant\_tick\_%'
               AND (has_function_privilege('anon', p.oid, 'EXECUTE') OR has_function_privilege('authenticated', p.oid, 'EXECUTE')

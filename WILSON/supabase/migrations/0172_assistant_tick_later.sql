@@ -8,14 +8,16 @@
 --   assistant_tick_next_steps_candidates(company, older_than, limit)
 --   assistant_tick_next_steps_material(company, project, money, notes)
 --   assistant_tick_save_next_steps(company, project, items)
+--   assistant_tick_mark_tried(company, job, id)
 --
 -- Every function names ONE company and checks the thing it is asked about
 -- belongs to it. The material is only the kinds the caller's switches allow:
 -- money (a deal's bid and actual budgets, award chance, payments), notes (the
 -- shared page and the AI memory), client records (a client's own record and a
--- project's client). It never reads a personal notes page (the server role has
--- no rights on that table at all), and never a private project or a personal
--- space. The memory is written only as that project's or client's memory page,
+-- project's client). No function here names the personal notes table, nor
+-- reads a private project or a personal space. Each attempt is marked in
+-- workspace_assistant_state.memory_runs before its call, so a subject the
+-- model did not answer is not asked again until its next turn comes round. The memory is written only as that project's or client's memory page,
 -- through note_save from the revision read. Next steps are at most 20 items
 -- of at most 500 characters, checked again here. Writes carry the timer's
 -- history mark. Nothing is deleted.
@@ -55,11 +57,12 @@ BEGIN
          AND p.personal_owner_id IS NULL
          AND p.sales_stage IN ('discovery', 'bidding', 'active')
          AND (n.updated_at IS NULL OR n.updated_at < p_older_than)
+         AND public.assistant_tick_tried_at(p_workspace, 'memory_project', p.id) < p_older_than
          AND EXISTS (SELECT 1 FROM public.edit_history h
                       WHERE h.project_id = p.id
                         AND (h.via IS NULL OR h.via IN ('app', 'assistant', 'assistant_slack'))
                         AND (n.updated_at IS NULL OR h.created_at > n.updated_at))
-       ORDER BY n.updated_at NULLS FIRST, p.id
+       ORDER BY public.assistant_tick_tried_at(p_workspace, 'memory_project', p.id), n.updated_at NULLS FIRST, p.id
        LIMIT v_limit;
   ELSIF p_subject = 'client' THEN
     RETURN QUERY
@@ -69,7 +72,8 @@ BEGIN
        WHERE c.workspace_id = p_workspace
          AND c.deleted_at IS NULL
          AND (n.updated_at IS NULL OR n.updated_at < p_older_than)
-       ORDER BY n.updated_at NULLS FIRST, c.id
+         AND public.assistant_tick_tried_at(p_workspace, 'memory_client', c.id) < p_older_than
+       ORDER BY public.assistant_tick_tried_at(p_workspace, 'memory_client', c.id), n.updated_at NULLS FIRST, c.id
        LIMIT v_limit;
   END IF;
 END;
@@ -96,11 +100,11 @@ BEGIN
     RAISE EXCEPTION 'not this company''s project' USING ERRCODE = '22023';
   END IF;
   v_out := v_out || jsonb_build_array(jsonb_build_object('title', 'Facts', 'text', concat_ws(E'\n',
-    'Title: ' || p.title, 'Stage: ' || COALESCE(p.sales_stage, 'none'), 'Status: ' || COALESCE(p.status, 'none'),
+    'Title: ' || p.title, 'Stage: ' || COALESCE(p.sales_stage, 'none'), 'Status: ' || COALESCE(p.status::text, 'none'),
     'Type: ' || COALESCE(p.project_type, 'none'),
     'Dates: ' || COALESCE(p.start_date::text, '?') || ' to ' || COALESCE(p.end_date::text, '?'),
     'Tasks: ' || (SELECT concat_ws(', ', VARIADIC array_agg(t.status || ' ' || t.n ORDER BY t.status))
-                    FROM (SELECT COALESCE(status, 'none') AS status, count(*) AS n FROM public.tasks
+                    FROM (SELECT COALESCE(status::text, 'none') AS status, count(*) AS n FROM public.tasks
                            WHERE project_id = p.id AND deleted_at IS NULL GROUP BY 1) t))));
   IF p_clients THEN
     SELECT concat_ws(E'\n', 'Client: ' || c.name, 'Industry: ' || c.industry, 'Contact: ' || c.poc_name)
@@ -163,7 +167,7 @@ BEGIN
     v_material := jsonb_build_array(jsonb_build_object('title', 'Client', 'text', concat_ws(E'\n',
       'Name: ' || c.name, 'Industry: ' || c.industry, 'Website: ' || c.website, 'Contact: ' || c.poc_name,
       'Location: ' || c.hq_location)));
-    SELECT string_agg(concat_ws(' | ', p.title, 'stage ' || COALESCE(p.sales_stage, 'none'), 'status ' || COALESCE(p.status, 'none'),
+    SELECT string_agg(concat_ws(' | ', p.title, 'stage ' || COALESCE(p.sales_stage, 'none'), 'status ' || COALESCE(p.status::text, 'none'),
                                 CASE WHEN p_money THEN 'bid ' || d.bid_budget || ' ' || COALESCE(p.budget_currency, 'USD') END), E'\n' ORDER BY p.title)
       INTO v_txt
       FROM public.projects p LEFT JOIN public.project_deals d ON d.project_id = p.id
@@ -239,11 +243,12 @@ BEGIN
        AND p.personal_owner_id IS NULL
        AND p.sales_stage IN ('discovery', 'bidding', 'active')
        AND (s.written_at IS NULL OR s.written_at < p_older_than)
+       AND public.assistant_tick_tried_at(p_workspace, 'next_steps', p.id) < p_older_than
        AND EXISTS (SELECT 1 FROM public.edit_history h
                     WHERE h.project_id = p.id
                       AND (h.via IS NULL OR h.via IN ('app', 'assistant', 'assistant_slack'))
                       AND (s.written_at IS NULL OR h.created_at > s.written_at))
-     ORDER BY s.written_at NULLS FIRST, p.id
+     ORDER BY public.assistant_tick_tried_at(p_workspace, 'next_steps', p.id), s.written_at NULLS FIRST, p.id
      LIMIT v_limit;
 END;
 $$;
@@ -259,13 +264,8 @@ DECLARE
   v_out jsonb;
   v_txt text;
 BEGIN
+  -- The AI memory is not sent here: it may hold what an earlier, wider set of switches let in.
   v_out := public.assistant_tick_project_material(p_workspace, p_project, COALESCE(p_money, false), COALESCE(p_notes, false), false);
-  IF COALESCE(p_notes, false) THEN
-    SELECT left(n.body, 20000) INTO v_txt FROM public.project_notes n WHERE n.project_id = p_project AND n.kind = 'memory';
-    IF v_txt IS NOT NULL AND v_txt <> '' THEN
-      v_out := v_out || jsonb_build_array(jsonb_build_object('title', 'AI memory', 'text', v_txt));
-    END IF;
-  END IF;
   RETURN v_out;
 END;
 $$;
@@ -305,6 +305,45 @@ BEGIN
 END;
 $$;
 
+-- ── Attempt marks: one per job and subject, in the company's state row ──────────
+
+CREATE OR REPLACE FUNCTION public.assistant_tick_tried_at(p_workspace uuid, p_job text, p_id uuid)
+RETURNS timestamptz
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_at timestamptz;
+BEGIN
+  SELECT (s.memory_runs ->> (p_job || ':' || p_id::text))::timestamptz INTO v_at
+    FROM public.workspace_assistant_state s WHERE s.workspace_id = p_workspace;
+  RETURN COALESCE(v_at, '-infinity'::timestamptz);
+EXCEPTION WHEN invalid_text_representation OR datetime_field_overflow THEN
+  RETURN '-infinity'::timestamptz;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.assistant_tick_mark_tried(p_workspace uuid, p_job text, p_id uuid)
+RETURNS void
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF p_workspace IS NULL OR p_id IS NULL OR p_job NOT IN ('memory_project', 'memory_client', 'next_steps') THEN
+    RAISE EXCEPTION 'mark_tried: a company, a job and an id' USING ERRCODE = '22023';
+  END IF;
+  PERFORM set_config('wilson.surface', 'scheduled', true);
+  INSERT INTO public.workspace_assistant_state AS s (workspace_id, memory_runs)
+  VALUES (p_workspace, jsonb_build_object(p_job || ':' || p_id::text, now()))
+  ON CONFLICT (workspace_id) DO UPDATE
+     SET memory_runs = COALESCE(s.memory_runs, '{}'::jsonb) || jsonb_build_object(p_job || ':' || p_id::text, now());
+END;
+$$;
+
 -- ── Who may run them: the server role, and nobody else ──────────────────────
 
 DO $grants$
@@ -318,7 +357,9 @@ BEGIN
     'public.assistant_tick_save_memory(uuid, text, uuid, bigint, text)',
     'public.assistant_tick_next_steps_candidates(uuid, timestamptz, integer)',
     'public.assistant_tick_next_steps_material(uuid, uuid, boolean, boolean)',
-    'public.assistant_tick_save_next_steps(uuid, uuid, jsonb)'] LOOP
+    'public.assistant_tick_save_next_steps(uuid, uuid, jsonb)',
+    'public.assistant_tick_tried_at(uuid, text, uuid)',
+    'public.assistant_tick_mark_tried(uuid, text, uuid)'] LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', v_fn);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', v_fn);
   END LOOP;

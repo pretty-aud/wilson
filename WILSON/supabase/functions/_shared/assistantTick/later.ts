@@ -39,6 +39,7 @@ const MAX_TOKENS = 2_000
 
 export type Frequency = 'off' | 'hourly' | 'daily' | 'every_other_day' | 'weekly'
 const HOUR = 3_600_000
+const SLACK_MS = 5 * 60_000
 const FREQUENCY_MS: Record<Frequency, number | null> = {
   off: null, hourly: HOUR, daily: 24 * HOUR, every_other_day: 48 * HOUR, weekly: 7 * 24 * HOUR,
 }
@@ -76,6 +77,8 @@ export interface LaterDb {
   nextStepsCandidates(workspaceId: string, olderThan: string, limit: number): Promise<Candidate[]>
   nextStepsMaterial(workspaceId: string, projectId: string, switches: Switches): Promise<Material[]>
   saveNextSteps(workspaceId: string, projectId: string, items: { text: string }[]): Promise<boolean>
+  /** Marks an attempt on one subject, before its call, so a subject the model did not answer is not asked again until its next turn. */
+  markTried(workspaceId: string, job: 'memory_project' | 'memory_client' | 'next_steps', id: string): Promise<void>
 }
 
 /** The model call as build 2's module shapes it. */
@@ -92,7 +95,7 @@ export interface LaterModel {
 
 export interface LaterBooks {
   /** The record of what leaves, written before the call. Null: it could not be written, so nothing is sent. */
-  start(workspaceId: string, info: { model: string; keySource: string }): Promise<number | null>
+  start(workspaceId: string, info: { model: string; keySource: string; classes: string[]; items: string[]; money: boolean }): Promise<number | null>
   end(id: number, patch: Record<string, unknown>): Promise<void>
   usage(workspaceId: string, info: { model: string; keySource: string; usage: ModelReply['usage']; stopReason: string | null; ok: boolean }): Promise<void>
 }
@@ -117,13 +120,13 @@ export function fence(material: Material[]): string {
   return `<material>\n${parts.join('\n')}\n</material>`
 }
 
-function memoryRequest(subject: Subject, title: string, material: Material[], page: NotePage, day: string): ModelReq {
+function memoryRequest(subject: Subject, title: string, material: Material[], page: NotePage, day: string, withPage: boolean): ModelReq {
   return {
     system: [{ type: 'text', text:
       `You keep WILSON's AI memory of one ${subject}: a dated log, newest first, that helps the next person pick up the work. ${MATERIAL_RULE} ` +
       `Write ONLY the new entry for ${day}: a few short lines on what changed and what matters now, plain text, no heading, under ${ENTRY_MAX_CHARS} characters. ` +
       'If nothing is worth noting, answer exactly: Nothing new.' }],
-    messages: [{ role: 'user', content: `The ${subject}: ${JSON.stringify(title)}.\n${fence([...material, { title: 'The memory as it stands', text: page.body.slice(0, 20_000) }])}` }],
+    messages: [{ role: 'user', content: `The ${subject}: ${quote(title)}.\n${fence(withPage ? [...material, { title: 'The memory as it stands', text: page.body.slice(0, 20_000) }] : material)}` }],
     tools: [],
     maxTokens: MAX_TOKENS,
   }
@@ -134,7 +137,7 @@ function nextStepsRequest(title: string, material: Material[]): ModelReq {
     system: [{ type: 'text', text:
       `You suggest the next steps for one project in WILSON. ${MATERIAL_RULE} ` +
       `Answer ONLY a JSON array of strings, at most ${NEXT_STEPS_MAX}, each one short action under ${NEXT_STEP_CHARS} characters. No other text.` }],
-    messages: [{ role: 'user', content: `The project: ${JSON.stringify(title)}.\n${fence(material)}` }],
+    messages: [{ role: 'user', content: `The project: ${quote(title)}.\n${fence(material)}` }],
     tools: [],
     maxTokens: MAX_TOKENS,
   }
@@ -165,17 +168,29 @@ export function parseNextSteps(text: string): { text: string }[] {
 export function memoryOnTop(day: string, entry: string, old: string): string {
   const head = `${day}\n${entry.trim().slice(0, ENTRY_MAX_CHARS)}`
   const page = old.trim() ? `${head}\n\n${old.trim()}` : head
-  return page.length > NOTE_MAX_CHARS ? page.slice(0, NOTE_MAX_CHARS) : page
+  if (page.length <= NOTE_MAX_CHARS) return page
+  const cut = page.slice(0, NOTE_MAX_CHARS)
+  const last = cut.charCodeAt(cut.length - 1)
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut // never half a character
 }
 
 type Outcome = { sent: boolean; reason: string }
 
 /** One call, bracketed by the record and the usage row. Returns the answer's words, or null. */
-async function oneCall(deps: LaterDeps, ws: string, req: ModelReq): Promise<{ words: string | null; outcome: Outcome }> {
+/** The classes of data a call carries, for the record. */
+export function classesOf(sw: Switches, subject: Subject | 'next_steps'): string[] {
+  const c = ['facts']
+  if (sw.money) c.push('money_sales')
+  if (sw.notes) c.push('notes')
+  if (sw.clientRecords) c.push('client')
+  return subject === 'next_steps' ? c.filter((x) => x !== 'client') : c
+}
+
+async function oneCall(deps: LaterDeps, ws: string, req: ModelReq, what: { classes: string[]; items: string[]; money: boolean }): Promise<{ words: string | null; outcome: Outcome }> {
   if (req.tools.length !== 0) throw new Error('a scheduled call has no tools')
   const m = await deps.model.forCompany(ws)
   if (!m) return { words: null, outcome: { sent: false, reason: 'no_model' } }
-  const record = await deps.books.start(ws, { model: m.model, keySource: m.keySource })
+  const record = await deps.books.start(ws, { model: m.model, keySource: m.keySource, ...what })
   if (record === null) return { words: null, outcome: { sent: false, reason: 'no_record' } }
   let reply: ModelReply
   try {
@@ -217,13 +232,19 @@ export async function refreshMemory(deps: LaterDeps, company: { workspace_id: st
     if (!switches.notes) break // the memory page is itself a note: it never leaves with the notes switch off
     if (subject === 'client' && !switches.clientRecords) continue // a client's memory is built from its record
     if (allowance.left <= 0) break
-    const olderThan = new Date(now.getTime() - every).toISOString()
+    // A few minutes' slack, so an hourly note is not skipped by a tick that runs a little early.
+    const olderThan = new Date(now.getTime() - every + SLACK_MS).toISOString()
     const candidates = await deps.db.memoryCandidates(ws, subject, olderThan, allowance.left)
     for (const c of candidates) {
       if (allowance.left <= 0) break
       const { material, page } = await deps.db.memoryMaterial(ws, subject, c.id, switches)
       allowance.left -= 1
-      const { words } = await oneCall(deps, ws, memoryRequest(subject, c.title, material, page, day))
+      await deps.db.markTried(ws, subject === 'project' ? 'memory_project' : 'memory_client', c.id)
+      // The page as it stands may hold what an earlier, wider set of switches let in: it is sent only
+      // while money and client records are both on. The new entry is still written on top of it.
+      const withPage = switches.money && switches.clientRecords
+      const { words } = await oneCall(deps, ws, memoryRequest(subject, c.title, material, page, day, withPage),
+        { classes: classesOf(switches, subject), items: [c.id], money: switches.money })
       if (!words || words.trim() === 'Nothing new.') continue
       let base = page
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -243,14 +264,16 @@ export async function writeNextSteps(deps: LaterDeps, company: { workspace_id: s
   if (s.assistant_on !== true) return 0
   if (allowance.left <= 0) return 0
   const switches = switchesOf(s)
-  const olderThan = new Date(now.getTime() - 24 * HOUR).toISOString()
+  const olderThan = new Date(now.getTime() - 24 * HOUR + SLACK_MS).toISOString()
   const candidates = await deps.db.nextStepsCandidates(ws, olderThan, allowance.left)
   let written = 0
   for (const c of candidates) {
     if (allowance.left <= 0) break
     const material = await deps.db.nextStepsMaterial(ws, c.id, switches)
     allowance.left -= 1
-    const { words } = await oneCall(deps, ws, nextStepsRequest(c.title, material))
+    await deps.db.markTried(ws, 'next_steps', c.id)
+    const { words } = await oneCall(deps, ws, nextStepsRequest(c.title, material),
+      { classes: classesOf(switches, 'next_steps'), items: [c.id], money: switches.money })
     if (!words) continue
     const items = parseNextSteps(words)
     if (items.length === 0) continue
