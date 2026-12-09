@@ -32,6 +32,7 @@ import { detectDocumentKind } from '../../tools/rabbit_v0.1.0/components/Project
 import { documentKindFor, NEW_ATTACHMENT_IS_CORE } from '../../tools/rabbit_v0.1.0/deckAttachments'
 import { isLegalFile, LEGAL_NOT_CORE_REASON } from '../../tools/rabbit_v0.1.0/fileTags'
 import ProjectListPanel from './ProjectListPanel'
+import ProjectsWithoutTeamPanel from './ProjectsWithoutTeamPanel'
 import ProjectDetailPanel from './ProjectDetailPanel'
 import { Banner, Button, Field, Input } from '../../ui'
 import { hasLocalServer } from '../../lib/localData'
@@ -633,6 +634,7 @@ export default function ProjectsPage({ onNavigate }) {
     <ProjectListPanel
       projects={projects}
       offline={heldOffline}
+      notice={<ProjectsWithoutTeamPanel />}
       onCreate={canCreate && !heldOffline ? () => setView('create') : null}
       onOpen={handleOpen}
       onUpdateStatus={(id, status) => updateProject?.(id, { status })}

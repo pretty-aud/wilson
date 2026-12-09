@@ -3699,6 +3699,12 @@ export function supabaseAdapter() {
     assigneesAvailable() {
       return !assigneesAbsent;
     },
+    // 0150 (build 6): the current company's live projects with no seat at all,
+    // for a live admin (projects_without_team refuses anyone else with 42501).
+    async listProjectsWithoutTeam() {
+      const client = await requireClient();
+      return unwrap(await client.rpc('projects_without_team')) || [];
+    },
     tableViewsLoadError() {
       return tableViewsLoadErrorText;
     },

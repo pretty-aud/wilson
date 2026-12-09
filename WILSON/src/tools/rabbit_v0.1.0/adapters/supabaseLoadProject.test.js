@@ -1106,6 +1106,27 @@ describe('a database WITHOUT 0150: the probe of assigned-to in the load', () => 
   })
 })
 
+// 0150 (build 6): the admins' list of projects with no team.
+describe('projects_without_team (0150): the admins list', () => {
+  it('calls the function by its exact name, with no parameters, and answers its rows', async () => {
+    const rows = [{ id: 'p9', title: 'Acme launch', status: 'active', is_private: false }]
+    const rec = recordingClient({ projects: PROJECT_ROW }, { rpc: () => ({ data: rows, error: null }) })
+    const adapter = install(rec)
+    expect(await adapter.listProjectsWithoutTeam()).toEqual(rows)
+    expect(rec.rpcs).toHaveLength(1)
+    expect(rec.rpcs[0].name).toBe('projects_without_team')
+    expect(rec.rpcs[0].args).toBeUndefined()
+  })
+
+  it('a refusal (42501, not an admin) is thrown, never answered as an empty list', async () => {
+    const rec = recordingClient({ projects: PROJECT_ROW }, { rpc: () => ({ data: null, error: { code: '42501', message: 'Only an admin of this company can list its projects with no team.' } }) })
+    const adapter = install(rec)
+    const err = await adapter.listProjectsWithoutTeam().then(() => null, e => e)
+    expect(err).toBeInstanceOf(Error)
+    expect(err.message).toMatch(/Only an admin/)
+  })
+})
+
 describe('the shot-list RPCs send the exact function and parameter names (0084 §10)', () => {
   // 🚨 PostgREST resolves an RPC by its parameter NAMES. A wrong p_* name is
   // answered PGRST202 — the same code as "the function does not exist" — so a

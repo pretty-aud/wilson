@@ -87,6 +87,8 @@ export default function ProjectListPanel({
   onCancelDelete,
   saveError,
   storageWarning,
+  // 0150 (build 6): a notice above the list (the admins' projects with no team).
+  notice = null,
 }) {
   const pending = deleteConfirm ? projects.find(p => p.id === deleteConfirm) : null
 
@@ -116,6 +118,7 @@ export default function ProjectListPanel({
           Create and manage your projects, upload reference documents and visual assets
         </p>
 
+        {notice}
         {saveError && <Banner tone="danger">{saveError}</Banner>}
         {storageWarning && (
           <Banner tone="warning">
