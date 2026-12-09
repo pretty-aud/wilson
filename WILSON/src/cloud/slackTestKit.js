@@ -14,7 +14,7 @@ export const NOW = 1765270000
 export const WS = '11111111-1111-4111-8111-111111111111'
 export const TEAM = 'T0ACME'
 export const BOT = 'U0WILSON'
-export const SIGNING = 'made-up-signing-secret-acme-0123456789'
+export const SIGNING = 'madeupsigningsecretacme0123456789'
 export const TOKEN = 'xoxb-made-up-acme-token-0000'
 /** 32 bytes, base64: a made-up master key for sealing in tests only. */
 export const MASTER = Buffer.alloc(32, 7).toString('base64')
