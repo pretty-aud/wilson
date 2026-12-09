@@ -128,7 +128,7 @@ CREATE POLICY assistant_files_insert ON storage.objects
   FOR INSERT TO authenticated
   WITH CHECK (
     bucket_id = 'assistant-files'
-    AND split_part(name, '/', 1) = (SELECT auth.uid())::text
+    AND (storage.foldername(name))[1] = (SELECT auth.uid())::text
     AND public.assistant_file_ok(name, metadata)
     AND EXISTS (
       SELECT 1 FROM public.workspace_members m
@@ -144,7 +144,7 @@ CREATE POLICY assistant_files_select ON storage.objects
   FOR SELECT TO authenticated
   USING (
     bucket_id = 'assistant-files'
-    AND split_part(name, '/', 1) = (SELECT auth.uid())::text
+    AND (storage.foldername(name))[1] = (SELECT auth.uid())::text
     AND created_at > now() - interval '24 hours'
   );
 
@@ -153,7 +153,7 @@ CREATE POLICY assistant_files_delete ON storage.objects
   FOR DELETE TO authenticated
   USING (
     bucket_id = 'assistant-files'
-    AND split_part(name, '/', 1) = (SELECT auth.uid())::text
+    AND (storage.foldername(name))[1] = (SELECT auth.uid())::text
   );
 
 -- ── 4. What the sweep removes ───────────────────────────────────────────────

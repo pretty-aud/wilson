@@ -420,7 +420,7 @@ RESET ROLE;
 
 -- The read rule without its day: the owner would still read the day-old file (23's guard).
 ALTER POLICY assistant_files_select ON storage.objects
-  USING (bucket_id = 'assistant-files' AND split_part(name, '/', 1) = (SELECT auth.uid())::text);
+  USING (bucket_id = 'assistant-files' AND (storage.foldername(name))[1] = (SELECT auth.uid())::text);
 SELECT set_config('request.jwt.claims', json_build_object(
   'sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'role', 'authenticated',
   'app_metadata', json_build_object('workspace_id', '11111111-1111-1111-1111-111111111111', 'app_role', 'admin')
