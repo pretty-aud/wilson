@@ -1,7 +1,8 @@
 // =============================================================================
 // AssistantSlackCards — the Assistant section's two Slack cards: the
 // connection (status, the company's Slack switch, the two secrets, the app's
-// manifest, the sync) and the leads channel.
+// manifest, the sync, the People list in AssistantSlackPeople.jsx, and
+// Disconnect) and the leads channel.
 //
 // 🚨 THE SECRETS. The bot token and the signing secret are typed here and sent
 // once, to the server function `slack-settings` (slackSettingsApi.js). The
@@ -14,16 +15,18 @@
 // =============================================================================
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Check, Copy, RefreshCw } from 'lucide-react'
+import { AlertTriangle, Check, Copy, RefreshCw, Unplug } from 'lucide-react'
 import {
   slackStatus, slackSaveSecrets, slackTest, slackEnable, slackSync, slackChannels, slackSetLeadsChannel,
-  SLACK_REASONS,
+  slackDisconnect, SLACK_REASONS,
 } from '../../cloud/slackSettingsApi'
 import { copyTextToClipboard } from './CredentialsPopup'
+import AssistantSlackPeople from './AssistantSlackPeople'
+import Confirm from '../../ui/Confirm'
 import Card from '../../ui/Card'
 import Button from '../../ui/Button'
 import Banner from '../../ui/Banner'
-import Field from '../../ui/Field'
+import Field, { FieldLabel } from '../../ui/Field'
 import Input from '../../ui/Input'
 import Select from '../../ui/Select'
 import Switch from '../../ui/Switch'
@@ -57,7 +60,7 @@ export function slackStatusLine(status) {
   }
 }
 
-export default function AssistantSlackCards({ isActive }) {
+export default function AssistantSlackCards({ isActive, members }) {
   const [status, setStatus] = useState(null)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState(null)
@@ -74,6 +77,7 @@ export default function AssistantSlackCards({ isActive }) {
   const [channels, setChannels] = useState(null)
   const [channelsError, setChannelsError] = useState(null)
   const [leadsError, setLeadsError] = useState(null)
+  const [askingDisconnect, setAskingDisconnect] = useState(false)
 
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
@@ -163,6 +167,24 @@ export default function AssistantSlackCards({ isActive }) {
       return
     }
     setStatus((s) => ({ ...(s || {}), leads: r.data?.leads ?? null }))
+  }
+
+  /** After the yes only. On success nothing of the old connection stays on screen; a refusal changes nothing. */
+  async function disconnect() {
+    setAskingDisconnect(false)
+    setBusy('clear')
+    setResult(null)
+    const r = await slackDisconnect()
+    if (!mounted.current) return
+    if (!r.ok) { setBusy(null); setResult({ ok: false, words: r.words }); return }
+    statusSeq.current += 1
+    setStatus(null)
+    setChannels(null)
+    setChannelsError(null)
+    setLeadsError(null)
+    setResult({ ok: true, words: 'Slack is disconnected.' })
+    await load()
+    if (mounted.current) setBusy(null)
   }
 
   async function copyManifest() {
@@ -297,7 +319,41 @@ export default function AssistantSlackCards({ isActive }) {
               </Button>
             </div>
             {status.syncedAt && <p className="at-note">Last synced {when(status.syncedAt)}.</p>}
+
+            {connected && (
+              <section aria-label="Slack people">
+                <FieldLabel>People</FieldLabel>
+                <AssistantSlackPeople members={members} />
+              </section>
+            )}
+
+            {(connected || status.tokenHint || status.signingSecretHint) && (
+              <div className="at-danger-zone">
+                <span className="at-danger-label">Danger zone</span>
+                <Button
+                  variant="danger"
+                  Icon={Unplug}
+                  onClick={() => setAskingDisconnect(true)}
+                  disabled={!!busy}
+                  loading={busy === 'clear'}
+                  loadingLabel="Disconnecting…"
+                >
+                  Disconnect Slack
+                </Button>
+              </div>
+            )}
           </>
+        )}
+        {askingDisconnect && (
+          <Confirm
+            title="Disconnect Slack"
+            confirmLabel="Disconnect"
+            onCancel={() => setAskingDisconnect(false)}
+            onConfirm={() => { disconnect() }}
+          >
+            Disconnect Slack from this company? The bot token and the signing secret are deleted, and the
+            company’s Slack switch goes off. The links of people and of channels are kept.
+          </Confirm>
         )}
       </Card>
 
