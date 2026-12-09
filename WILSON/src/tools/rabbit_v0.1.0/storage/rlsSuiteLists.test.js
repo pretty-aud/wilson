@@ -93,7 +93,9 @@ describe('rls.yml\'s failure-replay list', () => {
     // moth_mention_reservations; each table in RLS_TABLES. 0128 and 0129: suite 133, the record of the four, no table.
     // MO4's 0130: suites 134 and 135, boards and board_elements, both in RLS_TABLES. 0131: suite 136, no table. 0132: suite 137, no table. 0133: suite 138,
     // sticky_locks, in RLS_TABLES. F7's 0137: suite 139, no table. MO5's 0138: suite 140, no table.
-    expect(listed.slice(-15)).toEqual(['126_moth_layout_positions.sql', '127_moth_tag_types.sql', '128_moth_tags.sql', '129_moth_tag_assignments.sql', '130_moth_tag_nominations.sql', '131_moth_relationships.sql', '132_moth_mention_reservations.sql', '133_moth_history_s3.sql', '134_boards.sql', '135_board_elements.sql', '136_folder_trash_and_moves.sql', '137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql'])
+    // 0162 (Slack): suites 172 to 175, workspace_slack, slack_identities, slack_events_seen and slack_channels,
+    // each in RLS_TABLES; workspace_slack_secrets maps to 172 in COVERED_BY.
+    expect(listed.slice(-15)).toEqual(['130_moth_tag_nominations.sql', '131_moth_relationships.sql', '132_moth_mention_reservations.sql', '133_moth_history_s3.sql', '134_boards.sql', '135_board_elements.sql', '136_folder_trash_and_moves.sql', '137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '172_workspace_slack.sql', '173_slack_identities.sql', '174_slack_events_seen.sql', '175_slack_channels.sql'])
   })
 })
 
@@ -142,7 +144,7 @@ describe('scripts/tap-all.mjs picks suites by number', () => {
     const files = readdirSync(SUITE_DIR)
     const picked = pickSuites(files)
     expect(picked).toHaveLength(files.filter((f) => f.endsWith('.sql')).length)
-    expect(picked.slice(-16)).toEqual(['125_moth_views.sql', '126_moth_layout_positions.sql', '127_moth_tag_types.sql', '128_moth_tags.sql', '129_moth_tag_assignments.sql', '130_moth_tag_nominations.sql', '131_moth_relationships.sql', '132_moth_mention_reservations.sql', '133_moth_history_s3.sql', '134_boards.sql', '135_board_elements.sql', '136_folder_trash_and_moves.sql', '137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql'])
+    expect(picked.slice(-16)).toEqual(['129_moth_tag_assignments.sql', '130_moth_tag_nominations.sql', '131_moth_relationships.sql', '132_moth_mention_reservations.sql', '133_moth_history_s3.sql', '134_boards.sql', '135_board_elements.sql', '136_folder_trash_and_moves.sql', '137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '172_workspace_slack.sql', '173_slack_identities.sql', '174_slack_events_seen.sql', '175_slack_channels.sql'])
     expect(picked.indexOf('10_task_dependencies.sql')).toBeLessThan(picked.indexOf('11_task_links.sql'))
   })
 })
