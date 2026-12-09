@@ -35,7 +35,7 @@ const { default: PipelineOverview } = await import('./PipelineOverview')
 afterEach(cleanup)
 
 const reads = {
-  managesAnyProject: async () => true, myOpenReminders: async () => [], quietDays: async () => 14, latestBrief: async () => null,
+  myOpenReminders: async () => [], quietDays: async () => 14, latestBrief: async () => null,
   lastActivity: async () => [], nextStepsFor: async () => [], setReminderDone: async () => ({}), saveQuietDays: async (ws, d) => d,
 }
 
