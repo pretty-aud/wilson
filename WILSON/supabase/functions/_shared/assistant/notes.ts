@@ -83,7 +83,23 @@ export async function sharedNotes(ctx: ExecCtx, input: Record<string, unknown>):
   const stop = await mayWriteNote(ctx)
   if (stop) return stop
   try {
-    if (action === 'append') {
+    if (action === 'append' && kind === 'memory') {
+      // The AI memory page is kept NEWEST FIRST by its writer (the controller's ruling): the new dated
+      // entry goes on top through the save-if-unchanged function, never at the end. If someone wrote
+      // in between, read again and try once more; then give up in words.
+      let saved = false
+      for (let attempt = 0; attempt < 2 && !saved; attempt++) {
+        const where: [string, 'eq', unknown][] = [[page === 'project' ? 'project_id' : 'client_id', 'eq', id], ['kind', 'eq', 'memory']]
+        const cur = await ctx.db.select(table, { columns: ['body', 'revision'], where, limit: 1 })
+        const body = typeof cur[0]?.body === 'string' ? cur[0].body as string : ''
+        const next = body ? `${noteStamp(ctx)} ${text}\n\n${body}` : `${noteStamp(ctx)} ${text}`
+        if (next.length > NOTE_MAX) return refuse(ctx, 'bad_value', { detail: 'The AI memory page holds at most 100,000 characters.' })
+        const r = await ctx.db.rpc('note_save', { p_page: page, p_id: id, p_kind: 'memory', p_base_revision: Number(cur[0]?.revision ?? 0), p_body: next }) as Row | Row[]
+        const row = Array.isArray(r) ? r[0] : r
+        saved = !!row && row.saved === true
+      }
+      if (!saved) return refuse(ctx, 'changed_meanwhile', { detail: 'The AI memory changed twice while saving; nothing was added.' })
+    } else if (action === 'append') {
       await ctx.db.rpc('note_append', { p_page: page, p_id: id, p_kind: kind, p_text: `${noteStamp(ctx)} ${text}` })
     } else {
       const base = revisionsOf(ctx).get(readKey(p))

@@ -74,7 +74,7 @@ export async function salesOverview(ctx: ExecCtx): Promise<ToolResult> {
     const ids = deals.map((d) => d.project_id)
     const projects = await ctx.db.select('projects', { columns: ['id', 'title', 'sales_stage', 'client_id', 'client_name', 'budget_currency', 'start_date', 'end_date', 'status', 'project_type', 'created_at'], where: [['id', 'in', ids]], limit: 2000 })
     const byId = new Map(projects.map((p) => [String(p.id), p]))
-    const joined = deals.filter((d) => byId.has(String(d.project_id))).map((d) => ({ ...d, projects: byId.get(String(d.project_id)) }))
+    const joined: Row[] = deals.filter((d) => byId.has(String(d.project_id))).map((d): Row => ({ ...d, projects: byId.get(String(d.project_id)) }))
     const payments = await ctx.db.select('project_payments', { columns: ['id', 'project_id', 'label', 'amount', 'due', 'invoiced_on', 'paid_on'], where: [['project_id', 'in', ids]], limit: 5000 })
     // "Quiet" from build 1's gated time, never from history rows the asker may not read.
     const lastChanges = (await ctx.db.rpc('project_last_activity', { p_projects: ids }) as Row[]) ?? []

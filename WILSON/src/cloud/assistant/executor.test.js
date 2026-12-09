@@ -450,3 +450,20 @@ describe('sales_overview, over build 4\'s own arithmetic', () => {
     expect(await turn(world, P.pat, PLACES.app, { pipeline: real, switches: { ...ALL_ON, allow_money: false } }).call('sales_overview', {})).toMatchObject({ refused: 'switched_off' })
   })
 })
+
+describe('the AI memory page is kept newest first', () => {
+  it('an addition goes on top through the save-if-unchanged function, never the end-append', async () => {
+    const t = turn(world, P.kim)
+    expect(await t.call('shared_notes', { page: 'project', id: IDS.billboard, which: 'memory', action: 'append', text: 'Client asked for a Friday cut' })).toMatchObject({ saved: {} })
+    const page = world.tables.project_notes.find((n) => n.kind === 'memory')
+    expect(page.body.startsWith('[')).toBe(true)
+    expect(page.body.indexOf('Client asked for a Friday cut')).toBeLessThan(page.body.indexOf(POISON.memory))
+    expect(t.db.log.some(([op, fn]) => op === 'rpc' && fn === 'note_append')).toBe(false)
+  })
+  it('the shared notes page still adds at the end', async () => {
+    const t = turn(world, P.kim)
+    await t.call('shared_notes', { page: 'project', id: IDS.billboard, which: 'shared', action: 'append', text: 'Kick-off moved' })
+    const page = world.tables.project_notes.find((n) => n.kind === 'shared')
+    expect(page.body.indexOf(POISON.shared)).toBeLessThan(page.body.indexOf('Kick-off moved'))
+  })
+})
