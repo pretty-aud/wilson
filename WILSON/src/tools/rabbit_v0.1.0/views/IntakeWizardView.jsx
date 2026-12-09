@@ -25,6 +25,7 @@ import { Button } from '../../../ui/Button'
 import { Dialog } from '../../../ui/Dialog'
 import { useTeamMembers } from '../../../components/TeamMembers/useTeamMembers'
 import { AGENCY_DEFAULT_PCT } from '../../../components/Budget/budgetMath'
+import { usePipelineData } from '../../../pipeline/data/PipelineDataContext'
 import { useHeldOffline } from '../../../cloud/auth/heldSession'
 import { offlineSentence } from '../../../cloud/ConnectionLostBanner'
 import { PERSONA_LIST } from '../intake/personas'
@@ -91,14 +92,14 @@ export default function IntakeWizardView() {
     // S2: offline there is nothing to create a project in — the sentence alone.
     if (heldOffline) return <NoProjectGate offline />
     if (showNewProjectForm) {
-      return <NewProjectForm createProject={createProject} onCreated={handleProjectCreated} onCancel={() => setShowNewProjectForm(false)} />
+      return <NewProjectForm createProject={createProject} cloud={ctx?.adapterMode === 'supabase'} onCreated={handleProjectCreated} onCancel={() => setShowNewProjectForm(false)} />
     }
     return <NoProjectGate onNewProject={() => setShowNewProjectForm(true)} />
   }
 
   // New project form overlay (when a project already exists but user wants a new one)
   if (showNewProjectForm) {
-    return <NewProjectForm createProject={createProject} onCreated={handleProjectCreated} onCancel={() => setShowNewProjectForm(false)} />
+    return <NewProjectForm createProject={createProject} cloud={ctx?.adapterMode === 'supabase'} onCreated={handleProjectCreated} onCancel={() => setShowNewProjectForm(false)} />
   }
 
   return (
@@ -158,8 +159,11 @@ export default function IntakeWizardView() {
 // ─── New Project Form ───
 // Exported for its render test (rabbitBudgetRender.test.jsx: the agency
 // fee's one default, F2).
-export function NewProjectForm({ createProject, onCreated, onCancel }) {
+// On the cloud the typed total is the deal's Bid budget (money, kept off the
+// project row): written to the new project's deal once it exists.
+export function NewProjectForm({ createProject, onCreated, onCancel, cloud = false }) {
   const tm = useTeamMembers()
+  const pipelineData = usePipelineData()
   const [draft, setDraft] = useState({
     title: '',
     client_name: '',
@@ -207,7 +211,7 @@ export function NewProjectForm({ createProject, onCreated, onCancel }) {
       if (draft.director_id) payload.director_id = draft.director_id
       if (draft.producer_id) payload.producer_id = draft.producer_id
       if (draft.budget_currency) payload.budget_currency = draft.budget_currency
-      if (draft.budget_total) payload.budget_total = Number(draft.budget_total) || 0
+      if (draft.budget_total && !cloud) payload.budget_total = Number(draft.budget_total) || 0
       if (draft.budget_margin_pct) payload.budget_margin_pct = Number(draft.budget_margin_pct) || 0
       if (draft.budget_contingency_pct) payload.budget_contingency_pct = Number(draft.budget_contingency_pct) || 0
       payload.budget_agency_enabled = draft.budget_agency_enabled
@@ -232,6 +236,14 @@ export function NewProjectForm({ createProject, onCreated, onCancel }) {
       }
 
       const created = await createProject?.(payload)
+      // Its creator holds its manager seat, so may write its deal.
+      if (created?.id && cloud && draft.budget_total) {
+        try {
+          await pipelineData.saveDeal(created.id, { bid_budget: Math.round((Number(draft.budget_total) || 0) * 100) / 100 })
+        } catch (err) {
+          console.error("The new project's bid budget was not saved:", err)
+        }
+      }
       if (created?.id) onCreated(created.id)
     } catch (err) {
       console.error('Failed to create project:', err)
@@ -344,7 +356,7 @@ export function NewProjectForm({ createProject, onCreated, onCancel }) {
                   {CURRENCY_OPTIONS.map(c => <option key={c} value={c}>{c}</option>)}
                 </select>
               </FormField>
-              <FormField label="Budget total">
+              <FormField label={cloud ? 'Bid budget' : 'Budget total'}>
                 <input type="number" value={draft.budget_total} onChange={e => patch('budget_total', e.target.value)}
                   placeholder="0"
                   className="ui-input" data-size="md" data-surface="dark" />
@@ -530,7 +542,7 @@ export function NewProjectForm({ createProject, onCreated, onCancel }) {
                   <div className="rounded-control p-3 flex flex-col gap-1.5" style={{ backgroundColor: 'var(--color-paper)', border: '1px solid var(--color-rule)' }}>
                     <span className="text-label uppercase font-semibold mb-0.5" style={{ color: 'var(--color-ink-3)' }}>Budget</span>
                     <ConfirmRow label="Currency" value={draft.budget_currency} />
-                    {draft.budget_total && <ConfirmRow label="Total" value={Number(draft.budget_total).toLocaleString()} />}
+                    {draft.budget_total && <ConfirmRow label={cloud ? 'Bid budget' : 'Total'} value={Number(draft.budget_total).toLocaleString()} />}
                     {draft.budget_margin_pct && <ConfirmRow label="Margin" value={`${draft.budget_margin_pct}%`} />}
                     {draft.budget_contingency_pct && <ConfirmRow label="Contingency" value={`${draft.budget_contingency_pct}%`} />}
                     {draft.budget_agency_enabled && <ConfirmRow label="Agency fee" value={`${draft.budget_agency_pct || AGENCY_DEFAULT_PCT}%`} />}

@@ -3225,7 +3225,9 @@ export function supabaseAdapter() {
       if (personal === null) throw new Error('[supabase] the project list could not be read just now');
       let list = client
         .from('projects')
-        .select('id, title, status, status_tag, updated_at, budget_total, budget_currency, client_name, folder_root, cover_image_url' + privateCol + epochCol);
+        // No budget_total: it is money (a project's deal holds its Bid
+        // budget now), and no screen reads it from the list.
+        .select('id, title, status, status_tag, updated_at, budget_currency, client_name, folder_root, cover_image_url' + privateCol + epochCol);
       if (personal) list = list.is('personal_owner_id', null);
       return unwrap(await list.order('updated_at', { ascending: false }));
     },
