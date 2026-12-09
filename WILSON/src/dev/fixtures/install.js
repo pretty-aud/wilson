@@ -20,6 +20,7 @@ import { createAIFileStoreFixture, aiFilesFixtureMode } from './aiFileStoreFixtu
 import { PERMISSIONS, PROFILE, WORKSPACE_ID } from './data/workspace'
 import { PROJECT } from './data/project'
 import { createNotesFixtures } from './notesFixtures'
+import { createAssistantAdminFixtures } from './assistantAdminFixtures'
 import { BUILTIN } from '../../lib/aiModels'
 
 // `variant: 'game'` (the page loaded with `?fixtures=game`) switches Salt
@@ -133,6 +134,12 @@ export function buildDevFixtures({ variant = null, bins = null, connection = nul
      * only signed in. `?aiFiles=empty|error` are the card's other states.
      */
     aiFiles: createAIFileStoreFixture({ mode: aiFilesFixtureMode() }),
+
+    /**
+     * The assistant's track, build 7: the Admin terminal's Assistant section. assistantSettingsApi.js reads
+     * `assistantAdmin.settings`, slackSettingsApi.js `assistantAdmin.slack` (a connected, not live Slack).
+     */
+    assistantAdmin: createAssistantAdminFixtures({ userId, appRole, members: store.members }),
 
     /** The assistant's track, build 5: the notes pages (src/pipeline/notes/notesApi.js reads `notes.api`). */
     notes: createNotesFixtures({
