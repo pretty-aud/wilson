@@ -72,6 +72,10 @@ describe('planPipelineRevert', () => {
     const mixed = planPipelineRevert(e({ entity_type: 'projects', diff: { client_name: { old: 'Acme', new: 'Acme Studios' }, title: { old: 'a', new: 'b' } } }))
     expect(mixed).toMatchObject({ kind: 'project-sales', patch: { client_name: 'Acme' }, restCheck: { id: 'r1', expect: { title: 'b' } } })
   })
+  it('a client\'s name the database carried to its project (a change by the system) is never put back from here', () => {
+    expect(planPipelineRevert(e({ entity_type: 'projects', via: 'system', diff: { client_name: { old: 'Zenith Motors', new: 'Zenith' } } })).kind).toBe('unsupported')
+    expect(planPipelineRevert(e({ entity_type: 'projects', via: 'app', diff: { client_name: { old: 'Zenith Motors', new: 'Zenith' } } })).kind).toBe('project-sales')
+  })
   it('the budget\'s total follows its lines: alone it is not put back; beside a title it is left out', () => {
     expect(planPipelineRevert(e({ entity_type: 'projects', diff: { budget_total: { old: 100, new: 200 } } })).kind).toBe('unsupported')
     const mixed = planPipelineRevert(e({ entity_type: 'projects', diff: { budget_total: { old: 100, new: 200 }, title: { old: 'a', new: 'b' } } }))

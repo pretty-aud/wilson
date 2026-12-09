@@ -15,7 +15,14 @@ const DAY = '2026-12-09T09:00:00Z'
 // managers only; a project's money rows only for its money audience; a
 // client's rows only for admins.
 const MONEY_ROWS = new Set(['project_deals', 'project_payments', 'project_notes', 'slack_channel_links'])
+const CLIENT_ROWS = new Set(['clients', 'client_links', 'client_notes'])
 
+/**
+ * `may`: who may read which notes. Each gate is a yes or no for every page,
+ * or a question about one: projectNotes(projectId) (the money audience: also
+ * a project's deal and its money rows of history), clientShared(clientId),
+ * clientMemory(clientId).
+ */
 export function createMemoryNotesApi({
   me = 'u-me',
   role = 'admin',
@@ -24,6 +31,7 @@ export function createMemoryNotesApi({
   recent = [],
 } = {}) {
   const gates = { projectNotes: true, clientShared: true, clientMemory: true, ...may }
+  const ask = (name, id) => (typeof gates[name] === 'function' ? gates[name](id) === true : gates[name] === true)
   const calls = []
   const pages = new Map()
   const personal = new Map()
@@ -42,12 +50,14 @@ export function createMemoryNotesApi({
   }
 
   const readsHistory = role === 'admin' || role === 'manager'
-  const readable = (h) => readsHistory && (!MONEY_ROWS.has(h.entity_type) || gates.projectNotes)
+  const readable = (h) => readsHistory
+    && (!CLIENT_ROWS.has(h.entity_type) || role === 'admin')
+    && (!MONEY_ROWS.has(h.entity_type) || ask('projectNotes', h.project_id))
 
   const api = {
-    async canReadProjectNotes(projectId) { rec('canReadProjectNotes', projectId); return gates.projectNotes },
-    async canReadClientNotes(clientId, kind) { rec('canReadClientNotes', clientId, kind); return kind === 'memory' ? gates.clientMemory : gates.clientShared },
-    async canChangeDeal(projectId) { rec('canChangeDeal', projectId); return gates.projectNotes },
+    async canReadProjectNotes(projectId) { rec('canReadProjectNotes', projectId); return ask('projectNotes', projectId) },
+    async canReadClientNotes(clientId, kind) { rec('canReadClientNotes', clientId, kind); return ask(kind === 'memory' ? 'clientMemory' : 'clientShared', clientId) },
+    async canChangeDeal(projectId) { rec('canChangeDeal', projectId); return ask('projectNotes', projectId) },
     async canKeepCompanyNotes(workspaceId) { rec('canKeepCompanyNotes', workspaceId); return gates.companyNotes ?? readsHistory },
     async readPage({ page, id, kind }) {
       rec('readPage', page, id, kind ?? null)
@@ -104,7 +114,11 @@ export function createMemoryNotesApi({
     async listNoteKinds(ids) {
       rec('listNoteKinds', ids)
       const out = new Map()
-      for (const [key, p] of pages) if (p.id && ids.includes(p.id) && gates.projectNotes) out.set(p.id, key.split(':')[2])
+      for (const [key, p] of pages) {
+        const [page, id, kind] = key.split(':')
+        const mayRead = page === 'project' ? ask('projectNotes', id) : page === 'client' && ask(kind === 'memory' ? 'clientMemory' : 'clientShared', id)
+        if (p.id && ids.includes(p.id) && mayRead) out.set(p.id, kind)
+      }
       return out
     },
     async runRevert(plan) { rec('runRevert', plan); return { changed: true } },

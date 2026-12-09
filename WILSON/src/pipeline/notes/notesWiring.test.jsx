@@ -174,6 +174,15 @@ describe('company notes (her answer Q9: admins and company managers; asked of th
     expect(container.textContent).toBe('')
     expect(store.calls).toEqual([])
   })
+  it('with no names from its caller (the Pipeline pane), the page names who saved it from the company\'s team list', async () => {
+    rabbit.current = { adapterMode: 'supabase' }
+    perms.current = { ready: true, userId: 'u-me', role: 'admin', workspaceId: W }
+    const store = createMemoryNotesApi({ role: 'admin' })
+    store.otherSaves('company', W, 'shared', 'We bid in the project\'s own currency.', 'u-me')
+    render(<CompanyNotes api={store.api} />)
+    await waitFor(() => expect(screen.getByText(/^Saved by Sam/)).toBeTruthy())
+  })
+
   it('another company chosen under an open page: its page is read only once the database answers for it', async () => {
     rabbit.current = { adapterMode: 'supabase' }
     perms.current = { ready: true, userId: 'u-me', role: 'admin', workspaceId: W }
