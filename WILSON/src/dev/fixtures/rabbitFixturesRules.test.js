@@ -41,6 +41,7 @@ const DANA = fid('member', 74)
 const ADMIN = PERMISSIONS.userId
 const TEASER = fid('project', 77) // "Zenith teaser": live, no team
 const SPOT = fid('project', 78)   // "Acme spot": Sam a reviewer, Lee a member
+const OWN = fid('project', 79)    // Lee's personal space (added by the test that asks)
 const MINE = fid('task', 9)       // Sam's own task (its assignee)
 const THEIRS = fid('task', 8)     // someone else's task
 const WHEN = '2026-12-09T10:00:00.000Z'
@@ -64,7 +65,10 @@ function world() {
 /** What a write answered: null when it passed, else the refusal's code and words. */
 const refusal = (p) => Promise.resolve(p).then(() => null, (e) => ({ code: e.code, message: e.message }))
 const rls = (table) => ({ code: '42501', message: `[supabase] new row violates row-level security policy for table "${table}"` })
-const TRASH = { code: '42501', message: '[supabase] not allowed to soft-delete or restore this row' }
+// fn_trash_authz raises with no ERRCODE: P0001.
+const TRASH = { code: 'P0001', message: '[supabase] not allowed to soft-delete or restore this row' }
+// The cloud adapter's words for an item task_items' rules refuse (TASK_ITEMS_REFUSALS.gate), its code kept.
+const ITEMS_GATE = { code: '42501', message: 'You cannot change this task\'s items.' }
 const MOVED = { code: '42501', message: '[supabase] Only the managers and members of both projects can move this to another project.' }
 const TRASHED = { code: '42501', message: '[supabase] Only the managers and members of this project can put it in the Trash or bring it back.' }
 const byId = (list, id) => list.find(r => r.id === id) || null
@@ -176,7 +180,7 @@ describe('tasks: a reviewer works on their own, and only on its fields', () => {
     expect(item, 'the task has an item').toBeTruthy()
     const scene = fid('scene', 2)
     const add = { task_id: MINE, project_id: PROJECT_ID, entity_type: 'scene', entity_id: scene, position: 0 }
-    expect(await refusal(sam.addTaskItem(add))).toEqual(rls('task_items'))
+    expect(await refusal(sam.addTaskItem(add))).toEqual(ITEMS_GATE)
     await sam.deleteTaskItem(item.id)
     expect(byId(store.taskItems, item.id)).toBeTruthy()
     // The older apps' columns: a new value would add an item (refused whole);
@@ -333,6 +337,36 @@ describe('phases, key dates, files, folders, the project row and its team', () =
     expect(seatOf(PROJECT_ID, DANA)).toBeNull()
     // A company admin's or manager's write of the project row, on a project with no team.
     expect(await refusal(kim.updateProject(TEASER, { description: 'Kim wrote this' }))).toBeNull()
+  })
+})
+
+describe('a personal space, and a company user with a manager seat', () => {
+  it('a personal space is its owner\'s alone: Lee writes in his; the admin does not, nor a reviewer seat on it, and nobody manages its team', async () => {
+    const { store, lee, admin, sam } = world()
+    // Lee's space as ensure_personal_space makes it: private, his one seat.
+    store.projects.push({ id: OWN, workspace_id: WORKSPACE_ID, title: 'Personal space', status: 'active', is_private: true, personal_owner_id: LEE, deleted_at: null })
+    store.projectMembers.push({ project_id: OWN, user_id: LEE, workspace_id: WORKSPACE_ID, project_role: 'manager' })
+    // 0110 keeps one seat on a personal space; this one is here only to ask
+    // the items rule's personal arm, which answers as the central rule.
+    store.projectMembers.push({ project_id: OWN, user_id: SAM, workspace_id: WORKSPACE_ID, project_role: 'reviewer' })
+    expect(await refusal(lee.upsertAsset(KINDS[0].make(OWN)))).toBeNull()
+    expect(await refusal(lee.upsertPhase({ project_id: OWN, name: 'Sketches', sort_order: 0 }))).toBeNull()
+    expect(await refusal(admin.upsertAsset(KINDS[0].make(OWN)))).toEqual(rls('assets'))
+    expect(await refusal(admin.upsertPhase({ project_id: OWN, name: 'Sketches', sort_order: 1 }))).toEqual(rls('phases'))
+    expect(await refusal(sam.upsertScene(KINDS[1].make(OWN)))).toEqual(rls('scenes'))
+    for (const someone of [lee, admin]) {
+      expect(await refusal(someone.upsertProjectMember({ project_id: OWN, user_id: DANA, project_role: 'member' }))).toEqual(rls('project_members'))
+    }
+  })
+
+  it('Dana (a company user) with a manager seat writes that project and manages its team; CONTROL: where she holds no seat she is refused both', async () => {
+    const { store, dana } = world()
+    store.projectMembers.push({ project_id: SPOT, user_id: DANA, workspace_id: WORKSPACE_ID, project_role: 'manager' })
+    expect(await refusal(dana.upsertPhase({ project_id: SPOT, name: 'Shoot', sort_order: 0 }))).toBeNull()
+    expect(await refusal(dana.upsertProjectMember({ project_id: SPOT, user_id: KIM, project_role: 'member' }))).toBeNull()
+    expect(store.projectMembers.some(m => m.project_id === SPOT && m.user_id === KIM)).toBe(true)
+    expect(await refusal(dana.upsertPhase({ project_id: PROJECT_ID, name: 'Shoot', sort_order: 9 }))).toEqual(rls('phases'))
+    expect(await refusal(dana.upsertProjectMember({ project_id: PROJECT_ID, user_id: KIM, project_role: 'member' }))).toEqual(rls('project_members'))
   })
 })
 
