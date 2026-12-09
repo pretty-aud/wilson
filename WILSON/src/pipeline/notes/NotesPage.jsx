@@ -27,9 +27,14 @@ import { formatHistoryTimestamp } from '../../tools/rabbit_v0.1.0/components/edi
 import { useNotesPage, SAVE_WORDS } from './useNotesPage'
 import { caretAfter } from './notesMerge'
 
-const MD_COMPONENTS = { a: AnswerLink }
+// A picture in a page is drawn as its link: an image would load its address
+// from outside each time anyone reads the page.
+const MD_COMPONENTS = {
+  a: AnswerLink,
+  img: ({ node: _node, src, alt }) => <AnswerLink href={src}>{alt || src || 'image'}</AnswerLink>,
+}
 
-/** A page's text as it reads: markdown, links through AnswerLink. */
+/** A page's text as it reads: markdown, links through AnswerLink, pictures as links. */
 export function MarkdownView({ text }) {
   return (
     <div className="lesson-content">

@@ -60,6 +60,8 @@ const SEAMS = [
   'lib/userState.js',
   'main.jsx',
   'permissions/usePermissions.js',
+  // The assistant's track, build 5: the notes pages answer from the fixtures.
+  'pipeline/notes/notesApi.js',
   'tools/otter_v0.3.1/adapters/index.js',
   'tools/rabbit_v0.1.0/adapters/index.js',
   'tools/rabbit_v0.1.0/state/RabbitProvider.jsx',
@@ -197,7 +199,10 @@ describe('the dev fixtures switch is gated on import.meta.env.DEV', () => {
       'tools/rabbit_v0.1.0/storage/index',
       // MO3 (0127): the typed link's rule (mentionTokens.js, pure, no imports), so the fake cloud reads a key out
       // of the words as the database's trigger does.
-      'tools/rabbit_v0.1.0/state/mentionTokens']
+      'tools/rabbit_v0.1.0/state/mentionTokens',
+      // The assistant's track, build 5: the notes pages' in-memory store (memoryNotesApi.js, pure, no imports),
+      // which saves only at the revision the writer started from, as note_save does.
+      'pipeline/notes/memoryNotesApi']
     for (const f of devFiles.filter(inFixturesDir)) {
       const external = (read(f).match(/from '(\.\.\/){2,}[^']+'/g) || [])
         .map((m) => m.slice(6, -1).replace(/^(\.\.\/)+/, ''))

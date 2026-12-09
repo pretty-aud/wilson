@@ -26,6 +26,7 @@
 // =============================================================================
 
 import { supabase } from '../../cloud/auth/supabaseClient'
+import { devFixtures } from '../../dev/devFixtures'
 import { PROJECT_SIDE_KINDS, CLIENT_SIDE_KINDS, RECENT_KINDS } from './historyKinds'
 import { merge3 } from './notesMerge'
 import { NotesError, notesError, ABSENT_CODES } from './notesErrors'
@@ -288,4 +289,14 @@ export function createNotesApi(getClient = () => supabase) {
   }
 }
 
-export const notesApi = createNotesApi()
+const live = createNotesApi()
+
+// Dev fixtures (dev builds only): the fixtures' in-memory store answers in
+// place of the database, so the screens can be seen with no database.
+const fixtureNotes = () => (import.meta.env.DEV ? devFixtures()?.notes?.api ?? null : null)
+
+/** The app's notes calls: the database, as the signed-in person. */
+export const notesApi = Object.fromEntries(Object.keys(live).map((name) => [
+  name,
+  (...args) => (fixtureNotes() || live)[name](...args),
+]))

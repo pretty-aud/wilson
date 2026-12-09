@@ -58,6 +58,15 @@ describe('NotesPage — reading and writing one page', () => {
     expect(box().value).toBe('# Zenith\n\n- kickoff **Monday**')
   })
 
+  it('a picture in a page is drawn as its link, never loaded', async () => {
+    const store = createMemoryNotesApi()
+    store.otherSaves('project', P, 'shared', 'Mood board: ![the reference still](https://example.com/still.png)')
+    const { container } = mountPage(store)
+    await waitFor(() => expect(screen.getByText('the reference still')).toBeTruthy())
+    expect(container.querySelector('img')).toBeNull()
+    expect(screen.getByText('the reference still').closest('a').getAttribute('href')).toBe('https://example.com/still.png')
+  })
+
   it('saves 1.2 seconds after the last key, not before, and says so', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const store = createMemoryNotesApi()
