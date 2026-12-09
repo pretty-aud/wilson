@@ -20,7 +20,7 @@
 
 import { useState } from 'react'
 import {
-  Users, Building2, ScrollText, Activity, Lock, GitPullRequestArrow, Cpu, HardDrive,
+  Users, Building2, ScrollText, Activity, Lock, GitPullRequestArrow, Cpu, HardDrive, Bot,
 } from 'lucide-react'
 import { usePermissions } from '../../permissions'
 import { useWorkspaceMembers } from '../TeamMembers/useWorkspaceMembers'
@@ -61,6 +61,9 @@ const NAV = [
   { key: 'models', label: 'Models', icon: Cpu, group: 'company' },
   { key: 'storage', label: 'Storage', icon: HardDrive, group: 'company' },
   { key: 'requests', label: 'Requests', icon: GitPullRequestArrow, group: 'company' },
+  // The eighth item, past the 7±2 note above on purpose: the assistant's switches, Slack and usage are company
+  // administration, and none of them fits inside a neighbour. The hairline groups still hold.
+  { key: 'assistant', label: 'Assistant', icon: Bot, group: 'company' },
   { key: 'logs', label: 'Logs', icon: ScrollText, group: 'system' },
   { key: 'diagnostics', label: 'Diagnostics', icon: Activity, group: 'system' },
 ]
@@ -148,7 +151,7 @@ function AdminTerminalBody({ workspaceId }) {
             above stays. The panes, their `display` ternaries and the sections' identities are as they were. */}
         <div className="at-pane">
           <LazyPart load={loadSections} title="The Admin terminal" waiting="Opening the Admin terminal…">
-            {({ UsersSection, CompanySection, ModelsSection, StorageSection, ChangeRequestsSection, LogsSection, DiagnosticsSection }) => (
+            {({ UsersSection, CompanySection, ModelsSection, StorageSection, ChangeRequestsSection, AssistantSection, LogsSection, DiagnosticsSection }) => (
               <>
                 <div className="at-view" style={{ display: section === 'users' ? 'block' : 'none' }}>
                   <UsersSection isActive={section === 'users'} wm={wm} />
@@ -164,6 +167,9 @@ function AdminTerminalBody({ workspaceId }) {
                 </div>
                 <div className="at-view" style={{ display: section === 'requests' ? 'block' : 'none' }}>
                   <ChangeRequestsSection isActive={section === 'requests'} />
+                </div>
+                <div className="at-view at-view-scroll wilson-dark-scroll" style={{ display: section === 'assistant' ? 'block' : 'none' }}>
+                  <AssistantSection isActive={section === 'assistant'} workspaceId={workspaceId} wm={wm} />
                 </div>
                 <div className="at-view" style={{ display: section === 'logs' ? 'block' : 'none' }}>
                   <LogsSection isActive={section === 'logs'} workspaceId={workspaceId} wm={wm} />
