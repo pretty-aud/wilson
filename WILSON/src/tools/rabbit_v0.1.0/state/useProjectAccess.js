@@ -34,6 +34,13 @@
 // nothing below enforces. canOnProject applies it to the shot-list actions
 // only; every older action resolves exactly as before.
 //
+// 0151 (build 6): the database closed a project with no team to company
+// users, so an EMPTY roster no longer means "open". Until the active project's
+// roster has arrived (the provider's projectRosterReady), the gate counts as
+// still loading (ready false: fail open, Session 23) rather than "no team".
+// And items.write (create and change the five kinds; a reviewer's own task)
+// is computed here beside entity.write.
+//
 // Pair the reason with <GatedAction> to render a denied control greyed and
 // self-explaining rather than absent. The DATABASE is the real gate; all of this
 // exists so the user is told, not stopped.
@@ -51,15 +58,18 @@ export function useProjectAccess() {
   const projectRole = ctx?.myProjectRole ?? null
   const isStaffed = ctx?.projectIsStaffed ?? false
   const noRoles = ctx?.adapterMode === 'local_server'
+  const rosterReady = ctx?.projectRosterReady ?? true
 
   return useMemo(() => {
-    const gateCtx = { appRole: role, projectRole, isStaffed, ready, noRoles }
+    const gateCtx = { appRole: role, projectRole, isStaffed, ready: ready && rosterReady, noRoles }
     return {
       gateCtx,
       canWrite: canOnProject(gateCtx, 'project.entity.write'),
       writeReason: projectActionDeniedReason(gateCtx, 'project.entity.write'),
+      canItems: canOnProject(gateCtx, 'project.items.write'),
+      itemsReason: projectActionDeniedReason(gateCtx, 'project.items.write'),
       can: (action) => canOnProject(gateCtx, action),
       reasonFor: (action) => projectActionDeniedReason(gateCtx, action),
     }
-  }, [role, projectRole, isStaffed, ready, noRoles])
+  }, [role, projectRole, isStaffed, ready, rosterReady, noRoles])
 }

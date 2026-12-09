@@ -504,6 +504,9 @@ const ASSET_COLUMNS = new Set([
   // and Experiences pickers), the Levels table's drag a whole array per asset.
   // 🚨 Stripped again on a database without 0099 — see stripUnmigrated.
   'level_ids', 'experience_ids',
+  // 0150 (build 6): the one person the asset is assigned to, or null.
+  // 🚨 Stripped again on a database without 0150 — see stripUnmigrated.
+  'assignee_id',
 ]);
 
 // ── Session 24 ──────────────────────────────────────────────────
@@ -597,6 +600,7 @@ const SCENE_COLUMNS = new Set([
   'scene_number', 'status', 'type', 'time_of_day', 'thumbnail_image',
   'start_date', 'end_date', 'sort_order',
   'created_at', 'created_by', 'updated_at', 'updated_by',
+  'assignee_id', // 0150 (build 6); stripped on a database without it
 ]);
 
 const SHOT_COLUMNS = new Set([
@@ -605,6 +609,7 @@ const SHOT_COLUMNS = new Set([
   'camera_movement', 'frame_count', 'thumbnail_image',
   'start_date', 'end_date', 'sort_order',
   'created_at', 'created_by', 'updated_at', 'updated_by',
+  'assignee_id', // 0150 (build 6); stripped on a database without it
 ]);
 
 // Levels and experiences are the same shape — LevelsView.jsx and
@@ -613,6 +618,7 @@ const LEVEL_COLUMNS = new Set([
   'id', 'project_id', 'workspace_id', 'name', 'description', 'notes',
   'status', 'thumbnail_image', 'start_date', 'end_date', 'sort_order',
   'created_at', 'created_by', 'updated_at', 'updated_by',
+  'assignee_id', // 0150 (build 6); stripped on a database without it
 ]);
 
 const EXPERIENCE_COLUMNS = new Set(LEVEL_COLUMNS);
@@ -1081,6 +1087,7 @@ let shotListsAbsent = false;
 export function resetShotListSchemaState() {
   shotListsAbsent = false;
   assetLevelLinksAbsent = false;
+  assigneesAbsent = false;
 }
 
 // 0099 (VW1e, 2026-10-25): the same "client ahead of its database" answer for
@@ -1095,6 +1102,22 @@ let assetLevelLinksAbsent = false;
 
 const COLUMNS_ADDED_BY_0099 = {
   assets: ['level_ids', 'experience_ids'],
+};
+
+// 0150 (build 6): "assigned to" on the five kinds of thing. A database without
+// 0150 refuses a write carrying it WHOLE (PGRST204), and the entity mutators
+// re-send the whole row, so while loadProject's probe (probeAssignees) has
+// found the column absent, stripUnmigrated takes it out of every write and the
+// screens offer no "Assigned to" (assigneesAvailable). Set and cleared like
+// assetLevelLinksAbsent.
+let assigneesAbsent = false;
+
+const COLUMNS_ADDED_BY_0150 = {
+  assets: ['assignee_id'],
+  scenes: ['assignee_id'],
+  shots: ['assignee_id'],
+  levels: ['assignee_id'],
+  experiences: ['assignee_id'],
 };
 
 const COLUMNS_ADDED_BY_0084 = {
@@ -1119,6 +1142,7 @@ function stripUnmigrated(table, row) {
   const absent = [
     ['0084', shotListsAbsent ? COLUMNS_ADDED_BY_0084[table] : null],
     ['0099', assetLevelLinksAbsent ? COLUMNS_ADDED_BY_0099[table] : null],
+    ['0150', assigneesAbsent ? COLUMNS_ADDED_BY_0150[table] : null],
   ].filter(([, cols]) => cols);
   if (absent.length === 0) return row;
   const out = { ...row };
@@ -1151,6 +1175,15 @@ function probeAssetLevelLinks(result) {
   if (code === '42703' || code === 'PGRST204') { assetLevelLinksAbsent = true; return false; }
   if (!result?.error) assetLevelLinksAbsent = false;
   return !assetLevelLinksAbsent;
+}
+
+// loadProject's 0150 probe (build 6): one row of assets.assignee_id. 0150 adds
+// the column to all five tables in one file, so one table answers for them.
+function probeAssignees(result) {
+  const code = result?.error?.code;
+  if (code === '42703' || code === 'PGRST204') { assigneesAbsent = true; return false; }
+  if (!result?.error) assigneesAbsent = false;
+  return !assigneesAbsent;
 }
 
 // Exported for columnAllowlist.test.js. The older adapter tests
@@ -3346,6 +3379,9 @@ export function supabaseAdapter() {
           // columns (an empty project says nothing through its assets' rows).
           client.from('assets').select('level_ids, experience_ids').eq('project_id', projectId)
             .range(0, 0).then(probeAssetLevelLinks, () => false),
+          // 0150 (build 6): the "assigned to" probe, the same shape.
+          client.from('assets').select('assignee_id').eq('project_id', projectId)
+            .range(0, 0).then(probeAssignees, () => false),
         ]);
       // F5 (rabbit C2): the comments on this project's own rows, set-aside
       // tasks and phases included (they are in `tasks` and `phases` here).
@@ -3656,6 +3692,12 @@ export function supabaseAdapter() {
     // that would write them (stripUnmigrated would drop the write).
     assetLevelLinksAvailable() {
       return !assetLevelLinksAbsent;
+    },
+    // 0150 (build 6): whether this cloud keeps "assigned to" on assets,
+    // scenes, shots, levels and experiences. False after a load whose probe
+    // found the column missing: the screens then offer no picker.
+    assigneesAvailable() {
+      return !assigneesAbsent;
     },
     tableViewsLoadError() {
       return tableViewsLoadErrorText;

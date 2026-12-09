@@ -16,7 +16,7 @@ import { join } from 'node:path'
 import { renderToString } from 'react-dom/server'
 import {
   canOnProject, canSeeProjectMoney, canWriteTaskTemplate,
-  projectActionDeniedReason,
+  projectActionDeniedReason, canWorkOnTask, taskWorkDeniedReason,
   PROJECT_ROLES, PROJECT_ACTIONS,
 } from './projectRoleMatrix'
 
@@ -60,56 +60,58 @@ import { useProjectAccess } from '../tools/rabbit_v0.1.0/state/useProjectAccess'
 //                plus the REVIEWER seat — the only thing a reviewer writes.
 //                Unstaffed opens it, like `entity`.
 const EXPECTED = [
-  //  appRole    projectRole  staffed  vet bins comment entity roster settings activate write
+  //  appRole    projectRole  staffed  vet bins comment entity items roster settings activate write
   //  (`bins` — project.bins.write, 0091/B6 — is `write`'s twin on every row: the
   //   same database gate, can_edit_shot_lists. `vet` — project.bins.vet, P8 /
   //   0104, TPN-AUTH-012 — is the workspace ADMIN's or MANAGER's alone: the
   //   checked mark the file gateway requires, never a seat's and never the
-  //   unstaffed opening's. Alphabetised: vet, then bins.)
+  //   unstaffed opening's. `items` — project.items.write, 0150/0151 — is
+  //   `entity` plus the REVIEWER seat: can_write_production_items. Alphabetised.)
   // ── app admin: bypasses everything ──
-  ['admin', 'manager', true, true, true, true, true, true, true, true, true],
-  ['admin', 'reviewer', true, true, true, true, true, true, true, true, true],
-  ['admin', 'member', true, true, true, true, true, true, true, true, true],
-  ['admin', null, true, true, true, true, true, true, true, true, true],
-  ['admin', 'manager', false, true, true, true, true, true, true, true, true],
-  ['admin', 'reviewer', false, true, true, true, true, true, true, true, true],
-  ['admin', 'member', false, true, true, true, true, true, true, true, true],
-  ['admin', null, false, true, true, true, true, true, true, true, true],
+  ['admin', 'manager', true, true, true, true, true, true, true, true, true, true],
+  ['admin', 'reviewer', true, true, true, true, true, true, true, true, true, true],
+  ['admin', 'member', true, true, true, true, true, true, true, true, true, true],
+  ['admin', null, true, true, true, true, true, true, true, true, true, true],
+  ['admin', 'manager', false, true, true, true, true, true, true, true, true, true],
+  ['admin', 'reviewer', false, true, true, true, true, true, true, true, true, true],
+  ['admin', 'member', false, true, true, true, true, true, true, true, true, true],
+  ['admin', null, false, true, true, true, true, true, true, true, true, true],
   // ── app manager: bypasses everything EXCEPT activate, which needs the
   //    project manager seat (D8; 0084's RPCs have no app-manager leg) ──
-  ['manager', 'manager', true, true, true, true, true, true, true, true, true],
-  ['manager', 'reviewer', true, true, true, true, true, true, true, false, true],
-  ['manager', 'member', true, true, true, true, true, true, true, false, true],
-  ['manager', null, true, true, true, true, true, true, true, false, true],
-  ['manager', 'manager', false, true, true, true, true, true, true, true, true],
-  ['manager', 'reviewer', false, true, true, true, true, true, true, false, true],
-  ['manager', 'member', false, true, true, true, true, true, true, false, true],
-  ['manager', null, false, true, true, true, true, true, true, false, true],
+  ['manager', 'manager', true, true, true, true, true, true, true, true, true, true],
+  ['manager', 'reviewer', true, true, true, true, true, true, true, true, false, true],
+  ['manager', 'member', true, true, true, true, true, true, true, true, false, true],
+  ['manager', null, true, true, true, true, true, true, true, true, false, true],
+  ['manager', 'manager', false, true, true, true, true, true, true, true, true, true],
+  ['manager', 'reviewer', false, true, true, true, true, true, true, true, false, true],
+  ['manager', 'member', false, true, true, true, true, true, true, true, false, true],
+  ['manager', null, false, true, true, true, true, true, true, true, false, true],
   // ── app user, staffed: the seat decides ──
   // Note reviewer/member on `settings` vs `entity`: they are opposites, and
-  // that is deliberate, not a transcription slip. And reviewer on `write` vs
-  // `entity`: a reviewer builds lists but cannot change a scene (D3/D8).
-  ['user', 'manager', true, false, true, true, true, true, true, true, true],
-  ['user', 'reviewer', true, false, true, true, false, false, true, false, true],
-  ['user', 'member', true, false, true, true, true, false, false, false, true],
-  ['user', null, true, false, false, false, false, false, false, false, false],
-  // ── app user, unstaffed: entity + comment + settings + write open, roster
-  //    and activate closed ──
-  // settings opens here because a project is unstaffed the instant it is
-  // created, and ProjectSummaryView:124 opens this panel immediately after
-  // createProject. Closing it would lock the creator out of the project they
-  // just made. activate does NOT open: the 0084 RPCs check the seat with no
-  // project_is_staffed() leg, so the control would promise a 42501.
-  ['user', 'manager', false, false, true, true, true, true, true, true, true],
-  ['user', 'reviewer', false, false, true, true, true, false, true, false, true],
-  ['user', 'member', false, false, true, true, true, false, true, false, true],
-  ['user', null, false, false, true, true, true, false, true, false, true],
+  // that is deliberate, not a transcription slip. A reviewer builds lists and
+  // (0151) creates and changes the five kinds (`items`), but cannot delete
+  // them or change the project's other things (`entity`).
+  ['user', 'manager', true, false, true, true, true, true, true, true, true, true],
+  ['user', 'reviewer', true, false, true, true, false, true, false, true, false, true],
+  ['user', 'member', true, false, true, true, true, true, false, false, false, true],
+  ['user', null, true, false, false, false, false, false, false, false, false, false],
+  // ── app user, unstaffed (0151): no write opens for a company user with no
+  //    seat (entity, items, bins and write closed: the project is the admins'
+  //    and company managers' until it has a team); comment and settings stay
+  //    open (can_comment_project keeps its no-team line; the panel only
+  //    opens). A seat with staffed=false cannot happen in the database (a seat
+  //    IS staffing); those rows answer as the seat does.
+  ['user', 'manager', false, false, true, true, true, true, true, true, true, true],
+  ['user', 'reviewer', false, false, true, true, false, true, false, true, false, true],
+  ['user', 'member', false, false, true, true, true, true, false, true, false, true],
+  ['user', null, false, false, false, true, false, false, false, true, false, false],
 ]
+
 
 const ACTION_COLUMNS = [
   'project.bins.vet',
   'project.bins.write',
-  'project.comment.write', 'project.entity.write',
+  'project.comment.write', 'project.entity.write', 'project.items.write',
   'project.roster.manage', 'project.settings.open',
   'project.shotlist.activate', 'project.shotlist.write',
 ]
@@ -231,8 +233,9 @@ describe('canOnProject() edge cases', () => {
     expect(canOnProject({ appRole: 'admin' }, undefined)).toBe(false)
     expect(canOnProject({ appRole: 'admin' }, '')).toBe(false)
   })
-  it('null/missing ctx behaves like an unseated app user on an unstaffed project', () => {
-    expect(canOnProject(null, 'project.entity.write')).toBe(true)
+  it('null/missing ctx behaves like an unseated app user on an unstaffed project (0151: comments open, writes closed)', () => {
+    expect(canOnProject(null, 'project.entity.write')).toBe(false)
+    expect(canOnProject(null, 'project.items.write')).toBe(false)
     expect(canOnProject(undefined, 'project.comment.write')).toBe(true)
     expect(canOnProject({}, 'project.roster.manage')).toBe(false)
   })
@@ -396,10 +399,14 @@ const ACTIVATE = 'project.shotlist.activate'
 const SL_WRITE = 'project.shotlist.write'
 const ACTIVATE_REASON = 'Only a project manager or a workspace admin can make a shot list active or archive one.'
 const SL_WRITE_REASON = 'Only this project\'s managers, members and reviewers can change its shot lists and edits.'
-const REVIEWER_ENTITY_REASON = 'Reviewers can read, comment and build shot lists and edits, but cannot change scenes, shots, tasks, budgets or the project\'s other items. Ask a project manager for a member or manager seat.'
+const REVIEWER_ENTITY_REASON = 'Reviewers can create and change assets, scenes, shots, levels and experiences, work on their own tasks, and build shot lists and edits, but cannot delete them or change the project, its phases, milestones, budget or files. Ask a project manager for a member or manager seat.'
+const NO_TEAM_REASON = 'This project has no team yet. Until an admin or company manager sets its team, only they can change it.'
 const BINS_WRITE = 'project.bins.write'
 const BINS_WRITE_REASON = 'Only this project\'s managers, members and reviewers can change its bins, clips and takes.'
-const OLDER_ACTIONS = PROJECT_ACTIONS.filter(a => a !== ACTIVATE && a !== SL_WRITE && a !== BINS_WRITE)
+// 0151: noRoles (the Local Server) also opens the two writes that lost their
+// unstaffed opening, entity and items; the rest answer as without it.
+const NOROLES_OPENS = [ACTIVATE, SL_WRITE, BINS_WRITE, 'project.entity.write', 'project.items.write']
+const OLDER_ACTIONS = PROJECT_ACTIONS.filter(a => !NOROLES_OPENS.includes(a))
 
 describe('project.shotlist.* (0084, D8)', () => {
   // 🚨 The row the admin/manager short-circuit gets wrong. If the activate
@@ -447,19 +454,23 @@ describe('project.shotlist.* (0084, D8)', () => {
     }
   })
 
-  it('an unstaffed project opens write but NOT activate', () => {
-    const creator = { appRole: 'user', projectRole: null, isStaffed: false }
-    expect(expectedCell('user', null, false, SL_WRITE)).toBe(true)
+  it('0151: an unstaffed project opens neither write nor activate to a company user with no seat', () => {
+    const unseated = { appRole: 'user', projectRole: null, isStaffed: false }
+    expect(expectedCell('user', null, false, SL_WRITE)).toBe(false)
     expect(expectedCell('user', null, false, ACTIVATE)).toBe(false)
-    expect(canOnProject(creator, SL_WRITE)).toBe(true)
-    expect(canOnProject(creator, ACTIVATE)).toBe(false)
+    expect(canOnProject(unseated, SL_WRITE)).toBe(false)
+    expect(canOnProject(unseated, ACTIVATE)).toBe(false)
+    expect(projectActionDeniedReason(unseated, SL_WRITE)).toBe(NO_TEAM_REASON)
   })
 
-  it('a REVIEWER writes lists and edits but still cannot change a scene (D3/D8)', () => {
+  it('a REVIEWER writes lists and edits; since 0151 changes the five kinds through items, never through entity', () => {
     // can_edit_shot_lists is can_write_project plus the reviewer seat — and
-    // must never be reused for scenes, shots, tasks or budgets.
+    // must never be reused for scenes, shots, tasks or budgets. 0151 gives a
+    // reviewer the five kinds through can_write_production_items (items), and
+    // entity (can_write_project) still refuses them.
     const reviewer = { appRole: 'user', projectRole: 'reviewer', isStaffed: true }
     expect(canOnProject(reviewer, SL_WRITE)).toBe(true)
+    expect(canOnProject(reviewer, 'project.items.write')).toBe(true)
     expect(canOnProject(reviewer, 'project.entity.write')).toBe(false)
     expect(canOnProject(reviewer, ACTIVATE)).toBe(false)
   })
@@ -470,17 +481,23 @@ describe('project.shotlist.* (0084, D8)', () => {
     // the drift the S29 rule exists to stop. The sentence must name what a
     // reviewer CAN write and what stays closed, and still name the seat that
     // would open the rest.
+    // 0151: what a reviewer CAN change grew (the five kinds, their own tasks);
+    // what stays closed is deleting and the project's other things.
     const reviewer = { appRole: 'user', projectRole: 'reviewer', isStaffed: true }
     const reason = projectActionDeniedReason(reviewer, 'project.entity.write')
     expect(reason).toBe(REVIEWER_ENTITY_REASON)
     expect(reason).not.toMatch(/not change anything/i)
     expect(reason).toMatch(/shot lists and edits/)
-    for (const closed of ['scenes', 'shots', 'tasks', 'budgets']) {
+    for (const open of ['assets', 'scenes', 'shots', 'levels', 'experiences', 'their own tasks']) {
+      expect(reason, open).toMatch(new RegExp(`\\b${open}\\b`))
+    }
+    for (const closed of ['delete', 'phases', 'milestones', 'budget', 'files']) {
       expect(reason, closed).toMatch(new RegExp(`\\b${closed}\\b`))
     }
     expect(reason).toMatch(/member or manager seat/)
-    // …and the two claims it makes are the matrix's own answers.
+    // …and the claims it makes are the matrix's own answers.
     expect(canOnProject(reviewer, SL_WRITE)).toBe(true)
+    expect(canOnProject(reviewer, 'project.items.write')).toBe(true)
     expect(canOnProject(reviewer, 'project.entity.write')).toBe(false)
     // The unseated sentence is untouched: no seat still reads as no seat.
     const unseated = { appRole: 'user', projectRole: null, isStaffed: true }
@@ -512,12 +529,21 @@ describe('project.shotlist.* (0084, D8)', () => {
         // Proves the previous test is not passing through some other leg.
         const cloud = { ...local, noRoles: false }
         expect(canOnProject(cloud, ACTIVATE)).toBe(false)
-        expect(canOnProject(cloud, SL_WRITE)).toBe(!isStaffed)
+        // 0151: no unstaffed opening for writes any more, staffed or not.
+        expect(canOnProject(cloud, SL_WRITE)).toBe(false)
+        expect(canOnProject(cloud, 'project.entity.write')).toBe(false)
+        expect(canOnProject(cloud, 'project.items.write')).toBe(false)
         const absent = { appRole: null, projectRole: null, isStaffed, ready: true }
         expect(canOnProject(absent, ACTIVATE)).toBe(false)
       })
 
-      it(`is scoped to the shot-list pair — every older action answers as before (staffed=${isStaffed})`, () => {
+      it(`0151: also opens entity and items writes (staffed=${isStaffed})`, () => {
+        expect(canOnProject(local, 'project.entity.write')).toBe(true)
+        expect(canOnProject(local, 'project.items.write')).toBe(true)
+        expect(projectActionDeniedReason(local, 'project.entity.write')).toBeNull()
+      })
+
+      it(`is scoped to the writes — every older action answers as before (staffed=${isStaffed})`, () => {
         for (const a of OLDER_ACTIONS) {
           expect(canOnProject(local, a), a).toBe(canOnProject({ ...local, noRoles: false }, a))
         }
@@ -553,7 +579,7 @@ describe('project.shotlist.* (0084, D8)', () => {
       expect(projectActionDeniedReason(ctx, ACTIVATE))
         .toBe(canOnProject(ctx, ACTIVATE) ? null : ACTIVATE_REASON)
       expect(projectActionDeniedReason(ctx, SL_WRITE))
-        .toBe(canOnProject(ctx, SL_WRITE) ? null : SL_WRITE_REASON)
+        .toBe(canOnProject(ctx, SL_WRITE) ? null : (isStaffed ? SL_WRITE_REASON : NO_TEAM_REASON))
     }
     // And each one names the seats that WOULD work (the S29 rule).
     expect(ACTIVATE_REASON).toMatch(/project manager/)
@@ -634,6 +660,39 @@ describe('useProjectAccess — the gate context', () => {
     expect(access.reasonFor(ACTIVATE)).toBe(ACTIVATE_REASON)
     expect(access.can(SL_WRITE)).toBe(true)
     expect(access.canWrite).toBe(true)
+  })
+
+  it('0151: the Local Server keeps every write open by noRoles (its roster is always empty)', () => {
+    hookState.rabbit = { adapterMode: 'local_server', myProjectRole: null, projectIsStaffed: false }
+    const access = renderAccess()
+    expect(access.canWrite).toBe(true)
+    expect(access.canItems).toBe(true)
+    expect(access.writeReason).toBeNull()
+  })
+
+  it('0151: until the roster of the active project has arrived, an empty roster is "loading", never "no team"', () => {
+    hookState.rabbit = { adapterMode: 'supabase', myProjectRole: null, projectIsStaffed: false, projectRosterReady: false }
+    hookState.perms = { role: 'user', ready: true }
+    const loading = renderAccess()
+    expect(loading.gateCtx.ready).toBe(false)
+    expect(loading.canWrite).toBe(true)
+    expect(loading.writeReason).toBeNull()
+    // CONTROL: the same answer once the roster has arrived empty is the no-team refusal.
+    hookState.rabbit = { adapterMode: 'supabase', myProjectRole: null, projectIsStaffed: false, projectRosterReady: true }
+    const arrived = renderAccess()
+    expect(arrived.gateCtx.ready).toBe(true)
+    expect(arrived.canWrite).toBe(false)
+    expect(arrived.writeReason).toBe(NO_TEAM_REASON)
+  })
+
+  it('0151: a reviewer seat gets canItems and not canWrite, each with its own reason', () => {
+    hookState.rabbit = { adapterMode: 'supabase', myProjectRole: 'reviewer', projectIsStaffed: true, projectRosterReady: true }
+    hookState.perms = { role: 'user', ready: true }
+    const access = renderAccess()
+    expect(access.canItems).toBe(true)
+    expect(access.itemsReason).toBeNull()
+    expect(access.canWrite).toBe(false)
+    expect(access.writeReason).toBe(REVIEWER_ENTITY_REASON)
   })
 
   it('keeps `ready` in the context (writeGate.test.js requires it) and still fails open while loading', () => {
@@ -751,5 +810,67 @@ describe('canOnProject on a personal space', () => {
   it('FAILING CONTROL: isPersonal false (or absent) leaves every other row as it was', () => {
     expect(canOnProject({ appRole: 'admin', projectRole: null, isStaffed: true, ready: true }, 'project.entity.write')).toBe(true)
     expect(canOnProject({ appRole: 'admin', projectRole: null, isStaffed: true, isPersonal: false, isPersonalOwner: false, ready: true }, 'project.entity.write')).toBe(true)
+  })
+})
+
+// ── 0150/0151 (build 6): project.items.write and the per-task rule ─────────────
+describe('project.items.write (can_write_production_items)', () => {
+  it('is entity.write plus the reviewer seat on every row of the table', () => {
+    for (const [appRole, projectRole, isStaffed] of EXPECTED) {
+      const ctx = { appRole, projectRole, isStaffed }
+      const entity = canOnProject(ctx, 'project.entity.write')
+      expect(canOnProject(ctx, 'project.items.write'), `${appRole}|${projectRole}|${isStaffed}`)
+        .toBe(entity || projectRole === 'reviewer')
+    }
+  })
+
+  it('on a personal space answers as entity.write does: its owner only', () => {
+    expect(canOnProject({ appRole: 'admin', isPersonal: true, isPersonalOwner: false }, 'project.items.write')).toBe(false)
+    expect(canOnProject({ appRole: 'user', isPersonal: true, isPersonalOwner: true }, 'project.items.write')).toBe(true)
+    expect(canOnProject({ appRole: 'user', projectRole: 'reviewer', isStaffed: true, isPersonal: true, isPersonalOwner: false }, 'project.items.write')).toBe(false)
+  })
+
+  it('refuses a company user with no seat, with the no-team reason when there is no team', () => {
+    expect(projectActionDeniedReason({ appRole: 'user', projectRole: null, isStaffed: false }, 'project.items.write')).toBe(NO_TEAM_REASON)
+    expect(projectActionDeniedReason({ appRole: 'user', projectRole: null, isStaffed: true }, 'project.items.write')).toMatch(/no seat/)
+  })
+})
+
+describe('canWorkOnTask (a reviewer works on their own task, nothing more)', () => {
+  const ME = 'u-me'
+  const mine = { assignee_id: ME }
+  const theirs = { assignee_id: 'u-other' }
+  const nobodys = { assignee_id: null }
+  const reviewer = { appRole: 'user', projectRole: 'reviewer', isStaffed: true }
+  const member = { appRole: 'user', projectRole: 'member', isStaffed: true }
+  const unseated = { appRole: 'user', projectRole: null, isStaffed: true }
+
+  it('a reviewer: their own task yes; a task of someone else or of nobody, no, with the reason', () => {
+    expect(canWorkOnTask(reviewer, mine, ME)).toBe(true)
+    expect(taskWorkDeniedReason(reviewer, mine, ME)).toBeNull()
+    expect(canWorkOnTask(reviewer, theirs, ME)).toBe(false)
+    expect(canWorkOnTask(reviewer, nobodys, ME)).toBe(false)
+    expect(taskWorkDeniedReason(reviewer, theirs, ME)).toMatch(/only the tasks assigned to them/)
+  })
+
+  it('a member and the company roles: every task, as before', () => {
+    expect(canWorkOnTask(member, theirs, ME)).toBe(true)
+    expect(canWorkOnTask({ appRole: 'manager', projectRole: 'reviewer', isStaffed: true }, theirs, ME)).toBe(true)
+    expect(canWorkOnTask({ appRole: 'admin', projectRole: null, isStaffed: false }, nobodys, ME)).toBe(true)
+  })
+
+  it('no seat: not even a task assigned to them (the database has no arm for it)', () => {
+    expect(canWorkOnTask(unseated, mine, ME)).toBe(false)
+    expect(taskWorkDeniedReason(unseated, mine, ME)).toMatch(/no seat/)
+  })
+
+  it('without a known user or task it never says yes through the reviewer arm', () => {
+    expect(canWorkOnTask(reviewer, mine, null)).toBe(false)
+    expect(canWorkOnTask(reviewer, null, ME)).toBe(false)
+  })
+
+  it('fails open while loading and on the Local Server, like every gate', () => {
+    expect(canWorkOnTask({ ...unseated, ready: false }, theirs, ME)).toBe(true)
+    expect(canWorkOnTask({ appRole: null, projectRole: null, isStaffed: false, noRoles: true }, theirs, null)).toBe(true)
   })
 })

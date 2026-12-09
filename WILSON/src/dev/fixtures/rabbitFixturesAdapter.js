@@ -1678,6 +1678,8 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
     // VW1e (0099; code review round 1, R1-9): the fake cloud has 0099, so an
     // asset's levels and experiences are kept.
     assetLevelLinksAvailable() { return true },
+    // 0150 (build 6): the fake cloud keeps "assigned to" on the five kinds.
+    assigneesAvailable() { return true },
     async listTableViews(projectId) {
       return clone(viewsIn(projectId).sort(compareViewRows))
     },

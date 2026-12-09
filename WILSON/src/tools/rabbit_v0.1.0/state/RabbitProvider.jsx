@@ -1041,6 +1041,7 @@ export function RabbitProvider({ children }) {
         if (Array.isArray(next?.projectMembers)) {
           rosterReqSeqRef.current++;
           setProjectMembers(next.projectMembers);
+          setRosterReadFor(projectId);
         } else {
           refreshProjectMembersRef.current?.();
         }
@@ -1068,6 +1069,11 @@ export function RabbitProvider({ children }) {
   // legacy flows are unaffected. Mutations are optimistic with
   // snapshot rollback, like the other mutators.
   const [projectMembers, setProjectMembers] = useState([]);
+  // 0151 (build 6): which project's roster has ARRIVED (from a load, a refetch
+  // or the roster's own read, success or failure). Until it is the active
+  // project's, an empty roster means "not read yet", not "no team": the gates
+  // treat it as still loading (fail open, Session 23), never as "denied".
+  const [rosterReadFor, setRosterReadFor] = useState(null);
   const projectMembersRef = useRef(projectMembers);
   projectMembersRef.current = projectMembers;
   const [authUserId, setAuthUserId] = useState(null);
@@ -1110,6 +1116,7 @@ export function RabbitProvider({ children }) {
     if (adapterMode !== 'supabase' || !activeProjectId
         || typeof adapterRef.current?.listProjectMembers !== 'function') {
       setProjectMembers([]);
+      setRosterReadFor(activeProjectId ?? null);
       return;
     }
     try {
@@ -1136,8 +1143,12 @@ export function RabbitProvider({ children }) {
       }
       const rows = rowsRes.status === 'fulfilled' ? rowsRes.value : null;
       setProjectMembers(Array.isArray(rows) ? rows : []);
+      setRosterReadFor(activeProjectId);
     } catch {
-      if (rosterMountedRef.current && seq === rosterReqSeqRef.current) setProjectMembers([]);
+      if (rosterMountedRef.current && seq === rosterReqSeqRef.current) {
+        setProjectMembers([]);
+        setRosterReadFor(activeProjectId);
+      }
     }
   }, [adapterMode, activeProjectId]);
 
@@ -1234,6 +1245,7 @@ export function RabbitProvider({ children }) {
     return projectMembers.find(m => m.user_id === authUserId)?.project_role ?? null;
   }, [projectMembers, authUserId]);
   const projectIsStaffed = projectMembers.length > 0;
+  const projectRosterReady = !activeProjectId || rosterReadFor === activeProjectId;
 
   // ── LWW pending-field registry (Session 7) ──────────────
   // Fields with an in-flight local write, per row. The realtime merge
@@ -1331,6 +1343,7 @@ export function RabbitProvider({ children }) {
       if (Array.isArray(next?.projectMembers) && projectMembersRef.current === rosterAtStart) {
         rosterReqSeqRef.current++;
         setProjectMembers(next.projectMembers);
+        setRosterReadFor(pid);
         if (openRosterRef.current === pid) openRosterRef.current = null;
       } else if (openRosterRef.current === pid) {
         openRosterRef.current = null;
@@ -8656,6 +8669,15 @@ export function RabbitProvider({ children }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [bundle, adapterMode],
   );
+  // 0150 (build 6): whether this backend keeps "assigned to" on assets,
+  // scenes, shots, levels and experiences — learned by each load like 0099's.
+  // A backend without the method keeps it (the Local Server stores any field).
+  const assigneesOn = useMemo(
+    () => typeof adapterRef.current?.assigneesAvailable !== 'function'
+      || adapterRef.current.assigneesAvailable() === true,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bundle, adapterMode],
+  );
   const strippedTasksRef = useRef(new WeakMap());
   // F5 (rabbit B3): on the cloud the project roster is held once
   // (projectMembers, which the seat edits and the channel's roster events
@@ -8775,6 +8797,8 @@ export function RabbitProvider({ children }) {
     taskItems:     bundle.taskItems || [],
     taskItemsAvailable: taskItemsOn,
     assetLevelLinksAvailable: assetLevelLinksOn,
+    // 0150 (build 6): the "Assigned to" pickers draw only when this is true.
+    assigneesAvailable: assigneesOn,
     // VW1c (0098): custom table views — design §5.5, state/tableViewsState.js.
     tableViews:          tableViewsApi.tableViews,
     itemGroupings:       tableViewsApi.itemGroupings,
@@ -8879,6 +8903,7 @@ export function RabbitProvider({ children }) {
     removeProjectMember,
     myProjectRole,
     projectIsStaffed,
+    projectRosterReady,
 
     // realtime (Session 7; 'off' outside cloud mode). realtimeStatus and
     // presentUsers: getters.
@@ -9037,7 +9062,7 @@ export function RabbitProvider({ children }) {
     startBackgroundIngestion, cancelBackgroundIngestion, dismissBackgroundIngestion,
     projectMembers, refreshProjectMembers, addProjectMember, updateProjectMemberRole,
     updateProjectMemberTitle,
-    removeProjectMember, myProjectRole, projectIsStaffed,
+    removeProjectMember, myProjectRole, projectIsStaffed, projectRosterReady,
     reloadActiveProject, revertHistoryEntry,
     subscribeWorkspaceEvents,
     dismissUndoToast, undoHeld, holdUndo,
@@ -9047,7 +9072,7 @@ export function RabbitProvider({ children }) {
     addTask, updateTask, deleteTask, deleteTasks,
     linkTasks, linkPhases, unlinkTasks, unlinkDependency, rewireDependency, rewireDependencyQueued,
     addTaskLink, removeTaskLink,
-    addTaskItem, removeTaskItem, setTaskItemsOfKindQueued, setTaskItemsOfKindsQueued, tasksView, taskItemsOn, assetLevelLinksOn,
+    addTaskItem, removeTaskItem, setTaskItemsOfKindQueued, setTaskItemsOfKindsQueued, tasksView, taskItemsOn, assetLevelLinksOn, assigneesOn,
     tableViewsApi, addTableView, updateTableView, renameTableView, deleteTableView, reorderTableViews,
     addItemGrouping, removeItemGrouping,
     addTeamAssignment, updateTeamAssignment, removeTeamAssignment,
