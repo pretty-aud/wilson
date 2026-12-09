@@ -1,0 +1,165 @@
+// =============================================================================
+// The Pipeline's stand-in in the dev fixtures (the assistant's track, build 3):
+// every call of the cloud module is on it with the same arguments; the seed
+// shows the rules the screens are about; each role variant gets the view the
+// database would give it; edits stay in memory and are said on the live
+// signal. Each rule has its failing control (the test file's CONTROL cases).
+// =============================================================================
+
+import { describe, it, expect } from 'vitest'
+import { createPipelineData } from '../../pipeline/data/pipelineData'
+import { NOT_ALLOWED_WORDS, REFUSED_WORDS } from '../../pipeline/data/errors'
+import { buildDevFixtures } from './install'
+import { PIPELINE_IDS } from './pipelineFixtures'
+import { PROJECT } from './data/project'
+
+const P = PIPELINE_IDS.projects
+const C = PIPELINE_IDS.clients
+const SALT = PROJECT.id
+const GUARD = 'Only an admin of the company or this project\'s manager may change its client or stage.'
+const as = (variant = null) => {
+  const fx = buildDevFixtures({ variant })
+  return { fx, api: fx.pipeline.api, store: fx.store }
+}
+const tick = () => new Promise((r) => setTimeout(r, 0))
+
+describe('the contract: every call of the cloud module, with the same arguments', () => {
+  it('each method the cloud module has is on the stand-in, taking as many arguments', () => {
+    const cloud = createPipelineData({ getClient: async () => null })
+    const { api } = as()
+    for (const [name, fn] of Object.entries(cloud)) {
+      expect(typeof api[name], name).toBe('function')
+      expect(api[name].length, name).toBe(fn.length)
+    }
+    expect(Object.keys(api).sort()).toEqual(Object.keys(cloud).sort())
+  })
+})
+
+describe('the seed shows the rules (admin, the default)', () => {
+  it('four clients, seven projects over the five stages and one with none, one with no team', async () => {
+    const { api, store } = as()
+    expect((await api.listClients()).map((c) => c.name)).toEqual(['Acme', 'Billboard', 'Harbourlight Film Fund', 'Zenith'])
+    const staged = store.projects.filter((p) => !p.personal_owner_id && p.sales_stage)
+    expect(staged).toHaveLength(7)
+    expect(new Set(staged.map((p) => p.sales_stage))).toEqual(new Set(['discovery', 'bidding', 'active', 'delivered', 'cancelled']))
+    expect(store.projects.filter((p) => !p.personal_owner_id && !p.deleted_at && !p.sales_stage).map((p) => p.title)).toEqual(['Studio reel'])
+    expect(store.projectMembers.some((m) => m.project_id === P.billboardTeaser)).toBe(false)
+    expect(store.assets.filter((a) => a.project_id === SALT && a.assignee_id)).toHaveLength(1)
+  })
+
+  it('money: one over its bid, award chances on the open bids, payments overdue, invoiced and paid, in two currencies', async () => {
+    const { api } = as()
+    const deals = await api.listPipelineDeals()
+    expect(deals).toHaveLength(7)
+    expect(deals.filter((d) => d.actual_budget != null && d.actual_budget > d.bid_budget).map((d) => d.projects.title)).toEqual(['Salt Hours'])
+    for (const d of deals.filter((x) => ['discovery', 'bidding'].includes(x.projects.sales_stage))) expect(d.award_chance, d.projects.title).toBeGreaterThan(0)
+    expect(new Set(deals.map((d) => d.projects.budget_currency))).toEqual(new Set(['USD', 'EUR']))
+    const today = new Date().toISOString().slice(0, 10)
+    const pays = await api.listPaymentsFor(Object.values(P).concat(SALT))
+    expect(pays.some((p) => p.due < today && !p.paid_on)).toBe(true)
+    expect(pays.some((p) => p.invoiced_on && !p.paid_on && p.due >= today)).toBe(true)
+    expect(pays.some((p) => p.paid_on)).toBe(true)
+  })
+
+  it('links, a saved view, reminders this week (one done), next steps, one quiet project', async () => {
+    const { api, fx, store } = as()
+    expect(await api.listLinks('client', C.acme)).toHaveLength(1)
+    expect(await api.listLinks('project', SALT)).toHaveLength(1)
+    expect((await api.listWorkspaceViews('clients')).map((v) => v.name)).toEqual(['By industry'])
+    const { reminders, nextSteps } = fx.pipeline.world
+    expect(reminders.filter((r) => r.done_at)).toHaveLength(1)
+    expect(reminders.every((r) => Math.abs(Date.parse(r.due_at) - Date.now()) < 7 * 86_400_000)).toBe(true)
+    expect(nextSteps.map((n) => n.project_id)).toEqual([SALT])
+    const quiet = store.projects.filter((p) => p.last_change_at && Date.now() - Date.parse(p.last_change_at) >= 20 * 86_400_000)
+    expect(quiet.map((p) => p.title)).toEqual(['Billboard rebrand'])
+  })
+})
+
+describe('the roles see what the database would let them', () => {
+  it('an admin: the Pipeline, every client, every deal', async () => {
+    const { api } = as()
+    expect(await api.canOpenPipeline()).toBe(true)
+    expect(await api.canAccessProjectDeal(P.billboardTeaser)).toBe(true)
+    expect(await api.getDeal(SALT)).toMatchObject({ bid_budget: 186000 })
+  })
+
+  it('a company manager: the Pipeline; money and clients only of the project they manage', async () => {
+    const { api, fx } = as('manager')
+    expect(fx.permissions.role).toBe('manager')
+    expect(await api.canOpenPipeline()).toBe(true)
+    expect((await api.listPipelineDeals()).map((d) => d.project_id)).toEqual([P.acmeLaunch])
+    expect(await api.getDeal(SALT)).toBeNull()
+    expect(await api.listPayments(SALT)).toEqual([])
+    expect((await api.listClients()).map((c) => c.name)).toEqual(['Acme'])
+    await expect(api.saveDeal(SALT, { bid_budget: 1 })).rejects.toThrow(NOT_ALLOWED_WORDS)
+    await expect(api.setProjectStage(SALT, 'bidding')).rejects.toThrow(GUARD)
+    expect(await api.saveDeal(P.acmeLaunch, { bid_budget: 47000 })).toMatchObject({ bid_budget: 47000 })
+  })
+
+  it('a basic user: no Pipeline, no money, no client, no stage change', async () => {
+    const { api, fx } = as('member')
+    expect(fx.permissions.role).toBe('user')
+    expect(await api.canOpenPipeline()).toBe(false)
+    expect(await api.listMyManagerSeats(fx.permissions.userId, fx.permissions.workspaceId)).toEqual([])
+    expect(await api.canAccessProjectDeal(SALT)).toBe(false)
+    expect(await api.listPipelineDeals()).toEqual([])
+    expect(await api.listClients()).toEqual([])
+    await expect(api.setProjectStage(SALT, 'bidding')).rejects.toThrow(GUARD)
+    // The project's client and stage are read by everyone who can open it.
+    expect(await api.getProjectSales(SALT)).toMatchObject({ client_name: 'Harbourlight Film Fund', sales_stage: 'active' })
+  })
+
+  it('a reviewer (`?fixtures=reviewer`): a basic user with a reviewer seat on Salt Hours, no Pipeline, no money', async () => {
+    const { api, fx, store } = as('reviewer')
+    expect(fx.permissions.role).toBe('user')
+    const real = new Set(store.projects.filter((p) => !p.personal_owner_id).map((p) => p.id))
+    expect(store.projectMembers.filter((m) => m.user_id === fx.permissions.userId && real.has(m.project_id)).map((m) => [m.project_id, m.project_role])).toEqual([[SALT, 'reviewer']])
+    expect(await api.canOpenPipeline()).toBe(false)
+    expect(await api.getDeal(SALT)).toBeNull()
+  })
+
+  it('only an admin trashes a client, and a client name is taken once in the company', async () => {
+    const manager = as('manager').api
+    await expect(manager.trashClient(C.acme)).rejects.toThrow(/Only an admin/)
+    await expect(manager.createClient({ name: ' zenith ' })).rejects.toThrow(/already exists/)
+    const admin = as().api
+    await admin.trashClient(C.zenith)
+    expect((await admin.listTrashedClients()).map((t) => t.name)).toEqual(['Zenith'])
+    await admin.restoreClient(C.zenith)
+    expect((await admin.listClients()).some((c) => c.name === 'Zenith')).toBe(true)
+  })
+
+  it('a write the rules refuse changes nothing and says so', async () => {
+    const { api } = as('member')
+    await expect(api.updatePayment('f1c70000-0103-4000-8000-000000000001', { label: 'x' })).rejects.toThrow(REFUSED_WORDS)
+  })
+})
+
+describe('edits stay in memory and are said on the live signal', () => {
+  it('a stage, a deal, a payment and a link: read back as written; each heard as ids only', async () => {
+    const { api } = as()
+    const heard = []
+    const stop = api.subscribePipeline('ws', (e) => heard.push(e))
+    await api.setProjectStage(P.studioReel, 'discovery')
+    expect(await api.getDeal(P.studioReel)).toMatchObject({ bid_budget: null })
+    await api.saveDeal(P.studioReel, { bid_budget: 12000 })
+    const pay = await api.addPayment(P.studioReel, { label: 'Deposit', amount: 6000 })
+    await api.removePayment(pay.id)
+    await api.addLink('project', P.studioReel, { label: 'Cut', url: 'https://docs.example/reel' })
+    await tick()
+    expect((await api.getProjectSales(P.studioReel)).sales_stage).toBe('discovery')
+    expect(await api.getDeal(P.studioReel)).toMatchObject({ bid_budget: 12000 })
+    expect(heard.map((e) => `${e.table}:${e.op}`)).toEqual([
+      'project_deals:INSERT', 'project_deals:UPDATE', 'project_payments:INSERT', 'project_payments:DELETE', 'project_links:INSERT',
+    ])
+    expect(heard.every((e) => !('amount' in e) && !('bid_budget' in e))).toBe(true)
+    stop()
+  })
+
+  it('CONTROL: the rules are the stand-in\'s own, not an open door (the member\'s money read would have answered)', async () => {
+    const admin = as().api
+    const member = as('member').api
+    expect((await admin.listPipelineDeals()).length).toBeGreaterThan(0)
+    expect((await member.listPipelineDeals()).length).toBe(0)
+  })
+})
