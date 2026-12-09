@@ -37,6 +37,7 @@ function fakeApi(rows, { deal = true } = {}) {
     listClientLinkIds: vi.fn(async () => []),
     canChangeDeal: vi.fn(async () => deal),
     runRevert: vi.fn(async () => ({ changed: true })),
+    checkProjectUnchanged: vi.fn(async () => {}),
   }
 }
 const entries = () => [...document.querySelectorAll('.rb-hist-entry')]
@@ -141,6 +142,32 @@ describe('HistoryTab — taking a change back', () => {
     expect(rabbitRevert.mock.calls[0][0].diff).toEqual({ title: { old: 'Z', new: 'Zenith' } })
     cleanup()
     render(<HistoryTab kind="project" id={P} perms={manager} rabbitRevert={rabbitRevert} api={fakeApi([STAGE], { deal: false })} />)
+    await waitFor(() => expect(entries()).toHaveLength(1))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(revertIn(entries()[0])).toBeNull()
+  })
+
+  it('a project row changed again since: nothing is written, and it says so', async () => {
+    const rabbitRevert = vi.fn(async () => {})
+    const api = fakeApi([TITLE])
+    api.checkProjectUnchanged = vi.fn(async () => { throw new Error('That change could not be taken back: it was changed again since, the row is gone, or you may not change it.') })
+    render(<HistoryTab kind="project" id={P} perms={{ role: 'manager', can: (a) => a === 'rabbit.history.revert' }} rabbitRevert={rabbitRevert} api={api} />)
+    await waitFor(() => expect(revertIn(entries()[0])).toBeTruthy())
+    fireEvent.click(revertIn(entries()[0]))
+    await waitFor(() => expect(screen.getByText(/it was changed again since/)).toBeTruthy())
+    expect(api.checkProjectUnchanged).toHaveBeenCalledWith({ id: P, expect: { title: 'Zenith launch' } })
+    expect(rabbitRevert).not.toHaveBeenCalled()
+  })
+
+  it('a company manager in the project\'s money audience: Revert on its payments and its links', async () => {
+    render(<HistoryTab kind="project" id={P} perms={{ role: 'manager', can: () => false }} api={fakeApi([PAYMENT, LINK])} />)
+    await waitFor(() => expect(entries()).toHaveLength(2))
+    await waitFor(() => expect(revertIn(entries()[0])).toBeTruthy())
+    expect(revertIn(entries()[1])).toBeTruthy()
+  })
+
+  it('a notes change on a page not read as the Notes: no Revert (it may be the AI memory)', async () => {
+    render(<HistoryTab kind="project" id={P} perms={manager} readsNotes api={fakeApi([{ ...NOTES, entity_id: 'n9' }])} />)
     await waitFor(() => expect(entries()).toHaveLength(1))
     await new Promise((r) => setTimeout(r, 20))
     expect(revertIn(entries()[0])).toBeNull()

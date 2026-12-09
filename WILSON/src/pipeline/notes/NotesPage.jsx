@@ -14,7 +14,7 @@
 // instance).
 // =============================================================================
 
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import AnswerLink from '../../components/AnswerLink'
@@ -38,13 +38,18 @@ const MD_COMPONENTS = {
   p: ({ node: _node, ...props }) => <p style={PARAGRAPH} {...props} />,
 }
 
-/** A page's text as it reads: markdown, links through AnswerLink, pictures as links. Parsed again only when the text changes. */
+/**
+ * A page's text as it reads: markdown, links through AnswerLink, pictures as
+ * links. Parsed again only when the text changes, and then when there is
+ * time: a key typed in another view of the page never waits on it.
+ */
 export const MarkdownView = memo(function MarkdownView({ text }) {
-  return (
+  const shown = useDeferredValue(text)
+  return useMemo(() => (
     <div className="lesson-content">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>{text}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>{shown}</ReactMarkdown>
     </div>
-  )
+  ), [shown])
 })
 
 /** "Saved by Dana, Dec 9, 2026, 9:04 AM": the verb, the name when it is known, the time. */
