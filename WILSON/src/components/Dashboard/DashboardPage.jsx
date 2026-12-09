@@ -62,7 +62,7 @@ const TABS = [
 
 const DASH_PANEL_ID = 'dashboard-panel'
 
-export default function DashboardPage() {
+export default function DashboardPage({ pageActive = true } = {}) {
   // MO3: a note asked for from elsewhere opens the Notes tab (NotesView finds the note).
   const [tab, setTab] = useState(() => (peekPendingNote() ? 'notes' : 'tasks'))
   useEffect(() => {
@@ -75,7 +75,7 @@ export default function DashboardPage() {
   const [notesOpened, setNotesOpened] = useState(tab === 'notes')
   if (tab === 'notes' && !notesOpened) setNotesOpened(true)
   // The Pipeline tab (src/pipeline/PipelineTab.jsx): in the bar only once the database said yes.
-  const pipeline = usePipelineTab({ tab, setTab, tabs: TABS })
+  const pipeline = usePipelineTab({ tab, setTab, tabs: TABS, pageActive })
 
   // F4 (2026-11-13): the page no longer reads R.A.B.B.I.T.'s provider. It read
   // the whole value for the strip's two props, so it was drawn again at every

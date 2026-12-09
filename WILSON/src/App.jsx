@@ -47,7 +47,7 @@ import RateCardPageRoot from './components/RateCard'
 import TeamMembersPageRoot from './components/TeamMembers/TeamMembersPage'
 import ProjectFilesExplorer from './components/Resources/ProjectFilesExplorer'
 import DashboardPageRoot from './components/Dashboard/DashboardPage'
-import { notePipelineRequest } from './pipeline/openPipeline'
+import { notePipelineRequest, takePendingPipeline } from './pipeline/openPipeline'
 import AdminTerminalPage from './components/AdminTerminal/AdminTerminalPage'
 import HelpPageRoot from './components/HelpPage'
 import UpdatePrompt from './components/UpdatePrompt'
@@ -1771,15 +1771,19 @@ export default function App() {
   // Transition: fade-out(250ms) → compress(600ms) → title-hold(400ms) → [swap] → expand(600ms) → fade-in(250ms) → idle
   // fromHistory: true when the browser back/forward button initiated the
   // navigation — the URL is already right, so don't push a new entry.
-  const navigateTo = useCallback((targetPage, fromHistory = false, asked = false) => {
-    if (transitionRef.current || targetPage === currentPage) return;
+  // `onStay`: told when this navigation does not happen (a transition already
+  // running, or Keep editing), so a request waiting on it is dropped.
+  const navigateTo = useCallback((targetPage, fromHistory = false, asked = false, onStay = null) => {
+    if (targetPage === currentPage) return;
+    if (transitionRef.current) { onStay?.(); return; }
     // Post-overhaul S3c, step 7 (D12): leaving R.A.B.B.I.T. with an unsaved
     // edit asks first — BEFORE the transition, which is untouchable (C2).
     // Keep editing stays; after a back/forward press the address goes back
     // to this page, so the two never disagree.
     if (!asked && currentPage === 'rabbit' && hasUnsavedWork('page')) {
       confirmLeave('page').then((go) => {
-        if (go) { navigateToRef.current(targetPage, fromHistory, true); return; }
+        if (go) { navigateToRef.current(targetPage, fromHistory, true, onStay); return; }
+        onStay?.();
         if (fromHistory && URL_ROUTING_ENABLED) {
           try { window.history.pushState({ page: currentPage }, '', urlForPage(currentPage)); } catch { /* keep the page */ }
         }
@@ -1963,8 +1967,9 @@ export default function App() {
     const toDashboard = () => { navigateToRef.current('dashboard'); };
     window.addEventListener('wilson:open-dashboard-note', toDashboard);
     // The Pipeline tab (src/pipeline/openPipeline.js), asked for the same way;
-    // the request waits there until the Pipeline takes it.
-    const toPipeline = (e) => { notePipelineRequest(e?.detail); navigateToRef.current('dashboard'); };
+    // the request waits there until the Pipeline takes it, and is dropped when
+    // the shell stays where it is (Keep editing).
+    const toPipeline = (e) => { notePipelineRequest(e?.detail); navigateToRef.current('dashboard', false, false, takePendingPipeline); };
     window.addEventListener('wilson:open-pipeline', toPipeline);
     return () => {
       window.removeEventListener('wilson:open-dashboard-note', toDashboard);
@@ -2201,7 +2206,7 @@ export default function App() {
         {currentPage === 'project-files' && <ProjectFilesExplorer />}
       </PageSurface>
       <PageSurface id="dashboard" currentPage={currentPage}>
-        <DashboardPage />
+        <DashboardPage pageActive={currentPage === 'dashboard'} />
       </PageSurface>
       <PageSurface id="admin-terminal" currentPage={currentPage}>
         <AdminTerminalPage />
