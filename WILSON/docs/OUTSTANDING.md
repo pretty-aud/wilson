@@ -2321,6 +2321,15 @@ the Timeline, the Local Server's money gate, P1-32b, the docs) —
   them (a trigger cannot hide a read). Under D8 ("only project admins can
   access the budget") the group would hide from members and the columns take
   0090's guard. Owner: Audrey (is that number money?).
+  **Her ruling (2026-12-09), answered in the controller's dialog at 09:10:58
+  UTC, typed, verbatim:** *"not every member should be able to edit or see
+  this. same as money only project owners and admins"*. So the number is
+  money: only admins and the project's own manager may see or change it. The
+  fix is being built on the assistant, clients and Pipeline track's own branch
+  (`feat/assistant-pipeline`, the development database only, merged after the
+  1.0 tag; see `docs/sessions/PLAN_TO_1_0.md` under 2026-12-09). Until then, on
+  the beta, the amount stays as it is: every member still sees and changes it.
+  Still open for that reason.
 - **S5b-02 · Tasks and phases have no "Recently deleted"** — only key dates
   do. On the cloud they go to the trash (purged at 30 days) and come back by
   Undo or the Edit history; on the Local Server they are hard-deleted (Undo
