@@ -1,7 +1,13 @@
 // 0150 (build 6): who an "Assigned to" picker offers.
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { createElement } from 'react'
 import { renderToString } from 'react-dom/server'
+
+// The hook's two sources are mocked so the pure rule loads without the cloud
+// client (CI has no VITE_SUPABASE_URL; the real provider reaches the client).
+vi.mock('./RabbitProvider', () => ({ useRabbit: () => null }))
+vi.mock('../../../components/TeamMembers/useRosterMembers', () => ({ useRosterMembers: () => ({ members: [], mode: 'supabase' }) }))
+
 import { assignablePeople } from './useAssignablePeople'
 import AssigneeSelect from '../components/AssigneeSelect'
 
