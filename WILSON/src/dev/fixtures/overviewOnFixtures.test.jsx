@@ -15,7 +15,7 @@
 //     the Overview, were it drawn, asks for no money.
 // =============================================================================
 
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, screen, within, fireEvent, waitFor, cleanup } from '@testing-library/react'
 
 const fx = vi.hoisted(() => ({ api: null }))
@@ -49,8 +49,16 @@ const { ToastProvider } = await import('../../ui')
 const { default: PipelineOverview } = await import('../../pipeline/overview/PipelineOverview')
 const { forgetTimeZoneSettings } = await import('../../pipeline/viewerClock')
 
+// The dataset dates its rows from the moment it is built, and This week runs
+// to Sunday: a fixed Wednesday, so the week holds the same rows on any day.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true })
+  vi.setSystemTime(new Date('2026-12-09T15:00:00Z'))
+})
+
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   fx.api = null
   asked.calls = []
   forgetTimeZoneSettings()
@@ -118,13 +126,14 @@ describe('the Overview on the dev fixtures, as the admin', () => {
     const attention = within(screen.getByRole('region', { name: 'Needs attention' }))
     const rebrand = attention.getByText('Billboard rebrand').closest('li')
     expect(rebrand.textContent).toContain('27 days')
-    // No settings row on these fixtures yet: the default number, quietly; a change is refused in words.
+    // The Admin terminal's settings (build 7's stand-in): one number, one writer.
     expect(attention.getByText('No changes for 14 days or more.')).toBeTruthy()
     expect(screen.queryByText(/could not be read/)).toBeNull()
     fireEvent.click(attention.getByRole('button', { name: 'Change' }))
     const dialog = within(screen.getByRole('dialog', { name: 'Quiet after' }))
     fireEvent.change(dialog.getByRole('combobox', { name: 'Quiet after' }), { target: { value: '7' } })
-    expect((await dialog.findByRole('alert')).textContent).toContain('not on this server yet')
+    expect(await attention.findByText('No changes for 7 days or more.')).toBeTruthy()
+    expect((await fx.api.assistantAdmin.settings.loadAssistantSettings('any')).settings.quiet_days).toBe(7)
     expect(asked.calls).toEqual([])
   })
 })
@@ -150,8 +159,17 @@ describe('the Overview on the dev fixtures, as a company manager (?fixtures=mana
     const seen = new Set((await api.pipeline.api.listClients()).map((c) => c.id))
     const reminders = await api.overview.myOpenReminders()
     expect(reminders.every((r) => !r.client_id || seen.has(r.client_id))).toBe(true)
-    const hidden = api.pipeline.world.reminders.filter((r) => !r.done_at && r.client_id && !seen.has(r.client_id))
-    for (const r of hidden) expect(screen.queryByText(r.body)).toBeNull()
+    // The one about Zenith, a client this manager does not see, is not theirs to read.
+    expect(seen.has(PIPELINE_IDS.clients.zenith)).toBe(false)
+    expect(reminders.map((r) => r.body)).not.toContain('Send Zenith the final invoice')
+    expect(screen.queryByText('Send Zenith the final invoice')).toBeNull()
+    expect(asked.calls).toEqual([])
+  })
+
+  it('the other half: the admin reads that same reminder about Zenith', async () => {
+    const { api } = onFixtures()
+    await loaded()
+    expect((await api.overview.myOpenReminders()).map((r) => r.body)).toContain('Send Zenith the final invoice')
     expect(asked.calls).toEqual([])
   })
 })
