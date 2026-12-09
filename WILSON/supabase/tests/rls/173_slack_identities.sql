@@ -27,7 +27,7 @@
 -- =============================================================================
 
 BEGIN;
-SELECT plan(57);
+SELECT plan(66);
 
 SELECT * FROM tests.rls_setup();
 
@@ -50,7 +50,9 @@ SELECT u.id, u.email, crypt('testpw', gen_salt('bf')), u.confirmed, u.deleted, u
     ('a7173000-0000-0000-0000-000000000009'::uuid, 'gone@acme.test',             now(), now(), NULL),
     ('a7173000-0000-0000-0000-00000000000a'::uuid, 'ban@acme.test',              now(), NULL, now() + interval '1 day'),
     ('a7173000-0000-0000-0000-00000000000b'::uuid, 'multi@acme.test',            now(), NULL, NULL),
-    ('a7173000-0000-0000-0000-00000000000c'::uuid, 'tmp@acme.test',              now(), NULL, NULL)
+    ('a7173000-0000-0000-0000-00000000000c'::uuid, 'tmp@acme.test',              now(), NULL, NULL),
+    ('a7173000-0000-0000-0000-00000000000d'::uuid, 'ada.acme@wilson.invalid',    now(), NULL, NULL),
+    ('a7173000-0000-0000-0000-00000000000e'::uuid, 'rae@acme.test',              now(), NULL, NULL)
   ) u(id, email, confirmed, deleted, banned)
 ON CONFLICT (id) DO NOTHING;
 
@@ -67,6 +69,8 @@ VALUES
   ('11111111-1111-1111-1111-111111111111', 'a7173000-0000-0000-0000-00000000000a', 'user',  'ban173',   'Ban',   true),
   ('11111111-1111-1111-1111-111111111111', 'a7173000-0000-0000-0000-00000000000b', 'user',  'multi173', 'Multi', true),
   ('11111111-1111-1111-1111-111111111111', 'a7173000-0000-0000-0000-00000000000c', 'user',  'tmp173',   'Tmp',   true),
+  ('11111111-1111-1111-1111-111111111111', 'a7173000-0000-0000-0000-00000000000d', 'admin', 'ada173',   'Ada',   true),
+  ('11111111-1111-1111-1111-111111111111', 'a7173000-0000-0000-0000-00000000000e', 'user',  'rae173',   'Rae',   true),
   ('22222222-2222-2222-2222-222222222222', 'a7173000-0000-0000-0000-000000000003', 'user',  'lee173',   'Lee',   true),
   ('22222222-2222-2222-2222-222222222222', 'a7173000-0000-0000-0000-000000000004', 'user',  'kim173',   'Kim',   true),
   ('22222222-2222-2222-2222-222222222222', 'a7173000-0000-0000-0000-00000000000b', 'user',  'multi173', 'Multi', true)
@@ -157,6 +161,12 @@ SELECT ok(public.t173_match('11111111-1111-1111-1111-111111111111', 'twin@acme.t
   'two accounts with one email (differing by capitals) match nobody');
 SELECT ok(public.t173_match('11111111-1111-1111-1111-111111111111', 'wilson.11111111.synth@mail.petalstudios.co') IS NULL,
   'an address WILSON synthesized never matches, though it is confirmed');
+SELECT ok(public.t173_match('11111111-1111-1111-1111-111111111111', 'ada.acme@wilson.invalid') IS NULL,
+  'the operator console''s synthesized domain never matches either');
+SELECT is(
+  (SELECT count(*)::int FROM public.slack_match_members('11111111-1111-1111-1111-111111111111',
+     '[{"slack": "U0DANA", "email": "dana.k@acme.test"}, {"slack": "U0DANATWO", "email": " Dana.K@acme.test"}]'::jsonb)),
+  0, 'one member matched by two Slack people is proposed to neither');
 SELECT ok(public.t173_match('11111111-1111-1111-1111-111111111111', 'gone@acme.test') IS NULL,
   'a deleted account never matches');
 SELECT ok(public.t173_match('11111111-1111-1111-1111-111111111111', 'ban@acme.test') IS NULL,
@@ -234,9 +244,42 @@ SELECT ok(public.assistant_claims_for('a7173000-0000-0000-0000-000000000004', '2
 DELETE FROM public.workspace_members WHERE workspace_id = '22222222-2222-2222-2222-222222222222' AND user_id = 'a7173000-0000-0000-0000-000000000004';
 SELECT ok(public.assistant_claims_for('a7173000-0000-0000-0000-000000000004', '22222222-2222-2222-2222-222222222222') IS NULL,
   'Kim removed from Billboard: no claims');
+INSERT INTO public.slack_identities (workspace_id, team_id, slack_user_id, user_id, via, confirmed_at)
+VALUES ('11111111-1111-1111-1111-111111111111', 'T0ACME', 'U0BAN',  'a7173000-0000-0000-0000-00000000000a', 'admin', now()),
+       ('11111111-1111-1111-1111-111111111111', 'T0ACME', 'U0GONE', 'a7173000-0000-0000-0000-000000000009', 'admin', now());
+SELECT ok(public.assistant_claims_for('a7173000-0000-0000-0000-00000000000a', '11111111-1111-1111-1111-111111111111') IS NULL
+          AND public.assistant_claims_for('a7173000-0000-0000-0000-000000000009', '11111111-1111-1111-1111-111111111111') IS NULL,
+  'a banned account and a deleted account get no claims, though linked and active members');
+-- Suspending is the operator console's act (the service role); the company guard refuses it to anyone else.
+SELECT set_config('role', 'service_role', true);
+UPDATE public.workspaces SET deleted_at = now() WHERE id = '11111111-1111-1111-1111-111111111111';
+RESET ROLE;
+SELECT ok(public.assistant_claims_for('a7173000-0000-0000-0000-00000000000b', '11111111-1111-1111-1111-111111111111') IS NULL,
+  'a suspended company: no claims for anyone in it');
+SELECT set_config('role', 'service_role', true);
+UPDATE public.workspaces SET deleted_at = NULL WHERE id = '11111111-1111-1111-1111-111111111111';
+RESET ROLE;
 SELECT ok(public.assistant_claims_for(NULL, '11111111-1111-1111-1111-111111111111') IS NULL
           AND public.assistant_claims_for('a7173000-0000-0000-0000-000000000001', NULL) IS NULL,
   'no person or no company: no claims');
+
+-- ── D2. An admin's hand link (slack_identity_link) ──────────────────────────
+
+SELECT ok(
+  NOT has_function_privilege('authenticated', 'public.slack_identity_link(uuid, text, text, uuid, uuid)', 'EXECUTE')
+  AND NOT has_function_privilege('anon', 'public.slack_identity_link(uuid, text, text, uuid, uuid)', 'EXECUTE'),
+  'only the server links by hand (the admin is checked in slack-settings)');
+SELECT is(public.slack_identity_link('11111111-1111-1111-1111-111111111111', 'T0ACME', 'U0UNA', 'a7173000-0000-0000-0000-000000000005', NULL),
+  'linked', 'a new link by hand is confirmed at once');
+SELECT is(public.slack_identity_link('11111111-1111-1111-1111-111111111111', 'T0ACME', 'U0UNA', 'a7173000-0000-0000-0000-000000000007', NULL),
+  'already_linked', 'a Slack person already linked is not moved to another account');
+SELECT is(public.slack_identity_link('11111111-1111-1111-1111-111111111111', 'T0ACME', 'U0UNATWO', 'a7173000-0000-0000-0000-000000000005', NULL),
+  'already_linked', 'an account already linked does not take a second Slack person');
+INSERT INTO public.slack_identities (workspace_id, team_id, slack_user_id, user_id, via)
+VALUES ('11111111-1111-1111-1111-111111111111', 'T0ACME', 'U0RAE', 'a7173000-0000-0000-0000-00000000000e', 'email');
+SELECT public.slack_identity_link('11111111-1111-1111-1111-111111111111', 'T0ACME', 'U0RAE', 'a7173000-0000-0000-0000-00000000000e', NULL);
+SELECT is((SELECT CASE WHEN confirmed_at IS NOT NULL THEN 'confirmed' ELSE 'waiting' END FROM public.slack_identities WHERE slack_user_id = 'U0RAE'),
+  'confirmed', 'the same person''s waiting proposal is confirmed by the admin''s link');
 
 -- ── E. A person's own proposals ─────────────────────────────────────────────
 

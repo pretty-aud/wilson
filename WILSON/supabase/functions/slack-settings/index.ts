@@ -58,6 +58,7 @@ const SAY = {
   alreadyLinked: 'That Slack person or that WILSON account is already linked. Unlink first.',
   unknownChannel: 'WILSON is not in that channel. Invite WILSON to it in Slack, then press Sync.',
   readFailed: 'WILSON could not read its Slack settings just now. Nothing was changed.',
+  anotherWorkspace: 'The saved token now belongs to another Slack workspace. Save it again to connect that one.',
   writeFailed: 'WILSON could not save that just now. Nothing was half saved; try again.',
 } as const
 
@@ -74,7 +75,7 @@ const SLACK_WORDS: Record<SlackErrorCode, string> = {
   other: 'Slack refused the request.',
 }
 
-const BOT_TOKEN_RE = /^xoxb-[A-Za-z0-9-]{10,507}$/
+const BOT_TOKEN_RE = /^xoxb-[A-Za-z0-9-]{15,507}$/
 const SIGNING_SECRET_RE = /^[A-Za-z0-9]{20,128}$/
 
 type Ctx = AdminContext & { http: SlackHttp }
@@ -175,92 +176,84 @@ async function set(ctx: Ctx, body: Body): Promise<Response> {
   const got = await load(ctx)
   if (!got) return readFailed()
   const { conn, secrets } = got
-  const now = new Date().toISOString()
 
-  const patch: Record<string, unknown> = { workspace_id: ctx.workspaceId, updated_at: now, updated_by: ctx.callerId }
+  let team: { id: string; name: string; bot: string } | null = null
   if (token !== undefined) {
+    // Tested first; a token Slack refuses is not saved, and the saved connection is not stamped by it.
     let test: Record<string, unknown>
     try {
       test = await makeSlackApi(token, ctx.http).authTest()
     } catch (err) {
-      if (conn && err instanceof SlackCallError) await noteSlackOutcome(ctx.admin, ctx.workspaceId, err)
       return slackRefusal(err)
     }
-    const team = test.team_id, teamName = test.team, bot = test.user_id
-    if (typeof team !== 'string' || !TEAM_ID_RE.test(team) || typeof bot !== 'string' || !USER_ID_RE.test(bot)) {
+    const id = test.team_id, name = test.team, bot = test.user_id
+    if (typeof id !== 'string' || !TEAM_ID_RE.test(id) || typeof bot !== 'string' || !USER_ID_RE.test(bot)) {
       return slackRefusal(new SlackCallError('other', 'auth_test_shape'))
     }
     const { data: other, error: otherErr } = await ctx.admin.from('workspace_slack').select('workspace_id')
-      .eq('team_id', team).neq('workspace_id', ctx.workspaceId).maybeSingle()
+      .eq('team_id', id).neq('workspace_id', ctx.workspaceId).maybeSingle()
     if (otherErr) return readFailed()
     if (other) return reply({ error: 'other_company', detail: SAY.otherCompany }, 409)
-    Object.assign(patch, {
-      team_id: team, team_name: typeof teamName === 'string' && teamName ? teamName.slice(0, 200) : team,
-      bot_user_id: bot, last_ok_at: now, last_error_code: null, last_error_at: null,
-    })
-    if (conn?.team_id && conn.team_id !== team) {
-      // Another Slack workspace: what was learnt of the old one goes, and the switch is off until an admin turns it on.
-      Object.assign(patch, {
-        enabled: false, leads_channel_id: null, leads_open: null, leads_not_admins: null, leads_checked_at: null,
-        synced_at: null, last_delivery_at: null, last_refused_at: null,
-      })
-    }
+    team = { id, name: typeof name === 'string' && name ? name.slice(0, 200) : id, bot }
   } else if (!conn?.team_id || !secrets?.bot_token_ciphertext) {
     return notConnected()
   }
-  // A new signing secret starts the line afresh: the refusals were under the old one.
-  if (signing !== undefined) patch.last_refused_at = null
 
-  const sealed: Record<string, unknown> = { workspace_id: ctx.workspaceId, updated_at: now, updated_by: ctx.callerId }
+  let tokenSealed: string | null = null
+  let signingSealed: string | null = null
   try {
-    if (token !== undefined) Object.assign(sealed, { bot_token_ciphertext: await sealSlackSecret(token), bot_token_hint: slackSecretHint(token) })
-    if (signing !== undefined) Object.assign(sealed, { signing_secret_ciphertext: await sealSlackSecret(signing), signing_secret_hint: slackSecretHint(signing) })
+    if (token !== undefined) tokenSealed = await sealSlackSecret(token)
+    if (signing !== undefined) signingSealed = await sealSlackSecret(signing)
   } catch {
     return reply({ error: 'crypto_unavailable', detail: SAY.noCrypto }, 503)
   }
+  const tokenHint = token !== undefined ? slackSecretHint(token) : null
+  const signingHint = signing !== undefined ? slackSecretHint(signing) : null
 
-  const { error: connErr } = await ctx.admin.from('workspace_slack').upsert(patch, { onConflict: 'workspace_id' })
-  if (connErr) {
-    if ((connErr as { code?: string }).code === '23505') return reply({ error: 'other_company', detail: SAY.otherCompany }, 409)
+  // One transaction (slack_connection_save, 0162): never half saved.
+  const { data, error } = await ctx.admin.rpc('slack_connection_save', {
+    p_workspace: ctx.workspaceId, p_actor: ctx.callerId,
+    p_team_id: team?.id ?? null, p_team_name: team?.name ?? null, p_bot_user_id: team?.bot ?? null,
+    p_token_ciphertext: tokenSealed, p_token_hint: tokenHint,
+    p_signing_ciphertext: signingSealed, p_signing_hint: signingHint,
+  })
+  if (error) {
+    const code = (error as { code?: string }).code
+    if (code === '23505') return reply({ error: 'other_company', detail: SAY.otherCompany }, 409)
+    if (code === 'P0001') return notConnected()
     return writeFailed()
   }
-  if (token !== undefined && conn?.team_id && conn.team_id !== patch.team_id) {
-    await ctx.admin.from('slack_channels').delete().eq('workspace_id', ctx.workspaceId)
-  }
-  const { error: secretErr } = await ctx.admin.from('workspace_slack_secrets').upsert(sealed, { onConflict: 'workspace_id' })
-  if (secretErr) return writeFailed()
-
-  const after = await load(ctx)
+  const saved = (data ?? {}) as Record<string, unknown>
   await logAdminEvent(ctx, {
     code: 'WIL-4140',
     message: 'Slack secrets saved',
     context: {
-      ...(token !== undefined ? { bot_token_hint: sealed.bot_token_hint } : {}),
-      ...(signing !== undefined ? { signing_secret_hint: sealed.signing_secret_hint } : {}),
-      team_id: (patch.team_id ?? conn?.team_id) as string,
+      ...(tokenHint ? { bot_token_hint: tokenHint } : {}),
+      ...(signingHint ? { signing_secret_hint: signingHint } : {}),
+      team_id: (saved.team_id ?? conn?.team_id ?? null) as string | null,
     },
   })
+  const state = !saved.team_id || saved.has_token !== true || saved.has_signing !== true
+    ? 'not_connected'
+    : slackState({
+        team_id: saved.team_id as string, team_name: (saved.team_name ?? saved.team_id) as string,
+        last_delivery_at: (saved.last_delivery_at ?? null) as string | null,
+        last_refused_at: (saved.last_refused_at ?? null) as string | null,
+        last_error_code: (saved.last_error_code ?? null) as string | null,
+      } as SlackConnectionRow, { bot_token_ciphertext: 'x', signing_secret_ciphertext: 'x' } as SlackSecretsRow)
   return reply({
     ok: true,
-    state: after ? slackState(after.conn, after.secrets) : 'connected',
-    teamName: after?.conn?.team_name ?? null,
-    tokenHint: after?.secrets?.bot_token_hint ?? null,
-    signingSecretHint: after?.secrets?.signing_secret_hint ?? null,
+    state,
+    teamName: (saved.team_name ?? null) as string | null,
+    tokenHint: (saved.bot_token_hint ?? null) as string | null,
+    signingSecretHint: (saved.signing_secret_hint ?? null) as string | null,
   })
 }
 
 // ── clear ───────────────────────────────────────────────────────────────────
 async function clear(ctx: Ctx): Promise<Response> {
-  const { error: secretErr } = await ctx.admin.from('workspace_slack_secrets').delete().eq('workspace_id', ctx.workspaceId)
-  if (secretErr) return writeFailed()
-  const { error: connErr } = await ctx.admin.from('workspace_slack').update({
-    team_id: null, team_name: null, bot_user_id: null, enabled: false,
-    leads_channel_id: null, leads_open: null, leads_not_admins: null, leads_checked_at: null,
-    last_delivery_at: null, last_refused_at: null, last_error_code: null, last_error_at: null, last_ok_at: null,
-    synced_at: null, updated_at: new Date().toISOString(), updated_by: ctx.callerId,
-  }).eq('workspace_id', ctx.workspaceId)
-  if (connErr) return writeFailed()
-  await ctx.admin.from('slack_channels').delete().eq('workspace_id', ctx.workspaceId)
+  const { error } = await ctx.admin.rpc('slack_connection_clear', { p_workspace: ctx.workspaceId, p_actor: ctx.callerId })
+  if (error) return writeFailed()
   await logAdminEvent(ctx, { code: 'WIL-4141', message: 'Slack disconnected' })
   return reply({ ok: true })
 }
@@ -279,7 +272,7 @@ async function test(ctx: Ctx): Promise<Response> {
   if (r.team_id !== a.conn.team_id) {
     const err = new SlackCallError('other', 'another_workspace')
     await noteSlackOutcome(ctx.admin, ctx.workspaceId, err)
-    return reply({ error: 'slack_refused', code: 'other', detail: 'The saved token now belongs to another Slack workspace. Save it again to connect that one.' }, 502)
+    return reply({ error: 'slack_refused', code: 'other', detail: SAY.anotherWorkspace }, 502)
   }
   await noteSlackOutcome(ctx.admin, ctx.workspaceId, null)
   if (typeof r.team === 'string' && r.team) {
@@ -376,10 +369,13 @@ async function sync(ctx: Ctx): Promise<Response> {
     const links = await linksOf(ctx, teamId)
     if (!links) return readFailed()
     const linkedUsers = new Set([...links.values()].filter((l) => !l.declined_at).map((l) => l.user_id))
-    const asked = people
+    const askable = people
       .filter((p) => !links.has(p.id) && p.is_email_confirmed === true)
       .map((p) => ({ slack: p.id, email: (p.profile as { email?: unknown } | undefined)?.email }))
       .filter((p): p is { slack: string; email: string } => typeof p.email === 'string' && p.email !== '')
+    // slack_match_members takes at most 2,000 a call: the rest wait for the next sync, and `cut` says so.
+    const asked = askable.slice(0, PEOPLE_MAX)
+    cut = cut || askable.length > asked.length
     let proposed = 0
     if (asked.length) {
       const { data, error } = await ctx.admin.rpc('slack_match_members', { p_workspace: ctx.workspaceId, p_people: asked })
@@ -415,8 +411,13 @@ async function sync(ctx: Ctx): Promise<Response> {
       }
     }
     await ctx.admin.from('workspace_slack').update({
-      ...leadsPatch, synced_at: now, last_ok_at: now, last_error_code: null, last_error_at: null,
+      synced_at: now, last_ok_at: now, last_error_code: null, last_error_at: null,
     }).eq('workspace_id', ctx.workspaceId)
+    // The verdict belongs to the channel it checked: if an admin chose another one meanwhile, it is not written.
+    if (conn.leads_channel_id && Object.keys(leadsPatch).length) {
+      await ctx.admin.from('workspace_slack').update(leadsPatch)
+        .eq('workspace_id', ctx.workspaceId).eq('leads_channel_id', conn.leads_channel_id)
+    }
     return reply({ ok: true, channels: channels.length, proposed, linked, waiting, notMatched, syncedAt: now, cut })
   } catch (err) {
     if (err instanceof SlackCallError) {
@@ -485,21 +486,11 @@ async function link(ctx: Ctx, body: Body): Promise<Response> {
   if (!isFullMember(person, teamId) || person?.id !== slackUserId) {
     return reply({ error: 'not_full_member', detail: SAY.notFullMember }, 409)
   }
-  for (const [column, value] of [['slack_user_id', slackUserId], ['user_id', userId]] as const) {
-    const { data, error } = await ctx.admin.from('slack_identities').select('slack_user_id')
-      .eq('workspace_id', ctx.workspaceId).eq('team_id', teamId).eq(column, value).is('declined_at', null)
-    if (error) return readFailed()
-    if (Array.isArray(data) && data.length) return reply({ error: 'already_linked', detail: SAY.alreadyLinked }, 409)
-  }
-  const now = new Date().toISOString()
-  const { error } = await ctx.admin.from('slack_identities').upsert({
-    workspace_id: ctx.workspaceId, team_id: teamId, slack_user_id: slackUserId, user_id: userId, via: 'admin',
-    proposed_at: now, confirmed_at: now, declined_at: null, linked_by: ctx.callerId,
-  }, { onConflict: 'workspace_id,team_id,slack_user_id' })
-  if (error) {
-    if ((error as { code?: string }).code === '23505') return reply({ error: 'already_linked', detail: SAY.alreadyLinked }, 409)
-    return writeFailed()
-  }
+  const { data: outcome, error } = await ctx.admin.rpc('slack_identity_link', {
+    p_workspace: ctx.workspaceId, p_team: teamId, p_slack_user_id: slackUserId, p_user: userId, p_actor: ctx.callerId,
+  })
+  if (error) return writeFailed()
+  if (outcome !== 'linked') return reply({ error: 'already_linked', detail: SAY.alreadyLinked }, 409)
   await logAdminEvent(ctx, { code: 'WIL-4143', message: 'Slack person linked by an admin', context: { slack_user_id: slackUserId, user_id: userId } })
   return reply({ ok: true })
 }
@@ -511,7 +502,8 @@ async function unlink(ctx: Ctx, body: Body): Promise<Response> {
   if (!got) return readFailed()
   if (!got.conn?.team_id) return reply({ ok: true, removed: false })
   const { data, error } = await ctx.admin.from('slack_identities').delete()
-    .eq('workspace_id', ctx.workspaceId).eq('team_id', got.conn.team_id).eq('slack_user_id', slackUserId).select('slack_user_id')
+    .eq('workspace_id', ctx.workspaceId).eq('team_id', got.conn.team_id).eq('slack_user_id', slackUserId)
+    .is('declined_at', null).select('slack_user_id')
   if (error) return writeFailed()
   const removed = Array.isArray(data) && data.length > 0
   if (removed) await logAdminEvent(ctx, { code: 'WIL-4144', message: 'Slack person unlinked by an admin', context: { slack_user_id: slackUserId } })

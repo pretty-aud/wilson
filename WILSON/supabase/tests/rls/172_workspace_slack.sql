@@ -12,6 +12,9 @@
 -- D. slack_note_delivery: the card's stamps. Same kind again within a minute
 --    writes nothing (a flood of forged requests must not hold the row); a
 --    change of kind is written at once; the server's alone.
+-- F. slack_connection_save and slack_connection_clear: one transaction each;
+--    a change of Slack workspace forgets the old one; a signing secret alone
+--    needs a token; another company's Slack workspace is refused.
 -- (Mid-file person changes de-authenticate with a claims reset and RESET ROLE:
 -- the tests schema is the runner's, not callable as authenticated.)
 -- E. Planted controls, last: with a SELECT grant and an open policy the
@@ -20,7 +23,7 @@
 -- =============================================================================
 
 BEGIN;
-SELECT plan(29);
+SELECT plan(40);
 
 SELECT * FROM tests.rls_setup();
 
@@ -28,7 +31,7 @@ INSERT INTO public.workspace_slack (workspace_id, team_id, team_name, bot_user_i
 VALUES ('11111111-1111-1111-1111-111111111111', 'T0ACME', 'Acme Studio', 'U0WILSON', true);
 INSERT INTO public.workspace_slack_secrets (workspace_id, bot_token_ciphertext, bot_token_hint,
                                             signing_secret_ciphertext, signing_secret_hint)
-VALUES ('11111111-1111-1111-1111-111111111111', repeat('c', 40), 'a1b2', repeat('d', 40), '9f2c');
+VALUES ('11111111-1111-1111-1111-111111111111', repeat('c', 64), 'a1b2', repeat('d', 64), '9f2c');
 
 -- ── A. Server only ──────────────────────────────────────────────────────────
 
@@ -85,11 +88,17 @@ SELECT lives_ok(
   $$INSERT INTO public.workspace_slack (workspace_id) VALUES ('22222222-2222-2222-2222-222222222222')$$,
   'a company with no Slack workspace yet may have a row (several such rows never clash)');
 SELECT throws_ok(
-  $$INSERT INTO public.workspace_slack_secrets (workspace_id, bot_token_ciphertext) VALUES ('22222222-2222-2222-2222-222222222222', repeat('c', 40))$$,
+  $$INSERT INTO public.workspace_slack_secrets (workspace_id, bot_token_ciphertext) VALUES ('22222222-2222-2222-2222-222222222222', repeat('c', 64))$$,
   '23514'::char(5), NULL, 'a sealed token without its hint is refused');
 SELECT throws_ok(
-  $$INSERT INTO public.workspace_slack_secrets (workspace_id, signing_secret_ciphertext, signing_secret_hint) VALUES ('22222222-2222-2222-2222-222222222222', repeat('d', 40), repeat('h', 13))$$,
-  '23514'::char(5), NULL, 'a 13-character hint is refused: a hint that long is leakage');
+  $$INSERT INTO public.workspace_slack_secrets (workspace_id, signing_secret_ciphertext, signing_secret_hint) VALUES ('22222222-2222-2222-2222-222222222222', repeat('d', 64), 'abcde')$$,
+  '23514'::char(5), NULL, 'a 5-character hint is refused: the hint is the last four, no more');
+SELECT throws_ok(
+  $$INSERT INTO public.workspace_slack_secrets (workspace_id, bot_token_ciphertext, bot_token_hint) VALUES ('22222222-2222-2222-2222-222222222222', 'xoxb-plain-bot-token-made-up-for-this-test-only-not-sealed', '2345')$$,
+  '23514'::char(5), NULL, 'a plain bot token is refused: it is not an envelope');
+SELECT throws_ok(
+  $$INSERT INTO public.workspace_slack_secrets (workspace_id, signing_secret_ciphertext, signing_secret_hint) VALUES ('22222222-2222-2222-2222-222222222222', '8f742231b10e8888abcd99eeefff85a5', '85a5')$$,
+  '23514'::char(5), NULL, 'a plain signing secret is refused: too short to be an envelope');
 SELECT throws_ok(
   $$INSERT INTO public.workspace_slack_secrets (workspace_id, bot_token_ciphertext, bot_token_hint) VALUES ('22222222-2222-2222-2222-222222222222', 'xoxb-short', 'hort')$$,
   '23514'::char(5), NULL, 'a value too short to be an envelope is refused');
@@ -99,7 +108,7 @@ SELECT throws_ok(
 INSERT INTO public.workspaces (id, name, slug) VALUES ('a7172000-0000-0000-0000-000000000001', 'Zenith Throwaway', 'zenith-throwaway-172');
 INSERT INTO public.workspace_slack (workspace_id, team_id) VALUES ('a7172000-0000-0000-0000-000000000001', 'T0ZENITH');
 INSERT INTO public.workspace_slack_secrets (workspace_id, bot_token_ciphertext, bot_token_hint)
-VALUES ('a7172000-0000-0000-0000-000000000001', repeat('z', 40), 'zz12');
+VALUES ('a7172000-0000-0000-0000-000000000001', repeat('z', 64), 'zz12');
 DELETE FROM public.workspaces WHERE id = 'a7172000-0000-0000-0000-000000000001';
 SELECT is(
   (SELECT count(*)::int FROM public.workspace_slack WHERE workspace_id = 'a7172000-0000-0000-0000-000000000001')
@@ -130,11 +139,11 @@ SELECT public.slack_note_delivery('11111111-1111-1111-1111-111111111111', true);
 SELECT is((SELECT last_delivery_at FROM public.workspace_slack WHERE workspace_id = '11111111-1111-1111-1111-111111111111'),
   now(), 'a right delivery after the minute is stamped again');
 
-UPDATE public.workspace_slack SET last_delivery_at = now() - interval '40 seconds', last_refused_at = NULL
+UPDATE public.workspace_slack SET last_delivery_at = now() - interval '40 seconds', last_refused_at = now() - interval '50 seconds'
  WHERE workspace_id = '11111111-1111-1111-1111-111111111111';
 SELECT public.slack_note_delivery('11111111-1111-1111-1111-111111111111', false);
 SELECT is((SELECT last_refused_at FROM public.workspace_slack WHERE workspace_id = '11111111-1111-1111-1111-111111111111'),
-  now(), 'a refused delivery is stamped at once, though a right one came 40 seconds before');
+  now(), 'a refusal after a right delivery is stamped at once, though the last refusal was within the minute');
 SELECT is((SELECT last_delivery_at FROM public.workspace_slack WHERE workspace_id = '11111111-1111-1111-1111-111111111111'),
   now() - interval '40 seconds', 'and the right one''s stamp is left as it was');
 
@@ -157,6 +166,46 @@ SELECT ok(
   (SELECT last_refused_at FROM public.workspace_slack WHERE workspace_id = '11111111-1111-1111-1111-111111111111')
     = now() - interval '10 seconds',
   'and another company''s refusal touched nothing here');
+
+-- ── F. The admin's save and disconnect, each one transaction ────────────────
+
+SELECT ok(
+  NOT has_function_privilege('authenticated', 'public.slack_connection_save(uuid, uuid, text, text, text, text, text, text, text)', 'EXECUTE')
+  AND NOT has_function_privilege('anon', 'public.slack_connection_save(uuid, uuid, text, text, text, text, text, text, text)', 'EXECUTE')
+  AND NOT has_function_privilege('authenticated', 'public.slack_connection_clear(uuid, uuid)', 'EXECUTE')
+  AND NOT has_function_privilege('anon', 'public.slack_connection_clear(uuid, uuid)', 'EXECUTE'),
+  'the save and the disconnect are the server''s alone');
+INSERT INTO public.workspaces (id, name, slug) VALUES ('a7172000-0000-0000-0000-000000000002', 'Zenith Save', 'zenith-save-172');
+SELECT throws_ok(
+  $$SELECT public.slack_connection_save('a7172000-0000-0000-0000-000000000002', NULL, NULL, NULL, NULL, NULL, NULL, repeat('s', 64), 'ssss')$$,
+  'P0001'::char(5), NULL, 'a signing secret alone, with no token saved, is refused (not_connected)');
+SELECT is(
+  (SELECT (r ->> 'has_token') || (r ->> 'has_signing') || (r ->> 'team_name')
+     FROM public.slack_connection_save('a7172000-0000-0000-0000-000000000002', NULL, 'T0ZENITH', 'Zenith', 'U0BOTZ', repeat('t', 64), 'tttt', repeat('s', 64), 'ssss') r),
+  'truetrueZenith', 'a first save writes the connection and both secrets together');
+SELECT throws_ok(
+  $$SELECT public.slack_connection_save('a7172000-0000-0000-0000-000000000002', NULL, 'T0ACME', 'Acme', 'U0BOTZ', repeat('t', 64), 'tttt', NULL, NULL)$$,
+  '23505'::char(5), NULL, 'a Slack workspace already another company''s is refused, and nothing changes');
+SELECT is((SELECT team_id FROM public.workspace_slack WHERE workspace_id = 'a7172000-0000-0000-0000-000000000002'), 'T0ZENITH',
+  'the refused save left the connection as it was');
+UPDATE public.workspace_slack SET enabled = true, leads_channel_id = 'G0ZENLEADS', last_refused_at = now()
+ WHERE workspace_id = 'a7172000-0000-0000-0000-000000000002';
+INSERT INTO public.slack_channels (workspace_id, slack_channel_id, name) VALUES ('a7172000-0000-0000-0000-000000000002', 'G0ZENLEADS', 'leads');
+SELECT is(
+  (SELECT r ->> 'has_signing' FROM public.slack_connection_save('a7172000-0000-0000-0000-000000000002', NULL, 'T0ZENNEW', 'Zenith New', 'U0BOTZ', repeat('u', 64), 'uuuu', NULL, NULL) r),
+  'false', 'a token of another Slack workspace, alone: the old app''s signing secret goes with the old workspace');
+SELECT ok(
+  (SELECT NOT enabled AND leads_channel_id IS NULL AND last_refused_at IS NULL FROM public.workspace_slack WHERE workspace_id = 'a7172000-0000-0000-0000-000000000002')
+  AND NOT EXISTS (SELECT 1 FROM public.slack_channels WHERE workspace_id = 'a7172000-0000-0000-0000-000000000002'),
+  'and the switch, the leads channel, the stamps and the synced channels of the old workspace are gone');
+SELECT is(
+  (SELECT r ->> 'bot_token_hint' FROM public.slack_connection_save('a7172000-0000-0000-0000-000000000002', NULL, NULL, NULL, NULL, NULL, NULL, repeat('v', 64), 'vvvv') r),
+  'uuuu', 'then a signing secret alone keeps the token');
+SELECT public.slack_connection_clear('a7172000-0000-0000-0000-000000000002', NULL);
+SELECT ok(
+  NOT EXISTS (SELECT 1 FROM public.workspace_slack_secrets WHERE workspace_id = 'a7172000-0000-0000-0000-000000000002')
+  AND (SELECT team_id IS NULL AND NOT enabled FROM public.workspace_slack WHERE workspace_id = 'a7172000-0000-0000-0000-000000000002'),
+  'the disconnect: both secrets gone, the connection emptied, the switch off');
 
 -- ── E. Planted controls (last: they rewrite what A and D probe) ─────────────
 

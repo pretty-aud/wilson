@@ -39,6 +39,10 @@
 --       email is theirs (none, several, or a synthesized address: left out).
 --   slack_event_claim(workspace, event id)  service only. True the first time.
 --   slack_note_delivery(workspace, ok)      service only. The card's stamps.
+--   slack_connection_save / _clear          service only. The admin's save and
+--       disconnect, each one transaction (never half saved).
+--   slack_identity_link                     service only. An admin's hand link,
+--       decided in one transaction.
 --   slack_identity_mine()                   a person: their own proposals.
 --   slack_identity_answer(slack user, yes)  a person: confirm or decline
 --       their own proposal.
@@ -110,10 +114,15 @@ CREATE TABLE IF NOT EXISTS public.workspace_slack_secrets (
   workspace_id               uuid PRIMARY KEY REFERENCES public.workspaces(id) ON DELETE CASCADE,
   -- Envelopes (base64, or v<n>. and base64), never the values. 4096 is the
   -- 0028 sanity cap, not a format check.
-  bot_token_ciphertext       text CHECK (char_length(bot_token_ciphertext) BETWEEN 16 AND 4096),
-  bot_token_hint             text CHECK (char_length(bot_token_hint) BETWEEN 1 AND 12),
-  signing_secret_ciphertext  text CHECK (char_length(signing_secret_ciphertext) BETWEEN 16 AND 4096),
-  signing_secret_hint        text CHECK (char_length(signing_secret_hint) BETWEEN 1 AND 12),
+  -- An envelope's shape: base64, or v<n>. and base64, and long enough to hold
+  -- an IV, a tag and a secret of at least 20 characters. A plain bot token
+  -- (xoxb-, with dashes) or a plain signing secret (32 hex) cannot pass.
+  bot_token_ciphertext       text CHECK (bot_token_ciphertext ~ '^(v[2-9]\.)?[A-Za-z0-9+/]+={0,2}$'
+                                         AND char_length(bot_token_ciphertext) BETWEEN 60 AND 4096),
+  bot_token_hint             text CHECK (char_length(bot_token_hint) BETWEEN 1 AND 4),
+  signing_secret_ciphertext  text CHECK (signing_secret_ciphertext ~ '^(v[2-9]\.)?[A-Za-z0-9+/]+={0,2}$'
+                                         AND char_length(signing_secret_ciphertext) BETWEEN 60 AND 4096),
+  signing_secret_hint        text CHECK (char_length(signing_secret_hint) BETWEEN 1 AND 4),
   created_at                 timestamptz NOT NULL DEFAULT now(),
   updated_at                 timestamptz NOT NULL DEFAULT now(),
   updated_by                 uuid,
@@ -216,10 +225,11 @@ COMMENT ON TABLE public.slack_channels IS
 -- ── 6. Functions ─────────────────────────────────────────────────────────────
 
 -- The claims a Slack turn runs under, made at the moment of the turn and never
--- stored. NULL unless the company's Slack is switched on and the person holds
--- a CONFIRMED link to its connected Slack workspace (a proposal, a declined
--- link or a link to a Slack workspace the company has since left gives
--- nothing). Then WILSON's own hook decides the claims, exactly as at a
+-- stored. NULL unless the company's Slack is switched on, the company is not
+-- suspended, the person's account can sign in (not deleted, not banned), and
+-- the person holds a CONFIRMED link to its connected Slack workspace (a
+-- proposal, a declined link or a link to a Slack workspace the company has
+-- since left gives nothing). Then WILSON's own hook decides the claims, exactly as at a
 -- sign-in, with the company asked for as the active one: it reads the LIVE
 -- membership rows, so a removed or deactivated person makes it pick another
 -- company (or none) and this answers NULL, and a demoted admin's role is the
@@ -243,6 +253,10 @@ BEGIN
       FROM public.slack_identities i
       JOIN public.workspace_slack s
         ON s.workspace_id = i.workspace_id AND s.team_id = i.team_id
+      JOIN public.workspaces w
+        ON w.id = i.workspace_id AND w.deleted_at IS NULL
+      JOIN auth.users u
+        ON u.id = i.user_id AND u.deleted_at IS NULL AND (u.banned_until IS NULL OR u.banned_until <= now())
      WHERE i.workspace_id = p_workspace
        AND i.user_id = p_user
        AND i.confirmed_at IS NOT NULL
@@ -305,6 +319,9 @@ BEGIN
       FROM jsonb_to_recordset(p_people) AS x(slack text, email text)
      WHERE x.slack ~ '^[UW][A-Z0-9]{2,30}$'
        AND lower(btrim(x.email)) ~ '^[^@[:space:]]+@[^@[:space:]]+$'
+       -- Addresses WILSON synthesizes for accounts made without one: the list in
+       -- operator-workspaces (SYNTHESIZED_SUFFIXES); a test keeps the two equal.
+       AND right(lower(btrim(x.email)), char_length('@wilson.invalid')) <> '@wilson.invalid'
        AND right(lower(btrim(x.email)), char_length('@mail.petalstudios.co')) <> '@mail.petalstudios.co'
   ), members AS (
     SELECT wm.user_id AS uid, lower(btrim(u.email)) AS email
@@ -316,11 +333,17 @@ BEGIN
        AND u.deleted_at IS NULL
        AND (u.banned_until IS NULL OR u.banned_until <= now())
   )
-  SELECT a.slack_user_id, (array_agg(m.uid))[1]
-    FROM asked a
-    JOIN members m ON m.email = a.email
-   GROUP BY a.slack_user_id
-  HAVING count(DISTINCT m.uid) = 1;
+  , pairs AS (
+    SELECT a.slack_user_id, (array_agg(m.uid))[1] AS uid
+      FROM asked a
+      JOIN members m ON m.email = a.email
+     GROUP BY a.slack_user_id
+    HAVING count(DISTINCT m.uid) = 1
+  )
+  -- One member, one Slack person: a member two Slack people match is left out.
+  SELECT p.slack_user_id, p.uid
+    FROM pairs p
+   WHERE (SELECT count(*) FROM pairs q WHERE q.uid = p.uid) = 1;
 END;
 $$;
 
@@ -446,6 +469,164 @@ $$;
 REVOKE ALL ON FUNCTION public.slack_identity_answer(text, boolean) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.slack_identity_answer(text, boolean) TO authenticated, service_role;
 
+-- The admin's save, in ONE transaction (slack-settings `set`): never half
+-- saved. With a token (p_team_id set, already tested with Slack by the
+-- caller): the connection names that Slack workspace; a change of Slack
+-- workspace forgets what was learnt of the old one (switch off, leads
+-- channel, stamps, the synced channels) and its signing secret too, unless a
+-- new one comes in the same save. A Slack workspace already another
+-- company's is refused by team_id's UNIQUE (23505). Without a token: the
+-- signing secret alone, refused ('not_connected', P0001) when no token is
+-- saved; a new signing secret starts the line afresh (last_refused_at NULL).
+-- Answers what the card needs, so the caller never re-reads.
+CREATE OR REPLACE FUNCTION public.slack_connection_save(
+  p_workspace uuid, p_actor uuid,
+  p_team_id text, p_team_name text, p_bot_user_id text,
+  p_token_ciphertext text, p_token_hint text,
+  p_signing_ciphertext text, p_signing_hint text
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+VOLATILE
+SET search_path = public
+AS $$
+DECLARE
+  v_old   public.workspace_slack%ROWTYPE;
+  v_moved boolean := false;
+  v_row   public.workspace_slack%ROWTYPE;
+  v_sec   public.workspace_slack_secrets%ROWTYPE;
+BEGIN
+  SELECT * INTO v_old FROM public.workspace_slack WHERE workspace_id = p_workspace FOR UPDATE;
+  IF p_token_ciphertext IS NOT NULL THEN
+    v_moved := v_old.team_id IS NOT NULL AND v_old.team_id IS DISTINCT FROM p_team_id;
+    INSERT INTO public.workspace_slack AS s (workspace_id, team_id, team_name, bot_user_id, last_ok_at, updated_at, updated_by)
+    VALUES (p_workspace, p_team_id, p_team_name, p_bot_user_id, now(), now(), p_actor)
+    ON CONFLICT (workspace_id) DO UPDATE SET
+      team_id = EXCLUDED.team_id, team_name = EXCLUDED.team_name, bot_user_id = EXCLUDED.bot_user_id,
+      last_ok_at = now(), last_error_code = NULL, last_error_at = NULL,
+      updated_at = now(), updated_by = p_actor,
+      enabled          = CASE WHEN v_moved THEN false ELSE s.enabled END,
+      leads_channel_id = CASE WHEN v_moved THEN NULL ELSE s.leads_channel_id END,
+      leads_open       = CASE WHEN v_moved THEN NULL ELSE s.leads_open END,
+      leads_not_admins = CASE WHEN v_moved THEN NULL ELSE s.leads_not_admins END,
+      leads_checked_at = CASE WHEN v_moved THEN NULL ELSE s.leads_checked_at END,
+      synced_at        = CASE WHEN v_moved THEN NULL ELSE s.synced_at END,
+      last_delivery_at = CASE WHEN v_moved THEN NULL ELSE s.last_delivery_at END,
+      last_refused_at  = CASE WHEN v_moved OR p_signing_ciphertext IS NOT NULL THEN NULL ELSE s.last_refused_at END;
+    INSERT INTO public.workspace_slack_secrets AS k (workspace_id, bot_token_ciphertext, bot_token_hint,
+                                                     signing_secret_ciphertext, signing_secret_hint, updated_at, updated_by)
+    VALUES (p_workspace, p_token_ciphertext, p_token_hint, p_signing_ciphertext, p_signing_hint, now(), p_actor)
+    ON CONFLICT (workspace_id) DO UPDATE SET
+      bot_token_ciphertext = EXCLUDED.bot_token_ciphertext, bot_token_hint = EXCLUDED.bot_token_hint,
+      signing_secret_ciphertext = CASE WHEN p_signing_ciphertext IS NOT NULL THEN EXCLUDED.signing_secret_ciphertext
+                                       WHEN v_moved THEN NULL ELSE k.signing_secret_ciphertext END,
+      signing_secret_hint       = CASE WHEN p_signing_ciphertext IS NOT NULL THEN EXCLUDED.signing_secret_hint
+                                       WHEN v_moved THEN NULL ELSE k.signing_secret_hint END,
+      updated_at = now(), updated_by = p_actor;
+    IF v_moved THEN
+      DELETE FROM public.slack_channels WHERE workspace_id = p_workspace;
+    END IF;
+  ELSE
+    IF p_signing_ciphertext IS NULL THEN
+      RAISE EXCEPTION 'nothing to save' USING ERRCODE = '22023';
+    END IF;
+    SELECT * INTO v_sec FROM public.workspace_slack_secrets WHERE workspace_id = p_workspace FOR UPDATE;
+    IF v_old.team_id IS NULL OR v_sec.bot_token_ciphertext IS NULL THEN
+      RAISE EXCEPTION 'not_connected' USING ERRCODE = 'P0001';
+    END IF;
+    UPDATE public.workspace_slack_secrets
+       SET signing_secret_ciphertext = p_signing_ciphertext, signing_secret_hint = p_signing_hint,
+           updated_at = now(), updated_by = p_actor
+     WHERE workspace_id = p_workspace;
+    UPDATE public.workspace_slack
+       SET last_refused_at = NULL, updated_at = now(), updated_by = p_actor
+     WHERE workspace_id = p_workspace;
+  END IF;
+  SELECT * INTO v_row FROM public.workspace_slack WHERE workspace_id = p_workspace;
+  SELECT * INTO v_sec FROM public.workspace_slack_secrets WHERE workspace_id = p_workspace;
+  RETURN jsonb_build_object(
+    'team_id', v_row.team_id, 'team_name', v_row.team_name, 'moved', v_moved,
+    'bot_token_hint', v_sec.bot_token_hint, 'signing_secret_hint', v_sec.signing_secret_hint,
+    'has_token', v_sec.bot_token_ciphertext IS NOT NULL, 'has_signing', v_sec.signing_secret_ciphertext IS NOT NULL,
+    'last_delivery_at', v_row.last_delivery_at, 'last_refused_at', v_row.last_refused_at,
+    'last_error_code', v_row.last_error_code);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.slack_connection_save(uuid, uuid, text, text, text, text, text, text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.slack_connection_save(uuid, uuid, text, text, text, text, text, text, text) TO service_role;
+
+-- The admin's disconnect (slack-settings `clear`), in ONE transaction: both
+-- secrets gone, the connection's facts emptied, the switch off, the synced
+-- channels gone. People's links and channels' links are kept.
+CREATE OR REPLACE FUNCTION public.slack_connection_clear(p_workspace uuid, p_actor uuid)
+RETURNS void
+LANGUAGE sql
+VOLATILE
+SET search_path = public
+AS $$
+  DELETE FROM public.workspace_slack_secrets WHERE workspace_id = p_workspace;
+  UPDATE public.workspace_slack
+     SET team_id = NULL, team_name = NULL, bot_user_id = NULL, enabled = false,
+         leads_channel_id = NULL, leads_open = NULL, leads_not_admins = NULL, leads_checked_at = NULL,
+         last_delivery_at = NULL, last_refused_at = NULL, last_error_code = NULL, last_error_at = NULL,
+         last_ok_at = NULL, synced_at = NULL, updated_at = now(), updated_by = p_actor
+   WHERE workspace_id = p_workspace;
+  DELETE FROM public.slack_channels WHERE workspace_id = p_workspace;
+$$;
+
+REVOKE ALL ON FUNCTION public.slack_connection_clear(uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.slack_connection_clear(uuid, uuid) TO service_role;
+
+-- An admin links a Slack person by hand (slack-settings `link`), in ONE
+-- statement's worth of decisions, so two admins at once cannot both win.
+-- 'linked': a new confirmed link, a declined row replaced, or the same
+-- person's waiting proposal confirmed. 'already_linked': the Slack person or
+-- the WILSON account already holds another live (not declined) link.
+CREATE OR REPLACE FUNCTION public.slack_identity_link(
+  p_workspace uuid, p_team text, p_slack_user_id text, p_user uuid, p_actor uuid
+)
+RETURNS text
+LANGUAGE plpgsql
+VOLATILE
+SET search_path = public
+AS $$
+DECLARE
+  v_row public.slack_identities%ROWTYPE;
+BEGIN
+  SELECT * INTO v_row FROM public.slack_identities
+   WHERE workspace_id = p_workspace AND team_id = p_team AND slack_user_id = p_slack_user_id
+   FOR UPDATE;
+  IF FOUND AND v_row.declined_at IS NULL THEN
+    IF v_row.user_id = p_user AND v_row.confirmed_at IS NULL THEN
+      UPDATE public.slack_identities SET confirmed_at = now(), linked_by = p_actor
+       WHERE workspace_id = p_workspace AND team_id = p_team AND slack_user_id = p_slack_user_id;
+      RETURN 'linked';
+    END IF;
+    RETURN 'already_linked';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.slack_identities
+              WHERE workspace_id = p_workspace AND team_id = p_team AND user_id = p_user
+                AND declined_at IS NULL AND slack_user_id <> p_slack_user_id) THEN
+    RETURN 'already_linked';
+  END IF;
+  IF FOUND THEN
+    UPDATE public.slack_identities
+       SET user_id = p_user, via = 'admin', proposed_at = now(), confirmed_at = now(), declined_at = NULL, linked_by = p_actor
+     WHERE workspace_id = p_workspace AND team_id = p_team AND slack_user_id = p_slack_user_id;
+  ELSE
+    INSERT INTO public.slack_identities (workspace_id, team_id, slack_user_id, user_id, via, confirmed_at, linked_by)
+    VALUES (p_workspace, p_team, p_slack_user_id, p_user, 'admin', now(), p_actor);
+  END IF;
+  RETURN 'linked';
+EXCEPTION WHEN unique_violation THEN
+  RETURN 'already_linked';
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.slack_identity_link(uuid, text, text, uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.slack_identity_link(uuid, text, text, uuid, uuid) TO service_role;
+
 -- ── 7. Post-conditions ───────────────────────────────────────────────────────
 DO $post$
 DECLARE
@@ -494,6 +675,9 @@ BEGIN
      OR has_function_privilege('authenticated', 'public.slack_event_claim(uuid, text)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.slack_note_delivery(uuid, boolean)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.slack_identity_mine()', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.slack_connection_save(uuid, uuid, text, text, text, text, text, text, text)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.slack_connection_clear(uuid, uuid)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.slack_identity_link(uuid, text, text, uuid, uuid)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.slack_identity_answer(text, boolean)', 'EXECUTE') THEN
     RAISE EXCEPTION '0162 post-condition: a Slack function is executable by a role that must not call it';
   END IF;

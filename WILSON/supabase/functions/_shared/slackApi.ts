@@ -55,7 +55,7 @@ export class SlackCallError extends Error {
 
 /** True only when this environment's owner has switched Slack on. Read at every call. */
 export function slackLive(): boolean {
-  return readEnv(SLACK_LIVE_ENV).trim() === '1'
+  return readEnv(SLACK_LIVE_ENV) === '1'
 }
 
 /** The real transport: refuses unless switched on, asks one address, follows no redirect. */

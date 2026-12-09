@@ -70,7 +70,8 @@ function applyFilters(rows, filters) {
 export function tableOf(rows, { key = null } = {}) {
   return (q) => {
     if (q.op === 'select') {
-      const hit = applyFilters(rows, q.filters)
+      const hit = applyFilters(rows, q.filters).map((r) => ({ ...r }))
+      if (q.terminal === 'maybeSingle' && hit.length > 1) return { data: null, error: { code: 'PGRST116', message: 'more than one row' } }
       return { data: q.terminal ? (hit[0] ?? null) : hit, error: null }
     }
     const values = Array.isArray(q.values) ? q.values : [q.values]
@@ -184,6 +185,55 @@ export function acmeWorld({
     if (claimsError) return { data: null, error: { message: 'down' } }
     const c = claims?.[a.p_user] ?? null
     return { data: c }
+  })
+  w.rpc('slack_connection_save', (a) => {
+    state.rpcs.push({ name: 'slack_connection_save', args: a })
+    let row = state.conn.find((r) => r.workspace_id === a.p_workspace)
+    let sec = state.secrets.find((r) => r.workspace_id === a.p_workspace)
+    let moved = false
+    if (a.p_token_ciphertext) {
+      if (state.conn.some((r) => r.team_id === a.p_team_id && r.workspace_id !== a.p_workspace)) return { data: null, error: { code: '23505', message: 'duplicate key' } }
+      moved = !!row?.team_id && row.team_id !== a.p_team_id
+      if (!row) { row = { workspace_id: a.p_workspace, enabled: false }; state.conn.push(row) }
+      Object.assign(row, { team_id: a.p_team_id, team_name: a.p_team_name, bot_user_id: a.p_bot_user_id, last_ok_at: 'now', last_error_code: null, last_error_at: null })
+      if (moved) Object.assign(row, { enabled: false, leads_channel_id: null, leads_open: null, leads_not_admins: null, leads_checked_at: null, synced_at: null, last_delivery_at: null, last_refused_at: null })
+      if (a.p_signing_ciphertext) row.last_refused_at = null
+      if (!sec) { sec = { workspace_id: a.p_workspace }; state.secrets.push(sec) }
+      Object.assign(sec, { bot_token_ciphertext: a.p_token_ciphertext, bot_token_hint: a.p_token_hint })
+      if (a.p_signing_ciphertext) Object.assign(sec, { signing_secret_ciphertext: a.p_signing_ciphertext, signing_secret_hint: a.p_signing_hint })
+      else if (moved) Object.assign(sec, { signing_secret_ciphertext: null, signing_secret_hint: null })
+      if (moved) state.channels.splice(0, state.channels.length, ...state.channels.filter((c) => c.workspace_id !== a.p_workspace))
+    } else {
+      if (!row?.team_id || !sec?.bot_token_ciphertext) return { data: null, error: { code: 'P0001', message: 'not_connected' } }
+      Object.assign(sec, { signing_secret_ciphertext: a.p_signing_ciphertext, signing_secret_hint: a.p_signing_hint })
+      row.last_refused_at = null
+    }
+    return { data: {
+      team_id: row.team_id, team_name: row.team_name, moved, bot_token_hint: sec.bot_token_hint ?? null,
+      signing_secret_hint: sec.signing_secret_hint ?? null, has_token: !!sec.bot_token_ciphertext, has_signing: !!sec.signing_secret_ciphertext,
+      last_delivery_at: row.last_delivery_at ?? null, last_refused_at: row.last_refused_at ?? null, last_error_code: row.last_error_code ?? null,
+    } }
+  })
+  w.rpc('slack_connection_clear', (a) => {
+    state.rpcs.push({ name: 'slack_connection_clear', args: a })
+    state.secrets.splice(0, state.secrets.length, ...state.secrets.filter((r) => r.workspace_id !== a.p_workspace))
+    for (const r of state.conn.filter((c) => c.workspace_id === a.p_workspace)) {
+      Object.assign(r, { team_id: null, team_name: null, bot_user_id: null, enabled: false, leads_channel_id: null, leads_open: null, leads_not_admins: null, leads_checked_at: null, last_delivery_at: null, last_refused_at: null, last_error_code: null, last_error_at: null, last_ok_at: null, synced_at: null })
+    }
+    state.channels.splice(0, state.channels.length, ...state.channels.filter((c) => c.workspace_id !== a.p_workspace))
+    return { data: null }
+  })
+  w.rpc('slack_identity_link', (a) => {
+    state.rpcs.push({ name: 'slack_identity_link', args: a })
+    const mine = state.identities.find((i) => i.workspace_id === a.p_workspace && i.team_id === a.p_team && i.slack_user_id === a.p_slack_user_id)
+    if (mine && !mine.declined_at) {
+      if (mine.user_id === a.p_user && !mine.confirmed_at) { Object.assign(mine, { confirmed_at: 'now', linked_by: a.p_actor }); return { data: 'linked' } }
+      return { data: 'already_linked' }
+    }
+    if (state.identities.some((i) => i.workspace_id === a.p_workspace && i.team_id === a.p_team && i.user_id === a.p_user && !i.declined_at && i.slack_user_id !== a.p_slack_user_id)) return { data: 'already_linked' }
+    if (mine) Object.assign(mine, { user_id: a.p_user, via: 'admin', confirmed_at: 'now', declined_at: null, linked_by: a.p_actor })
+    else state.identities.push({ workspace_id: a.p_workspace, team_id: a.p_team, slack_user_id: a.p_slack_user_id, user_id: a.p_user, via: 'admin', confirmed_at: 'now', declined_at: null, linked_by: a.p_actor })
+    return { data: 'linked' }
   })
   state.secrets.push({ workspace_id: WS, ...secrets })
   return { w, state }

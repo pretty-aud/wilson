@@ -46,13 +46,14 @@ SELECT is(public.slack_event_claim('22222222-2222-2222-2222-222222222222', 'Ev0A
 
 INSERT INTO public.slack_events_seen (workspace_id, event_id, received_at)
 VALUES ('11111111-1111-1111-1111-111111111111', 'Ev0ACMEOLD', now() - interval '3 days'),
-       ('11111111-1111-1111-1111-111111111111', 'Ev0ACMEDAY', now() - interval '1 day'),
+       ('11111111-1111-1111-1111-111111111111', 'Ev0ACMEDAY', now() - interval '47 hours'),
+       ('11111111-1111-1111-1111-111111111111', 'Ev0ACMEJUST', now() - interval '49 hours'),
        ('22222222-2222-2222-2222-222222222222', 'Ev0BILLOLD', now() - interval '3 days');
 SELECT is(public.slack_event_claim('11111111-1111-1111-1111-111111111111', 'Ev0ACME0002'), true,
   'a new event is taken');
 SELECT is((SELECT string_agg(event_id, ' ' ORDER BY event_id) FROM public.slack_events_seen
             WHERE workspace_id = '11111111-1111-1111-1111-111111111111'),
-  'Ev0ACME0001 Ev0ACME0002 Ev0ACMEDAY', 'and the company''s ids older than two days are cleared, a day-old one kept');
+  'Ev0ACME0001 Ev0ACME0002 Ev0ACMEDAY', 'and the company''s ids older than two days are cleared (49 hours), one of 47 hours kept');
 SELECT is((SELECT count(*)::int FROM public.slack_events_seen WHERE event_id = 'Ev0BILLOLD'), 1,
   'another company''s rows are its own claims'' to clear');
 SELECT throws_ok($$SELECT public.slack_event_claim('11111111-1111-1111-1111-111111111111', 'not an id!')$$,
