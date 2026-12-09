@@ -178,6 +178,10 @@ const viewsCapWords = (tableKey) => `A project's ${initcap(tableKey)} table hold
 const groupingsCapWords = (tableKey) => `A project's ${initcap(tableKey)} table holds at most ${GROUPINGS_PER_TABLE_MAX} groupings.`
 const groupingIdsCheckWords = (kind, notFound, named) => `A grouping can name only this project's own ${kind}s: ${notFound} of the ${named} named are not in it (or are in the trash).`
 export { TABLE_VIEWS_SENTENCES as FIXTURES_TABLE_VIEWS_SENTENCES, viewsCapWords, groupingsCapWords, groupingIdsCheckWords }
+// Build 6: what the cloud ADAPTER answers when task_items' rules refuse an item (42501): supabaseAdapter's
+// TASK_ITEMS_REFUSALS.gate, restated for the same reason (rabbitFixturesAdapter.contract.test.js pins the two).
+const TASK_ITEMS_GATE = 'You cannot change this task\'s items.'
+export { TASK_ITEMS_GATE as FIXTURES_TASK_ITEMS_GATE }
 // 0084 §7a's frozen-row sentences: an archived list or edit ROW is frozen.
 // Its MEMBERSHIP is not — round 1 (addendum B) gave LIST_FROZEN to every item
 // write on an archived list too, and round 2 reverted that (R2-1, below).
@@ -333,12 +337,12 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
   // Postgres' words; `using`: an upsert whose stored row its rule hides (ON CONFLICT DO UPDATE's check).
   const rlsRefused = (table, using = false) => ruleError('42501',
     `new row violates row-level security policy ${using ? '(USING expression) ' : ''}for table "${table}"`)
-  // fn_move_and_trash_guard's two sentences (0151 §3b), and fn_trash_authz's one (0014; 0092), which
-  // soft_delete_row and restore_soft_deleted raise.
+  // fn_move_and_trash_guard's two sentences (0151 §3b, 42501), and fn_trash_authz's one (0014; 0092), which
+  // soft_delete_row and restore_soft_deleted raise with no ERRCODE: P0001, a plain RAISE's.
   const MOVED_ONLY = 'Only the managers and members of both projects can move this to another project.'
   const TRASHED_ONLY = 'Only the managers and members of this project can put it in the Trash or bring it back.'
   const TRASH_AUTHZ = 'not allowed to soft-delete or restore this row'
-  const trashAuthz = (projectId) => { if (!centralRule(projectId)) throw ruleError('42501', TRASH_AUTHZ) }
+  const trashAuthz = (projectId) => { if (!centralRule(projectId)) throw ruleError('P0001', TRASH_AUTHZ) }
   // Each table's write rules (0150 §9; 0151): `insert` (INSERT's check), `using` (UPDATE's, on the stored row)
   // and `check` (UPDATE's, on the new row).
   const central = (r) => centralRule(r.project_id)
@@ -1794,8 +1798,9 @@ export function createRabbitFixturesAdapter(store, { userId, workspaceId, appRol
       if (problem) throw itemError('23514', problem)
       const task = liveTaskOf(item.task_id)
       // Build 6: task_items_insert asks the central rule too, so a reviewer's own task keeps its items.
+      // Refused in the cloud adapter's words (its taskItemsWriteError), the code kept.
       if (!task || task.project_id !== item.project_id || !centralRule(task.project_id)) {
-        throw itemError('42501', 'new row violates row-level security policy for table "task_items"')
+        throw tvError('42501', TASK_ITEMS_GATE)
       }
       if (!entityIn(item.entity_type, item.entity_id, task.project_id)) {
         throw itemError('23503', `insert or update on table "task_items" violates foreign key constraint "task_items_${item.entity_type}_fk"`)
