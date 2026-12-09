@@ -61,7 +61,7 @@ BEGIN
     END IF;
   END LOOP;
   IF to_regprocedure('public.fn_projects_slack_links_private()') IS NOT NULL
-     AND COALESCE(obj_description('public.fn_projects_slack_links_private()'::regprocedure, 'pg_proc'), '') NOT LIKE '0148:%' THEN
+     AND COALESCE(obj_description(to_regprocedure('public.fn_projects_slack_links_private()'), 'pg_proc'), '') NOT LIKE '0148:%' THEN
     RAISE EXCEPTION '0148 refused: public.fn_projects_slack_links_private exists and this file did not make it';
   END IF;
 END $$;
