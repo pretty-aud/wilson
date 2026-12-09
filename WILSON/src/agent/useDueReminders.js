@@ -53,6 +53,9 @@ export function useDueReminders({ enabled, userId, client = supabase, now = Date
     }
   }, [enabled, userId])
 
+  // A different person: the last one's reminders leave the pet at once.
+  useEffect(() => { setDue([]) }, [userId])
+
   useEffect(() => {
     load()
     if (!enabled || !userId) return undefined

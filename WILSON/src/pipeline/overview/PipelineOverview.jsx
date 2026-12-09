@@ -20,7 +20,7 @@
 // the one every Pipeline screen uses.
 // =============================================================================
 
-import { useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { ChevronDown, ChevronRight, CloudOff } from 'lucide-react'
@@ -29,6 +29,7 @@ import AnswerLink from '../../components/AnswerLink'
 import { QuietDaysControl } from '../../components/AdminTerminal/QuietDaysControl'
 import { offlineSentence } from '../../cloud/ConnectionLostBanner'
 import { formatMoney } from '../../tools/rabbit_v0.1.0/components/CurrencyDisplay'
+import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
 import { parseIsoDate } from '../../tools/rabbit_v0.1.0/dates'
 import {
   pipelineOverview, pieBreakdown, PIE_SPLITS, PIE_PERIODS, STAGE_LABELS,
@@ -66,13 +67,13 @@ function useRemembered(key, options, fallback) {
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
-/** 'Wed, Dec 9' for a calendar date, with the year when it is not this year. */
+/** 'Wed, Dec 9' for a calendar date; another year's as 'Nov 30, 2025', without the weekday, so it fits the same column. */
 function dayText(iso, today, { weekday = true } = {}) {
   const d = parseIsoDate(iso)
   if (!d) return ''
   const sameYear = iso.slice(0, 4) === today.slice(0, 4)
   return d.toLocaleDateString(undefined, {
-    ...(weekday ? { weekday: 'short' } : {}), month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }),
+    ...(weekday && sameYear ? { weekday: 'short' } : {}), month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }),
   })
 }
 
@@ -126,6 +127,7 @@ export default function PipelineOverview({ shown = true, reads }) {
   const loading = !overview
   return (
     <div className="plo-overview">
+      <ProjectRowChanges shown={shown} onChange={d.noteProjectRowChange} />
       {d.error && (
         <Banner tone={d.absent ? 'info' : 'danger'} action={<Button size="sm" variant="secondary" onClick={d.reload}>Try again</Button>}>
           {d.error}{overview ? ' The figures below are from the last read.' : ''}
@@ -136,7 +138,7 @@ export default function PipelineOverview({ shown = true, reads }) {
           {`Some parts could not be read: ${d.missing.join(', ')}. The rest is up to date.`}
         </Banner>
       )}
-      {!d.isAdmin && <p className="plo-scope">You see the projects you manage.</p>}
+      {!d.isAdmin && overview && <p className="plo-scope">You see the projects you manage.</p>}
       {d.isAdmin && d.brief && <BriefLine brief={d.brief} timeZone={timeZone} />}
 
       {loading && !d.error && <Loading rows={1} columns={4} label="Loading the figures" />}
@@ -162,7 +164,7 @@ export default function PipelineOverview({ shown = true, reads }) {
           </div>
           <div className="plo-bottom">
             <ProjectsPie overview={overview} clock={clock} moneyText={moneyText} />
-            {overview && <RecentActivity nameOf={nameFrom(overview.rows)} refreshKey={d.liveKey} />}
+            {overview && <RecentActivity nameOf={nameFrom(overview.rows)} refreshKey={d.version} />}
           </div>
         </>
       )}
@@ -170,9 +172,27 @@ export default function PipelineOverview({ shown = true, reads }) {
   )
 }
 
+/**
+ * Follows the company's channel for a change to a project's own row (its
+ * stage, dates, title) while the Overview is on screen, and says so. It draws
+ * nothing, and it alone reads R.A.B.B.I.T.'s provider: that value is new at
+ * every change to the open project, and the Overview must not be drawn again
+ * each time, on screen or hidden.
+ */
+function ProjectRowChanges({ shown, onChange }) {
+  const subscribe = useRabbit()?.subscribeWorkspaceEvents
+  useEffect(() => {
+    if (!shown || typeof subscribe !== 'function') return undefined
+    return subscribe((event) => {
+      if (event?.table === 'projects' || event?.op === 'RESYNC') onChange()
+    })
+  }, [shown, subscribe, onChange])
+  return null
+}
+
 /** A history entry's name from the Overview's own rows, for Recent activity. */
 function nameFrom(rows) {
-  const projects = new Map(rows.map((r) => [r.project_id, r.title]))
+  const projects = new Map(rows.map((r) => [r.project_id, r.title.trim() || 'Untitled project']))
   const clients = new Map(rows.filter((r) => r.client_id && r.client_name).map((r) => [r.client_id, r.client_name]))
   return (entry) => {
     if (entry?.entity_type === 'clients') return clients.get(entry.entity_id) ?? null
@@ -194,7 +214,8 @@ function BriefLine({ brief, timeZone }) {
       </button>
       {unfolded && (
         <div id={bodyId} className="plo-brief-body">
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: AnswerLink }}>{brief.text}</ReactMarkdown>
+          {/* No picture is fetched from a brief: an address could carry its figures out. */}
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: AnswerLink, img: () => null }}>{brief.text}</ReactMarkdown>
         </div>
       )}
     </div>
@@ -211,7 +232,7 @@ function Tiles({ headline, moneyText }) {
       <Stat
         label="Outstanding"
         value={moneyText(h.outstanding)}
-        delta={h.overdueCount > 0 ? `${h.overdueCount} overdue, ${moneyText(h.overdue)}` : 'Nothing overdue'}
+        delta={h.overdueCount > 0 ? `${plural(h.overdueCount, 'payment')} overdue, ${moneyText(h.overdue)}` : 'Nothing overdue'}
         deltaTone={h.overdueCount > 0 ? 'danger' : 'neutral'}
       />
     </div>
@@ -282,7 +303,7 @@ function BidPipeline({ overview, open }) {
       {!overview ? <Loading rows={3} columns={3} label="Loading the open bids" /> : overview.bids.length === 0 ? (
         <EmptyState compact title="No open bids" body="Projects in Discovery or Bidding show here with their award chance." />
       ) : (
-        <ul className="plo-list" aria-label="Open bids: project, bid budget, award chance">
+        <ul className="plo-list plo-bids" aria-label="Open bids: project, bid budget, award chance">
           <li className="plo-row plo-head" aria-hidden="true"><span>Project</span><span>Bid budget</span><span>Chance</span></li>
           {overview.bids.map((r) => (
             <li key={r.project_id} className="plo-row">
@@ -304,15 +325,24 @@ function NeedsAttention({ overview, nextSteps, lastChangesKnown, lastChangesFail
   const [tab, setTab] = useRemembered(OVERVIEW_KEYS.attention, ['steps', 'quiet'], 'steps')
   const panelId = useId()
   const titles = new Map((overview?.rows ?? []).map((r) => [r.project_id, r.title.trim() || 'Untitled project']))
-  // The assistant's own list, once it has written one; until then, the steps the data asks for.
+  // Per project: the assistant's own steps where it has written them, the
+  // steps the data asks for everywhere else.
   const written = (nextSteps ?? [])
-    .filter((row) => titles.has(row.project_id) && Array.isArray(row.items) && row.items.length > 0)
+    .filter((row) => titles.has(row.project_id) && Array.isArray(row.items) && row.items.some((it) => typeof it?.text === 'string' && it.text.trim()))
     .sort((a, b) => (titles.get(a.project_id) ?? '').localeCompare(titles.get(b.project_id) ?? ''))
+  const writtenFor = new Set(written.map((row) => row.project_id))
   const writtenAt = written.reduce((latest, row) => (row.written_at && (!latest || row.written_at > latest) ? row.written_at : latest), null)
-  const steps = written.length > 0
-    ? written.flatMap((row) => row.items.filter((it) => typeof it?.text === 'string' && it.text.trim())
-      .map((it, i) => ({ key: `${row.project_id}-${i}`, project_id: row.project_id, title: titles.get(row.project_id), text: it.text.trim() })))
-    : (overview?.nextSteps ?? []).map((s, i) => ({ ...s, key: `${s.kind}-${s.project_id}-${s.payment_id ?? i}` }))
+  const fromData = (overview?.nextSteps ?? []).filter((s) => !writtenFor.has(s.project_id))
+  const steps = [
+    ...written.flatMap((row) => row.items.filter((it) => typeof it?.text === 'string' && it.text.trim())
+      .map((it, i) => ({ key: `${row.project_id}-w${i}`, project_id: row.project_id, title: titles.get(row.project_id), text: it.text.trim() }))),
+    ...fromData.map((s, i) => ({ ...s, key: `${s.kind}-${s.project_id}-${s.payment_id ?? i}` })),
+  ]
+  const caption = written.length === 0
+    ? 'From your data.'
+    : fromData.length === 0
+      ? `Written by WILSON, ${whenText(writtenAt, timeZone, true)}.`
+      : `Written by WILSON where it has written them (${whenText(writtenAt, timeZone, true)}); the rest from your data.`
   const quiet = overview?.quiet.items ?? []
 
   return (
@@ -323,7 +353,7 @@ function NeedsAttention({ overview, nextSteps, lastChangesKnown, lastChangesFail
           <Tabs
             label="Needs attention"
             panelId={panelId}
-            items={[{ id: 'steps', label: 'Next steps', count: steps.length }, { id: 'quiet', label: 'Quiet', count: quiet.length }]}
+            items={[{ id: 'steps', label: 'Next steps', count: steps.length }, { id: 'quiet', label: 'Quiet', count: lastChangesKnown ? quiet.length : undefined }]}
             value={tab}
             onChange={setTab}
           />
@@ -334,9 +364,7 @@ function NeedsAttention({ overview, nextSteps, lastChangesKnown, lastChangesFail
       <div id={panelId} role="tabpanel" className="plo-attention-panel">
         {!overview ? <Loading rows={4} columns={2} label="Loading what needs attention" /> : tab === 'steps' ? (
           <>
-            <p className="plo-caption">
-              {written.length > 0 ? `Written by WILSON, ${whenText(writtenAt, timeZone, true)}.` : 'From your data.'}
-            </p>
+            <p className="plo-caption">{caption}</p>
             {steps.length === 0 ? <EmptyState compact title="Nothing needs doing right now." /> : (
               <ul className="plo-list plo-list-fill">
                 {steps.map((s) => (
@@ -363,7 +391,7 @@ function NeedsAttention({ overview, nextSteps, lastChangesKnown, lastChangesFail
             {!lastChangesKnown ? (
               <EmptyState compact title={lastChangesFailed ? 'Could not tell which projects went quiet.' : 'Quiet projects are not on this server yet.'} />
             ) : quiet.length === 0 ? <EmptyState compact title="Nothing has gone quiet." /> : (
-              <ul className="plo-list plo-list-fill">
+              <ul className="plo-list plo-list-fill plo-quiet">
                 {quiet.map((q) => (
                   <li key={q.project_id} className="plo-row">
                     <span className="plo-row-main">

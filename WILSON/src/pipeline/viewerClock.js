@@ -50,17 +50,21 @@ export function viewerClock(zone = null) {
 // userId -> the person's setting (null: none, or not on this server yet).
 const settings = new Map()
 const reading = new Map()
+// The table or the column is not on this server yet: an answer worth keeping.
+const MISSING = new Set(['42P01', 'PGRST205', '42703', 'PGRST204'])
 
+// A read that failed (the network, a token being renewed) is not kept: the
+// next screen to mount asks again, and the computer's zone serves meanwhile.
 function readSetting(userId, getClient) {
   if (!reading.has(userId)) {
     reading.set(userId, (async () => {
       try {
         const { data, error } = await getClient().from('user_settings').select('timezone').eq('user_id', userId).maybeSingle()
+        if (error && !MISSING.has(error.code)) return null
         const zone = error ? null : knownTimeZone(data?.timezone)
         settings.set(userId, zone)
         return zone
       } catch {
-        settings.set(userId, null)
         return null
       } finally {
         reading.delete(userId)

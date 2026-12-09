@@ -49,6 +49,18 @@ describe('the sheet writes no colour of its own', () => {
     expect(css.match(/\b(rgba?|hsla?)\(/g) || []).toEqual([])
   })
 
+  it('gives every colour from a token: no colour by name, and no colour function but a mix of tokens', () => {
+    const COLOURED = /^(color|background(-color)?|fill|stroke|border(-[a-z]+)*|outline(-color)?|box-shadow|text-decoration-color)$/
+    const ALLOWED_WORDS = /\b(transparent|none|inherit|currentColor|solid|dashed|inset|in|srgb|color-mix)\b/g
+    const offenders = []
+    for (const [, prop, value] of css.matchAll(/([a-z-]+)\s*:\s*([^;{}]+);/g)) {
+      if (!COLOURED.test(prop)) continue
+      const rest = value.replace(/var\(--[a-z0-9-]+\)/g, '').replace(ALLOWED_WORDS, '').replace(/[\d.]+(px|em|%)?/g, '').replace(/[\s(),+-]/g, '')
+      if (rest !== '') offenders.push(`${prop}: ${value.trim()}`)
+    }
+    expect(offenders).toEqual([])
+  })
+
   it('reads only tokens index.css defines, or its own shade', () => {
     const used = new Set((css.match(/var\(--[a-z0-9-]+/g) || []).map((v) => v.slice(4)))
     const defined = new Set((indexCss.match(/^\s*--[a-z0-9-]+(?=\s*:)/gm) || []).map((v) => v.trim()))

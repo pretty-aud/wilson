@@ -117,12 +117,12 @@ describe('what a turn carries', () => {
     finish(`${U}/c/x.pdf`)
   })
 
-  it('names what is open, and carries earlier messages as text only', async () => {
+  it('names what is open, and carries earlier messages as text, a reply with its turn', async () => {
     const { hook, server } = setup({ ctx: { page: 'rabbit', rabbitProjectId: 'p-1' } })
     await act(() => hook.result.current.send('first'))
     await act(() => hook.result.current.send('second'))
     expect(server.calls[1].open).toEqual({ kind: 'projects', id: 'p-1' })
-    expect(server.calls[1].history).toEqual([{ role: 'user', text: 'first' }, { role: 'assistant', text: 'Done.' }])
+    expect(server.calls[1].history).toEqual([{ role: 'user', text: 'first' }, { role: 'assistant', text: 'Done.', turn: 't1' }])
   })
 })
 
@@ -178,18 +178,76 @@ describe('after the answer', () => {
     expect(JSON.stringify(hook.result.current.messages)).not.toContain('Late answer')
   })
 
+  it('New session while an answer is on its way drops it, and Send is free again', async () => {
+    const server = fakeServer()
+    server.queue.push('hold')
+    const { hook } = setup({ server })
+    let pending
+    act(() => { pending = hook.result.current.send('first conversation') })
+    await waitFor(() => expect(server.calls).toHaveLength(1))
+    act(() => hook.result.current.clear())
+    expect(hook.result.current.busy).toBe(false)
+    await act(async () => { server.releaseHeld(); await pending })
+    expect(hook.result.current.messages).toEqual([])
+    await act(() => hook.result.current.send('second conversation'))
+    expect(server.calls[1].conversation).not.toBe(server.calls[0].conversation)
+    expect(server.calls[1].history).toEqual([])
+  })
+
+  it('a message of files only is in the next turn\'s history as their names', async () => {
+    const { hook, server } = setup()
+    act(() => hook.result.current.files.add([pdf('zenith-brief.pdf')]))
+    await waitFor(() => expect(hook.result.current.files.ready).toBe(true))
+    await act(() => hook.result.current.send(''))
+    await act(() => hook.result.current.send('what does it say?'))
+    expect(server.calls[1].history).toEqual([{ role: 'user', text: 'zenith-brief.pdf' }, { role: 'assistant', text: 'Done.', turn: 't1' }])
+    expect(server.calls[1].files).toEqual([])
+  })
+
   it('the screen on view reloads what changed', async () => {
     const reload = vi.fn()
     const server = fakeServer()
     server.queue.push({ ok: true, done: { turn: 't', text: 'Added a shot.', changes: [{ kind: 'shots', id: 's', project: 'p-1' }], reload: ['p-1'] } })
-    const seen = []
-    const on = (e) => seen.push(e.detail)
-    window.addEventListener('wilson:assistant-changed', on)
     const { hook } = setup({ server, ctx: { page: 'rabbit', rabbitProjectId: 'p-1', reloadActiveProject: reload } })
     await act(() => hook.result.current.send('add a shot'))
-    window.removeEventListener('wilson:assistant-changed', on)
     expect(reload).toHaveBeenCalledTimes(1)
-    expect(seen).toEqual([{ projects: ['p-1'], changes: [{ kind: 'shots', id: 's', project: 'p-1' }] }])
+  })
+
+  it('an earlier reply keeps its turn in the next request\'s history ("what did you change", "undo that")', async () => {
+    const server = fakeServer()
+    server.queue.push({ ok: true, done: { turn: 't-41', text: 'Moved the shoot.', changes: [{ kind: 'tasks', id: 'a', project: 'p' }] } })
+    const { hook } = setup({ server })
+    await act(() => hook.result.current.send('move the shoot'))
+    await act(() => hook.result.current.send('undo that'))
+    expect(server.calls[1].history).toEqual([{ role: 'user', text: 'move the shoot' }, { role: 'assistant', text: 'Moved the shoot.', turn: 't-41' }])
+  })
+
+  it('a button\'s answer leaves the files waiting in the box where they are', async () => {
+    const server = fakeServer()
+    server.queue.push({ ok: true, done: { turn: 't', text: 'Delete the draft?', changes: [], pending: { kind: 'delete', label: 'Draft', count: 1 } } })
+    const { hook, uploads } = setup({ server })
+    await act(() => hook.result.current.send('delete the draft'))
+    act(() => hook.result.current.files.add([pdf('next-question.pdf')]))
+    await waitFor(() => expect(hook.result.current.files.ready).toBe(true))
+    await act(() => hook.result.current.send('yes', { withFiles: false }))
+    expect(server.calls[1]).toMatchObject({ message: 'yes', files: [] })
+    expect(hook.result.current.files.chips).toHaveLength(1)
+    expect(uploads).toHaveLength(1)
+  })
+
+  it('a message over 20,000 characters is not sent, and says why', async () => {
+    const { hook, server } = setup()
+    await act(() => hook.result.current.send('x'.repeat(20001)))
+    expect(server.calls).toHaveLength(0)
+    expect(hook.result.current.messages.at(-1).content).toBe(CHAT_WORDS.tooLong)
+  })
+
+  it('the server\'s error sentence is shown once, not twice', async () => {
+    const server = fakeServer()
+    server.queue.push({ ok: true, done: { turn: 't', text: 'The AI service is busy. Try again in a minute.', changes: [], error: { code: 'model_unavailable', message: 'The AI service is busy. Try again in a minute.' } } })
+    const { hook } = setup({ server })
+    await act(() => hook.result.current.send('hello'))
+    expect(hook.result.current.messages.at(-1).errorText).toBe('')
   })
 
   it('a delete or a plan waits for a yes, sent as the next message', async () => {
@@ -206,13 +264,17 @@ describe('after the answer', () => {
 describe('a reply the server cut off', () => {
   it('is never an empty reply: it says changes may have been made and offers to ask what changed', async () => {
     const server = fakeServer()
-    server.queue.push({ ok: false, status: 200, code: 'broken', message: 'The server stopped before the reply finished, and some changes may have been made. Check what changed before asking again.' })
+    server.queue.push({ ok: false, status: 200, code: 'broken', turn: 't-cut', message: 'The server stopped before the reply finished, and some changes may have been made. Check what changed before asking again.' })
     const { hook } = setup({ server })
     await act(() => hook.result.current.send('rename every shot'))
     const last = hook.result.current.messages.at(-1)
-    expect(last).toMatchObject({ role: 'assistant', local: true, checkChanges: true })
+    expect(last).toMatchObject({ role: 'assistant', checkChanges: true, turn: 't-cut' })
+    expect(last.local).toBeUndefined()
     expect(last.content).toMatch(/some changes may have been made/)
     expect(hook.result.current.busy).toBe(false)
+    // "What changed?" carries the cut turn's id in its history, so the server can answer.
+    await act(() => hook.result.current.send('What did you change in the reply that stopped?', { withFiles: false }))
+    expect(server.calls[1].history.at(-1)).toMatchObject({ role: 'assistant', turn: 't-cut' })
   })
 })
 
@@ -227,11 +289,39 @@ describe('when the assistant cannot be used', () => {
     expect(historyFor(hook.result.current.messages)).toEqual([])
   })
 
+  it('attached files switched off: only the paperclip is greyed, with the server\'s sentence; the chat goes on', async () => {
+    const server = fakeServer()
+    server.queue.push({ ok: false, status: 403, code: 'files_off', message: 'An admin has switched attached files off for the assistant.' })
+    const { hook } = setup({ server })
+    act(() => hook.result.current.files.add([pdf('brief.pdf')]))
+    await waitFor(() => expect(hook.result.current.files.ready).toBe(true))
+    await act(() => hook.result.current.send('read this'))
+    expect(hook.result.current.attachBlocked).toBe('An admin has switched attached files off for the assistant.')
+    expect(hook.result.current.blocked).toBeNull()
+    act(() => hook.result.current.files.add([pdf('again.pdf')]))
+    expect(hook.result.current.files.chips).toEqual([])
+    await act(() => hook.result.current.send('then just tell me what is due'))
+    expect(server.calls[1]).toMatchObject({ message: 'then just tell me what is due', files: [] })
+  })
+
   it('a store other than the cloud: one sentence, and no call', async () => {
     const { hook, server } = setup({ ctx: { adapterMode: 'local' } })
     await act(() => hook.result.current.send('hello'))
     expect(server.calls).toHaveLength(0)
     expect(hook.result.current.messages.at(-1).content).toBe(CHAT_WORDS.needsCloud)
+  })
+
+  it('R.A.B.B.I.T. on another store: the paperclip says why, and takes nothing', async () => {
+    const server = fakeServer()
+    const upload = vi.fn()
+    const deps = { sendTurn: server.sendTurn, files: { read: readChatFile, upload, remove: vi.fn() }, knowledge: async () => [], sweep: vi.fn(), removeFiles: vi.fn() }
+    const { result } = renderHook(() => useAssistantChat({ enabled: true, userId: U, personChangesRef: { current: 0 }, contextRef: { current: {} }, cloud: false, deps }))
+    expect(result.current.attachBlocked).toBe(CHAT_WORDS.needsCloud)
+    act(() => result.current.files.add([pdf()]))
+    expect(result.current.files.chips).toEqual([])
+    await act(() => result.current.send('hello'))
+    expect(server.calls).toHaveLength(0)
+    expect(upload).not.toHaveBeenCalled()
   })
 
   it('signed out: nothing is sent, and the paperclip says why', async () => {

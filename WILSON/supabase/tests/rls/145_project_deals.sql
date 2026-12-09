@@ -12,7 +12,7 @@
 -- =============================================================================
 
 BEGIN;
-SELECT plan(49);
+SELECT plan(53);
 
 SELECT * FROM tests.rls_setup();
 
@@ -136,35 +136,49 @@ SELECT is(public.t145_sees('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'admin', 'pro
 
 -- ── C. Who writes a deal ────────────────────────────────────────────────────
 SELECT public.t145_as('14500000-0000-0000-0000-000000000003', 'user');
+-- PostgREST's upsert (supabase-js .upsert(..., { onConflict: 'project_id' })) sets every column it was sent, the key
+-- included; no one may change a deal's project, so it is refused whether or not the row exists. Callers save
+-- update-then-insert (CONTRACT_DATA 5.3): C2, C12 to C14.
 SELECT is(public.t145_err($$INSERT INTO public.project_deals (project_id, bid_budget, actual_budget) VALUES ('b1450000-0000-0000-0000-000000000001', 90000, 95000)
-          ON CONFLICT (project_id) DO UPDATE SET bid_budget = EXCLUDED.bid_budget, actual_budget = EXCLUDED.actual_budget RETURNING id$$), 'no refusal',
-  'C1 its manager saves the two numbers by an upsert on the project, in the caller''s exact shape');
+          ON CONFLICT (project_id) DO UPDATE SET project_id = EXCLUDED.project_id, bid_budget = EXCLUDED.bid_budget, actual_budget = EXCLUDED.actual_budget RETURNING id$$), '42501',
+  'C1 PostgREST''s upsert on the project, which also sets project_id, is refused: a deal never moves');
+SELECT is(public.t145_rows($$UPDATE public.project_deals SET bid_budget = 90000, actual_budget = 95000 WHERE project_id = 'b1450000-0000-0000-0000-000000000001' RETURNING id$$), 1,
+  'C2 its manager saves the two numbers update-then-insert: the UPDATE lands on the deal there');
 RESET ROLE;
 SELECT is((SELECT bid_budget::text || '/' || actual_budget::text FROM public.project_deals WHERE project_id = 'b1450000-0000-0000-0000-000000000001'),
-  '90000.00/95000.00', 'C2 both numbers are kept as typed');
+  '90000.00/95000.00', 'C3 both numbers are kept as typed');
 SET LOCAL ROLE authenticated;
 SELECT public.t145_as('14500000-0000-0000-0000-000000000005', 'user');
 SELECT is(public.t145_rows($$UPDATE public.project_deals SET bid_budget = 1 WHERE project_id = 'b1450000-0000-0000-0000-000000000001'$$), 0,
-  'C3 a member seat changes nothing');
+  'C4 a member seat changes nothing');
 SELECT public.t145_as('14500000-0000-0000-0000-000000000002', 'manager');
 SELECT is(public.t145_rows($$UPDATE public.project_deals SET bid_budget = 1 WHERE project_id = 'b1450000-0000-0000-0000-000000000001'$$), 0,
-  'C4 a company manager who does not manage it changes nothing');
+  'C5 a company manager who does not manage it changes nothing');
 SELECT public.t145_as('14500000-0000-0000-0000-000000000004', 'user');
 SELECT is(public.t145_err($$INSERT INTO public.project_deals (project_id, bid_budget) VALUES ('b1450000-0000-0000-0000-000000000011', 1)$$), '42501',
-  'C5 a reviewer makes no deal');
+  'C6 a reviewer makes no deal');
 SELECT public.t145_as('14500000-0000-0000-0000-000000000003', 'user');
 SELECT is(public.t145_err($$UPDATE public.project_deals SET bid_budget = -1 WHERE project_id = 'b1450000-0000-0000-0000-000000000001'$$), '23514',
-  'C6 a figure is never below zero');
+  'C7 a figure is never below zero');
 SELECT is(public.t145_err($$UPDATE public.project_deals SET award_chance = 101 WHERE project_id = 'b1450000-0000-0000-0000-000000000001'$$), '23514',
-  'C7 the award chance is a percentage');
+  'C8 the award chance is a percentage');
 SELECT public.t145_as('14500000-0000-0000-0000-000000000006', 'user');
 SELECT is(public.t145_err($$INSERT INTO public.project_deals (project_id, bid_budget) VALUES ('b1450000-0000-0000-0000-000000000003', 10)$$), '42501',
-  'C8 a personal space has no deal');
+  'C9 a personal space has no deal');
 SELECT public.t145_as('14500000-0000-0000-0000-000000000003', 'user');
 SELECT is(public.t145_err($$INSERT INTO public.project_deals (project_id, workspace_id) VALUES ('b1450000-0000-0000-0000-000000000011', '22222222-2222-2222-2222-222222222222')$$), '42501',
-  'C9 nobody names the company');
+  'C10 nobody names the company');
 SELECT is(public.t145_rows($$DELETE FROM public.project_deals WHERE project_id = 'b1450000-0000-0000-0000-000000000001'$$), 1,
-  'C10 its manager may remove the deal (Undo puts it back from history)');
+  'C11 its manager may remove the deal (Undo puts it back from history)');
+-- Update-then-insert where there is no deal yet: P2, by the admin (G keeps the bid it types).
+SELECT public.t145_as('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'admin');
+SELECT is(public.t145_rows($$UPDATE public.project_deals SET bid_budget = 65000 WHERE project_id = 'b1450000-0000-0000-0000-000000000012' RETURNING id$$), 0,
+  'C12 update-then-insert, P2 with no deal yet: the UPDATE changes no row...');
+SELECT is(public.t145_rows($$INSERT INTO public.project_deals (project_id, bid_budget) VALUES ('b1450000-0000-0000-0000-000000000012', 65000) RETURNING id$$), 1,
+  'C13 ...so the INSERT makes the deal');
+SELECT is(public.t145_err($$INSERT INTO public.project_deals (project_id, bid_budget) VALUES ('b1450000-0000-0000-0000-000000000012', 65000)$$), '23505',
+  'C14 an INSERT that finds the deal made meanwhile is a duplicate (23505): the caller updates once more');
+SELECT public.t145_as('14500000-0000-0000-0000-000000000003', 'user');
 
 -- ── D. Payments ─────────────────────────────────────────────────────────────
 SELECT is(public.t145_rows($$INSERT INTO public.project_payments (project_id, label, amount, due, invoiced_on) VALUES ('b1450000-0000-0000-0000-000000000001', 'Final', 55000, '2027-03-01', '2027-02-01')$$), 1,
@@ -198,7 +212,7 @@ SELECT is(public.t145_rows($$INSERT INTO public.project_links (project_id, label
 
 -- ── F. A stage brings its deal row ──────────────────────────────────────────
 SELECT is(public.t145_rows($$UPDATE public.projects SET sales_stage = 'discovery' WHERE id = 'b1450000-0000-0000-0000-000000000001'$$), 1,
-  'F1 its manager gives Billboard a stage (its deal was removed in C10)');
+  'F1 its manager gives Billboard a stage (its deal was removed in C11)');
 SELECT is(public.t145_sees('14500000-0000-0000-0000-000000000003', 'user', 'project_deals'), 1, 'F2 and Billboard has its deal row again, empty');
 SELECT public.t145_as('14500000-0000-0000-0000-000000000003', 'user');
 SELECT is(public.t145_rows($$UPDATE public.projects SET sales_stage = 'bidding' WHERE id = 'b1450000-0000-0000-0000-000000000001'$$), 1,
@@ -208,8 +222,6 @@ SELECT is(public.t145_sees('14500000-0000-0000-0000-000000000003', 'user', 'proj
 -- ── G. The copy ─────────────────────────────────────────────────────────────
 RESET ROLE;
 SELECT public.t145_as(NULL, NULL);
-INSERT INTO public.project_deals (project_id, workspace_id, bid_budget) VALUES
-  ('b1450000-0000-0000-0000-000000000012', '11111111-1111-1111-1111-111111111111', 65000);
 SET LOCAL ROLE service_role;
 SELECT is(public.copy_budget_totals_to_deals(), 2, 'G1 the server runs the copy: two deals filled (P1 made, P3 made; P2''s typed bid kept)');
 RESET ROLE;
