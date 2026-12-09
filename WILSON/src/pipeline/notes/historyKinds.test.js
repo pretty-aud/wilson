@@ -11,8 +11,10 @@ describe('pipelineLinesOf', () => {
     expect(lines).toEqual(expect.arrayContaining([
       expect.objectContaining({ field: 'Bid budget', from: '100,000', to: '120,000' }),
       expect.objectContaining({ field: 'Award chance', from: '50%', to: '60%' }),
-      expect.objectContaining({ field: 'Actual budget', from: '—', to: '41,000.5' }),
+      expect.objectContaining({ field: 'Actual budget', from: '—', to: '41,000.50' }),
     ]))
+    const budget = pipelineLinesOf({ entity_type: 'projects', action: 'update', diff: { budget_total: { old: 186000, new: 190000 } } })
+    expect(budget).toEqual([expect.objectContaining({ field: 'Budget', from: '186,000', to: '190,000' })])
     const payment = pipelineLinesOf({ entity_type: 'project_payments', action: 'update', diff: { amount: { old: 74400, new: 75000 }, label: { old: 'Final', new: 'Delivery' } } })
     expect(payment).toEqual(expect.arrayContaining([
       expect.objectContaining({ field: 'Amount', from: '74,400', to: '75,000' }),

@@ -141,11 +141,6 @@ export function planPipelineRevert(entry, { pageKind = null } = {}) {
     else delete sales.expect.client_name
     const restCheck = checkOf(id, restDiff)
     const rest = restCheck ? { ...entry, diff: restDiff } : null
-    // The database carried the client's new name to its project (a change by
-    // the system): it follows its client, and is never put back from here.
-    if (nameOnly && entry.via === 'system') {
-      return rest ? { kind: 'rabbit', entry: rest, check: restCheck } : unsupported('the client\'s name follows its client')
-    }
     if (Object.keys(sales.patch).length) {
       return { kind: 'project-sales', id, patch: sales.patch, expect: sales.expect, rest, restCheck, refusal: nameOnly ? NAME_REFUSAL : null }
     }

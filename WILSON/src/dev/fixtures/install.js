@@ -146,7 +146,7 @@ export function buildDevFixtures({ variant = null, bins = null, connection = nul
     /** The assistant's track, build 5: the notes pages (src/pipeline/notes/notesApi.js reads `notes.api`), by the Pipeline's rules. */
     notes: createNotesFixtures({
       userId, appRole, projectId: PROJECT.id, workspaceId: WORKSPACE_ID,
-      members: store.members, seats: store.projectMembers, pipeline,
+      members: store.members, seats: store.projectMembers, projects: store.projects, pipeline,
     }),
   }
 }

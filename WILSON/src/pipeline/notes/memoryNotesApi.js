@@ -15,7 +15,11 @@ const DAY = '2026-12-09T09:00:00Z'
 // managers only; a project's money rows only for its money audience; a
 // client's rows only for admins.
 const MONEY_ROWS = new Set(['project_deals', 'project_payments', 'project_notes', 'slack_channel_links'])
-const CLIENT_ROWS = new Set(['clients', 'client_links', 'client_notes'])
+// Admins only: a client's rows, and the company page's.
+const ADMIN_ROWS = new Set(['clients', 'client_links', 'client_notes', 'company_notes'])
+// A project's own row is money when it carries the old Budget amount.
+const isMoney = (h) => MONEY_ROWS.has(h.entity_type)
+  || (h.entity_type === 'projects' && !!h.diff && typeof h.diff === 'object' && 'budget_total' in h.diff)
 
 /**
  * `may`: who may read which notes. Each gate is a yes or no for every page,
@@ -29,6 +33,9 @@ export function createMemoryNotesApi({
   may = {},
   history = [],
   recent = [],
+  // The dev fixtures: a revert is refused in these words (nothing is taken
+  // back in another store), never answered as done.
+  revertWords = null,
 } = {}) {
   const gates = { projectNotes: true, clientShared: true, clientMemory: true, ...may }
   const ask = (name, id) => (typeof gates[name] === 'function' ? gates[name](id) === true : gates[name] === true)
@@ -50,9 +57,10 @@ export function createMemoryNotesApi({
   }
 
   const readsHistory = role === 'admin' || role === 'manager'
+  // An admin reads every row of the company's history, with no project asked.
   const readable = (h) => readsHistory
-    && (!CLIENT_ROWS.has(h.entity_type) || role === 'admin')
-    && (!MONEY_ROWS.has(h.entity_type) || ask('projectNotes', h.project_id))
+    && (!ADMIN_ROWS.has(h.entity_type) || role === 'admin')
+    && (!isMoney(h) || role === 'admin' || ask('projectNotes', h.project_id))
 
   const api = {
     async canReadProjectNotes(projectId) { rec('canReadProjectNotes', projectId); return ask('projectNotes', projectId) },
@@ -121,7 +129,11 @@ export function createMemoryNotesApi({
       }
       return out
     },
-    async runRevert(plan) { rec('runRevert', plan); return { changed: true } },
+    async runRevert(plan) {
+      rec('runRevert', plan)
+      if (revertWords) throw new Error(revertWords)
+      return { changed: true }
+    },
     async checkProjectUnchanged(check) { rec('checkProjectUnchanged', check) },
   }
 
