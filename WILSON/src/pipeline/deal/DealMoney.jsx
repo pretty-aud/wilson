@@ -39,18 +39,41 @@ function todayIn(clock) {
   }
 }
 
-/** A number typed in place: saved on Enter or leaving the field; Escape puts it back. */
-function NumberField({ label, hint = null, value, onSave, max = null, integer = false, suffix = null }) {
+/**
+ * A field's draft: it follows the saved value while nothing is typed in it,
+ * and keeps what was typed until the field commits it or puts it back, even
+ * when the saved value moves meanwhile (a live change; a late first draw on
+ * a slow machine, which put the saved figure back over a typed one and so
+ * sent no save).
+ */
+function useTypedDraft(value) {
   const [draft, setDraft] = useState(toDraft(value))
   const [editing, setEditing] = useState(false)
+  const typed = useRef(false)
+  useEffect(() => { if (!editing && !typed.current) setDraft(toDraft(value)) }, [value, editing])
+  return {
+    draft,
+    reset: () => setDraft(toDraft(value)),
+    input: {
+      value: draft,
+      onChange: (v) => { typed.current = true; setDraft(v) },
+      onFocus: () => setEditing(true),
+      // The kit Input commits before its onBlur: the typed draft is spent.
+      onBlur: () => { typed.current = false; setEditing(false) },
+    },
+  }
+}
+
+/** A number typed in place: saved on Enter or leaving the field; Escape puts it back. */
+function NumberField({ label, hint = null, value, onSave, max = null, integer = false, suffix = null }) {
+  const { draft, reset, input } = useTypedDraft(value)
   const [problem, setProblem] = useState(null)
-  useEffect(() => { if (!editing) setDraft(toDraft(value)) }, [value, editing])
   function commit() {
     const t = draft.trim()
     const n = t === '' ? null : Number(t)
     if (n !== null && (!Number.isFinite(n) || n < 0 || (max != null && n > max))) {
       setProblem(max != null ? `Type a number from 0 to ${max}.` : 'Type a number of 0 or more.')
-      setDraft(toDraft(value))
+      reset()
       return
     }
     setProblem(null)
@@ -60,8 +83,7 @@ function NumberField({ label, hint = null, value, onSave, max = null, integer = 
   return (
     <Field label={label} hint={problem || hint}>
       <span className="pipe-number">
-        <Input type="number" size="sm" value={draft} onChange={setDraft}
-          onFocus={() => setEditing(true)} onBlur={() => setEditing(false)} onCommit={commit}
+        <Input type="number" size="sm" {...input} onCommit={commit}
           min={0} max={max ?? undefined} step={integer ? 1 : 'any'} />
         {suffix}
       </span>
@@ -71,28 +93,21 @@ function NumberField({ label, hint = null, value, onSave, max = null, integer = 
 
 /** A payment's date, saved on Enter or leaving it; emptied, it is no date. */
 function PaymentDate({ value, onSave, label, max = undefined }) {
-  const [draft, setDraft] = useState(toDraft(value))
-  const [editing, setEditing] = useState(false)
-  useEffect(() => { if (!editing) setDraft(toDraft(value)) }, [value, editing])
+  const { draft, input } = useTypedDraft(value)
   function commit() {
     const next = draft || null
     if (next !== (value || null)) onSave(next)
   }
-  return (
-    <Input type="date" size="sm" value={draft} onChange={setDraft} aria-label={label} max={max}
-      onFocus={() => setEditing(true)} onBlur={() => setEditing(false)} onCommit={commit} />
-  )
+  return <Input type="date" size="sm" {...input} aria-label={label} max={max} onCommit={commit} />
 }
 
 /** One field of a payment, text or a number, saved on Enter or leaving it. */
 function PaymentInput({ value, onSave, type = 'text', label }) {
-  const [draft, setDraft] = useState(toDraft(value))
-  const [editing, setEditing] = useState(false)
-  useEffect(() => { if (!editing) setDraft(toDraft(value)) }, [value, editing])
+  const { draft, reset, input } = useTypedDraft(value)
   function commit() {
     if (type === 'number') {
       const n = Number(draft)
-      if (draft.trim() === '' || !Number.isFinite(n) || n < 0) { setDraft(toDraft(value)); return }
+      if (draft.trim() === '' || !Number.isFinite(n) || n < 0) { reset(); return }
       const next = Math.round(n * 100) / 100
       if (next !== Number(value)) onSave(next)
       return
@@ -101,8 +116,7 @@ function PaymentInput({ value, onSave, type = 'text', label }) {
     if (next !== (value || '')) onSave(next)
   }
   return (
-    <Input type={type} size="sm" value={draft} onChange={setDraft} aria-label={label}
-      onFocus={() => setEditing(true)} onBlur={() => setEditing(false)} onCommit={commit}
+    <Input type={type} size="sm" {...input} aria-label={label} onCommit={commit}
       min={type === 'number' ? 0 : undefined} step={type === 'number' ? 'any' : undefined} />
   )
 }

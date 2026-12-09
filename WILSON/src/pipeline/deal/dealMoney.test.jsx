@@ -36,7 +36,8 @@ const world = () => createFakePipelineData({
 const field = (name) => screen.getByRole('spinbutton', { name: new RegExp(name) })
 // A folder run shares the machine with other files: answers may take longer.
 const SLOW = { timeout: 5000 }
-const type = (input, value) => { fireEvent.change(input, { target: { value } }); fireEvent.blur(input) }
+// As a person types: into the field they are in (focus), then leave it.
+const type = (input, value) => { fireEvent.focus(input); fireEvent.change(input, { target: { value } }); fireEvent.blur(input) }
 
 describe('two figures refused while both are on their way', () => {
   it('each goes back to its own saved figure, and each refusal is said', async () => {
@@ -49,6 +50,8 @@ describe('two figures refused while both are on their way', () => {
     const held = fake.hold('saveDeal')
     type(field('Bid budget'), '90000')
     type(field('Actual budget'), '75000')
+    // Both saves are on their way before either answer comes back.
+    expect(fake.calls.filter((c) => c.method === 'saveDeal').map((c) => c.args[1])).toEqual([{ bid_budget: 90000 }, { actual_budget: 75000 }])
     await act(async () => { held.release() })
     await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2), SLOW)
     expect(field('Bid budget').value).toBe('80000')
@@ -252,5 +255,36 @@ describe('live outside the Pipeline (Resources > Projects, the Control panel)', 
     expect(reads()).toBe(before)
     act(() => { fake.emit({ table: 'project_deals', op: 'UPDATE', id: 'd1', projectId: 'p-acme' }) })
     await waitFor(() => expect(field('Bid budget').value).toBe('95000'), SLOW)
+  })
+})
+
+describe('a typed figure is kept until it is saved (the cause of a CI failure on a slow machine)', () => {
+  // On a slow machine a field's first draw could put the saved figure back
+  // over a figure already typed, so leaving the field sent no save (one of
+  // two refusals went unsaid). The draft now keeps what was typed until the
+  // field commits it, whatever moves underneath.
+  it('the saved figure moving before the typed one is committed does not replace it', async () => {
+    perms.current = ADMIN
+    const fake = world()
+    function Host() {
+      const [k, setK] = useState(0)
+      return (
+        <>
+          <DealMoney projectId="p-acme" stage="bidding" refreshKey={k} />
+          <button type="button" onClick={() => setK((n) => n + 1)}>Read again</button>
+        </>
+      )
+    }
+    render(<PipelineDataProvider value={fake}><Host /></PipelineDataProvider>)
+    await waitFor(() => expect(field('Bid budget').value).toBe('80000'), SLOW)
+    fireEvent.change(field('Bid budget'), { target: { value: '90000' } })
+    // A teammate's save lands, and the live signal reads the deal again.
+    fake.world.deals[0].bid_budget = 85000
+    fireEvent.click(screen.getByRole('button', { name: 'Read again' }))
+    await waitFor(() => expect(fake.calls.filter((c) => c.method === 'getDeal')).toHaveLength(2), SLOW)
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    expect(field('Bid budget').value).toBe('90000')
+    fireEvent.blur(field('Bid budget'))
+    await waitFor(() => expect(fake.world.deals[0].bid_budget).toBe(90000), SLOW)
   })
 })
