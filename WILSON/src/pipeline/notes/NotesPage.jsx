@@ -28,10 +28,14 @@ import { useNotesPage, SAVE_WORDS } from './useNotesPage'
 import { caretAfter } from './notesMerge'
 
 // A picture in a page is drawn as its link: an image would load its address
-// from outside each time anyone reads the page.
+// from outside each time anyone reads the page. A line break typed inside a
+// paragraph stays a line break (markdown alone would fold it into a space):
+// people write notes a line at a time.
+const PARAGRAPH = { whiteSpace: 'pre-wrap' }
 const MD_COMPONENTS = {
   a: AnswerLink,
   img: ({ node: _node, src, alt }) => <AnswerLink href={src}>{alt || src || 'image'}</AnswerLink>,
+  p: ({ node: _node, ...props }) => <p style={PARAGRAPH} {...props} />,
 }
 
 /** A page's text as it reads: markdown, links through AnswerLink, pictures as links. */

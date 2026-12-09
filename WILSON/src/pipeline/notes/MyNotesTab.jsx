@@ -126,8 +126,8 @@ export function MyNotesTab({ projectId, perms, nameOf = () => null, api = notesA
             {`You are reading ${name}'s page. Your reading is in the company log.`}
           </p>
           {other.page.body ? <MarkdownView text={other.page.body} /> : <EmptyState compact title="Nothing written here yet." />}
-          {savedByLine(other.page, null, 'Last saved') && (
-            <p className="text-caption" style={{ color: 'var(--color-ink-3)' }}>{savedByLine(other.page, null, 'Last saved')}</p>
+          {savedByLine(other.page, nameOf, 'Last saved') && (
+            <p className="text-caption" style={{ color: 'var(--color-ink-3)' }}>{savedByLine(other.page, nameOf, 'Last saved')}</p>
           )}
         </div>
       )}
