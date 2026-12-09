@@ -71,6 +71,18 @@ describe('the viewer clock', () => {
     }
   })
 
+  it('asks again after a read that failed, rather than keeping the failure for the session', async () => {
+    const failing = client({ data: null, error: { code: '08006', message: 'connection failure' } })
+    const first = renderHook(() => useViewerClock({ getClient: failing.getClient }))
+    await waitFor(() => expect(failing.calls.length).toBe(2))
+    expect(first.result.current.timeZone).toBe(browserTimeZone())
+    cleanup()
+    const working = client({ data: { timezone: 'Asia/Tokyo' }, error: null })
+    const second = renderHook(() => useViewerClock({ getClient: working.getClient }))
+    await waitFor(() => expect(second.result.current.timeZone).toBe('Asia/Tokyo'))
+    expect(working.calls.length).toBe(2)
+  })
+
   it('reads nothing for a person who is not signed in', () => {
     perms.current = { ready: true, userId: null }
     const c = client({ data: { timezone: 'Asia/Tokyo' }, error: null })

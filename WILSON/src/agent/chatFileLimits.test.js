@@ -34,6 +34,7 @@ describe('the numbers', () => {
       files: 5,
       totalBytes: 60 * MB,
       textChars: 400000,
+      textCharsTogether: 300000,
       keepHours: 24,
       dayFiles: 50,
     })
@@ -59,18 +60,20 @@ describe('the sentences', () => {
     expect(w.imageTooLarge('still.png')).toBe('still.png is over 7 MB, the limit for an image.')
     expect(w.tooMany).toBe('At most five files can go with one message.')
     expect(w.tooMuch).toBe('These files are over 60 MB together.')
-    expect(w.textCut).toBe('first 400,000 characters')
+    expect(w.textCutTogether).toBe('Only the first 300,000 characters of the text files together are read.')
     expect(w.signedOut).toBe('Sign in to your workspace to attach files.')
+    expect(w.dayFull).toBe('You have 50 files in the chat from the last day, the most it holds. Each leaves a day after it was attached.')
   })
 
   it('follow their numbers when a number changes (a test double of the limits)', () => {
-    const double = { ...CHAT_FILE_LIMITS, fileBytes: 12 * MB, imageBytes: 3 * MB, files: 3, totalBytes: 20 * MB, textChars: 1500 }
+    const double = { ...CHAT_FILE_LIMITS, fileBytes: 12 * MB, imageBytes: 3 * MB, files: 3, totalBytes: 20 * MB, textChars: 1500, textCharsTogether: 1200, dayFiles: 7 }
     const w = chatFileWords(double)
     expect(w.tooLarge('reel.pdf')).toBe('reel.pdf is over 12 MB.')
     expect(w.imageTooLarge('still.png')).toBe('still.png is over 3 MB, the limit for an image.')
     expect(w.tooMany).toBe('At most three files can go with one message.')
     expect(w.tooMuch).toBe('These files are over 20 MB together.')
-    expect(w.textCut).toBe('first 1,500 characters')
+    expect(w.textCutTogether).toBe('Only the first 1,200 characters of the text files together are read.')
+    expect(w.dayFull).toBe('You have seven files in the chat from the last day, the most it holds. Each leaves a day after it was attached.')
     expect(chatFileRefusal({ name: 'a.pdf', size: 13 * MB }, double)?.message).toBe('a.pdf is over 12 MB.')
     expect(chatFileRefusal({ name: 'a.pdf', size: 13 * MB })).toBeNull()
     expect(chatFilesRefusal([1, 2, 3, 4].map(() => ({ size: 1 })), double)?.code).toBe('too_many')

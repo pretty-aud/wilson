@@ -32,6 +32,7 @@ const KNOWLEDGE_TIMEOUT_MS = 8000
 export const CHAT_WORDS = Object.freeze({
   needsCloud: 'The assistant works with your company\'s cloud workspace. Switch R.A.B.B.I.T. to the Supabase adapter (App settings, Storage) to use it.',
   undoing: 'Taking it back...',
+  tooLong: `That message is over ${TEXT_MAX.toLocaleString('en-US')} characters. Make it shorter, or attach it as a file.`,
 })
 
 /** What is open on screen, for "this project": R.A.B.B.I.T.'s project, or a Pipeline panel. */
@@ -43,12 +44,22 @@ export function openItemFor({ page, rabbitProjectId, pipelineItem } = {}) {
   return null
 }
 
-/** The earlier messages as the request carries them: text only, newest last, bounded. */
+/**
+ * The earlier messages as the request carries them: text only, newest last,
+ * bounded. An assistant reply keeps its `turn`, which "what did you change"
+ * and "undo that" on the server look up.
+ */
 export function historyFor(messages) {
   return messages
-    .filter((m) => !m.local && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+    .filter((m) => !m.local && (m.role === 'user' || m.role === 'assistant'))
+    .map((m) => ({ role: m.role, text: String(m.sentText ?? m.content ?? ''), turn: m.role === 'assistant' ? m.turn : null }))
+    .filter((m) => m.text.trim())
     .slice(-HISTORY_MAX)
-    .map((m) => ({ role: m.role, text: m.content.length > TEXT_MAX ? m.content.slice(0, TEXT_MAX) : m.content }))
+    .map((m) => ({
+      role: m.role,
+      text: m.text.length > TEXT_MAX ? m.text.slice(0, TEXT_MAX) : m.text,
+      ...(m.turn ? { turn: m.turn } : {}),
+    }))
 }
 
 /**
@@ -57,9 +68,10 @@ export function historyFor(messages) {
  * @param {string|null} p.userId
  * @param {{current:number}} p.personChangesRef  App's count of sign-outs and changes of person
  * @param {{current:object}} p.contextRef  { page, rabbitProjectId, adapterMode, reloadActiveProject, pipelineItem }
+ * @param {boolean} [p.cloud]          false while R.A.B.B.I.T. is on a store other than the cloud
  * @param {object} [p.deps]            tests: { sendTurn, undoTurn, files, knowledge, sweep, removeFiles }
  */
-export function useAssistantChat({ enabled, userId, personChangesRef, contextRef, deps }) {
+export function useAssistantChat({ enabled, userId, personChangesRef, contextRef, cloud = true, deps }) {
   const turn = deps?.sendTurn ?? sendTurn
   const undoCall = deps?.undoTurn ?? undoTurn
   const knowledge = deps?.knowledge ?? defaultKnowledge
@@ -78,43 +90,51 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const [blocked, setBlocked] = useState(null)
+  // An admin switched attached files off: the paperclip says so; the chat goes on.
+  const [filesOff, setFilesOff] = useState(null)
   const sentRefsRef = useRef([])
 
-  const files = useChatFiles({ userId, conversation, enabled: enabled && !blocked, deps: deps?.files })
+  const files = useChatFiles({ userId, conversation, enabled: enabled && !!userId && cloud && !blocked && !filesOff, deps: deps?.files })
 
   const patch = useCallback((id, p) => setMessages((list) => list.map((m) => (m.id === id ? { ...m, ...p } : m))), [setMessages])
   const say = useCallback((content, extra = {}) => setMessages((list) => [...list, { id: newId(), role: 'assistant', content, local: true, ...extra }]), [setMessages])
 
-  const reloadWhatChanged = useCallback((projects, changes) => {
+  // The kinds that are not live (scenes, shots, levels, experiences) are
+  // reloaded here when their project is the one open in R.A.B.B.I.T.; the
+  // others reach every open screen through the app's live updates.
+  const reloadWhatChanged = useCallback((projects) => {
     const ctx = contextRef?.current || {}
     const ids = (projects || []).filter(Boolean)
     if (ctx.rabbitProjectId && ids.includes(ctx.rabbitProjectId)) {
       Promise.resolve(ctx.reloadActiveProject?.()).catch(() => {})
     }
-    if (typeof window !== 'undefined' && (ids.length || (changes || []).length)) {
-      window.dispatchEvent(new CustomEvent('wilson:assistant-changed', {
-        detail: { projects: ids, changes: (changes || []).map(({ kind, id, project }) => ({ kind, id, project })) },
-      }))
-    }
   }, [contextRef])
 
   /**
-   * Send one message, with the files waiting in the box. `onAccepted` runs the
-   * moment the message joins the conversation (the host empties its text box).
+   * Send one message. A typed message takes the files waiting in the box; a
+   * button's answer (yes, no, continue, what changed) is sent with `withFiles:
+   * false` and leaves them where they are. `onAccepted` runs the moment the
+   * message joins the conversation (the host empties its text box).
    */
-  const send = useCallback(async (raw, { onAccepted } = {}) => {
+  const send = useCallback(async (raw, { onAccepted, withFiles = true } = {}) => {
     if (!enabled || busyRef.current) return false
     const text = String(raw ?? '').trim()
-    if (files.busy) return false
-    if (!text && !files.ready) return false
+    if (withFiles && files.busy) return false
+    if (!text && !(withFiles && files.ready)) return false
     const ctx = contextRef?.current || {}
-    if (ctx.adapterMode && ctx.adapterMode !== 'supabase') { say(CHAT_WORDS.needsCloud); return false }
+    if (!cloud || (ctx.adapterMode && ctx.adapterMode !== 'supabase')) { say(CHAT_WORDS.needsCloud); return false }
+    if (text.length > TEXT_MAX) { say(CHAT_WORDS.tooLong); return false }
 
-    const attached = files.take() || []
+    const attached = withFiles ? (files.take() || []) : []
     if (!text && attached.length === 0) return false
     const asked = personChangesRef.current
+    const conv = conversationRef.current
+    // An answer belongs to its asker and to its conversation: a sign-out, a
+    // change of person or New session while it is on its way drops it.
+    const gone = () => personChangesRef.current !== asked || conversationRef.current !== conv
     const history = historyFor(messagesRef.current)
-    const userMsg = { id: newId(), role: 'user', content: text, files: attached.map((f) => ({ name: f.name })) }
+    const message = text || attached.map((f) => f.name).join(', ')
+    const userMsg = { id: newId(), role: 'user', content: text, sentText: message, files: attached.map((f) => ({ name: f.name })) }
     setMessages((list) => [...list, userMsg])
     onAccepted?.()
     sentRefsRef.current.push(...attached.map((f) => f.ref))
@@ -123,23 +143,31 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
     setBusy(true)
     try {
       const material = await knowledge(text)
-      if (personChangesRef.current !== asked) return false
+      if (gone()) return false
       const body = {
-        conversation: conversationRef.current,
-        message: text || attached.map((f) => f.name).join(', '),
+        conversation: conv,
+        message,
         history,
         files: attached,
         open: openItemFor(ctx),
         ...(material.length ? { material } : {}),
       }
       const r = await turn(body)
-      if (personChangesRef.current !== asked) return false
+      if (gone()) return false
       if (!r.ok) {
+        const cut = r.code === 'broken' || r.code === 'timeout'
+        if (cut) {
+          // A stream cut before its done line: the server stopped mid-turn, so it
+          // may have changed things. The note stays in the conversation, with
+          // the turn's id when the stream gave one, so the next question can
+          // ask what that turn changed.
+          setMessages((list) => [...list, { id: newId(), role: 'assistant', content: r.message, checkChanges: true, turn: r.turn || null }])
+          return false
+        }
         patch(userMsg.id, { local: true })
         if (r.code === 'assistant_off' || r.code === 'not_a_member') setBlocked(r.message)
-        if (r.code === 'file_not_found') sentRefsRef.current = []
-        // A stream cut before its done line: the server stopped mid-turn, so it may have changed things.
-        say(r.message, r.code === 'broken' || r.code === 'timeout' ? { checkChanges: true } : {})
+        if (r.code === 'files_off') { setFilesOff(r.message); files.clear() }
+        say(r.message)
         return false
       }
       const d = r.done || {}
@@ -153,18 +181,21 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
         pending: d.pending || null,
         actions: Array.isArray(d.actions) ? d.actions.filter((a) => a?.type === 'open_dog') : [],
         more: !!d.more,
-        errorText: d.error ? (d.error.message || ASSISTANT_WORDS.server_error) : '',
+        errorText: '',
       }
+      // The server's text already says what went wrong when it can: not twice.
+      const em = d.error ? (d.error.message || ASSISTANT_WORDS.server_error) : ''
+      if (em && !String(d.text || '').includes(em)) reply.errorText = em
       setMessages((list) => [...list, reply])
-      reloadWhatChanged(d.reload, reply.changes)
+      reloadWhatChanged(d.reload)
       return true
     } finally {
-      if (personChangesRef.current === asked) {
+      if (!gone()) {
         busyRef.current = false
         setBusy(false)
       }
     }
-  }, [enabled, files, contextRef, personChangesRef, knowledge, turn, sweep, say, patch, setMessages, reloadWhatChanged])
+  }, [enabled, cloud, files, contextRef, personChangesRef, knowledge, turn, sweep, say, patch, setMessages, reloadWhatChanged])
 
   const undo = useCallback(async (messageId) => {
     const msg = messagesRef.current.find((m) => m.id === messageId)
@@ -175,7 +206,7 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
     if (personChangesRef.current !== asked) return false
     if (r.ok) {
       patch(messageId, { undoState: { done: true, text: String(r.data?.text || '').trim() } })
-      reloadWhatChanged([...new Set((r.data?.undone || []).map((c) => c.project).filter(Boolean))], r.data?.undone || [])
+      reloadWhatChanged([...new Set((r.data?.undone || []).map((c) => c.project).filter(Boolean))])
       return true
     }
     // Nothing reached the server: the press may be tried again. Any answer of the server's stands.
@@ -184,13 +215,18 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
     return false
   }, [undoCall, patch, personChangesRef, reloadWhatChanged])
 
-  /** New session: a new conversation; its files leave the bucket. */
+  /** New session: a new conversation; its files leave the bucket; an answer still on its way is dropped. */
   const clear = useCallback(() => {
     removeFiles(sentRefsRef.current.splice(0))
     files.clear()
     setMessages([])
     setBlocked(null)
-    setConversation(newId())
+    setFilesOff(null)
+    const next = newId()
+    conversationRef.current = next
+    setConversation(next)
+    busyRef.current = false
+    setBusy(false)
     sweep()
   }, [files, removeFiles, setMessages, sweep])
 
@@ -200,12 +236,15 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
     files.clear({ keepInBucket: true })
     setMessages([])
     setBlocked(null)
+    setFilesOff(null)
     busyRef.current = false
     setBusy(false)
-    setConversation(newId())
+    const next = newId()
+    conversationRef.current = next
+    setConversation(next)
   }, [files, setMessages])
 
-  const attachBlocked = !enabled ? chatFileWords().signedOut : blocked
+  const attachBlocked = !enabled || !userId ? chatFileWords().signedOut : (!cloud ? CHAT_WORDS.needsCloud : (blocked || filesOff))
   return { messages, busy, blocked, attachBlocked, send, undo, clear, reset, note: say, files, conversation }
 }
 

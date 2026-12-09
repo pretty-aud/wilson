@@ -17,7 +17,7 @@ import { supabase } from '../cloud/auth/supabaseClient'
 import { callEdgeFunction } from '../cloud/edgeFunctions'
 import {
   CHAT_FILES_BUCKET, CHAT_FILE_LIMITS, chatFileKind, chatFileKindOfBytes, chatFilePath,
-  chatFileRefusal, chatFilesRefusal, chatFileWords, cutChatText,
+  chatFileRefusal, chatFilesRefusal, chatFileWords,
 } from '../../supabase/functions/_shared/chatFileLimits.ts'
 
 const newId = () => globalThis.crypto.randomUUID()
@@ -30,7 +30,9 @@ export function uploadFailedWords(name) {
 /**
  * Read one file the way the chat box takes it: its kind (by name, then by its
  * first bytes for a PDF or a picture, so a mislabelled file is read as what it
- * is), and whether a text file will be cut. Answers { refused } or { kind, cut }.
+ * is), and a text file's length in characters, since the turn reads the text
+ * files of a message only up to a length together. Answers { refused } or
+ * { kind, chars } (chars null for a PDF or a picture).
  */
 export async function readChatFile(file) {
   const name = String(file?.name || 'This file')
@@ -47,12 +49,14 @@ export async function readChatFile(file) {
       return { refused: { code: 'image_too_large', message: chatFileWords().imageTooLarge(name) } }
     }
   }
-  // A text file cannot hold more characters than bytes: only a large one is read.
-  let cut = false
-  if (kind.cls === 'text' && size > CHAT_FILE_LIMITS.textChars) {
-    cut = cutChatText(await file.text()).cut
+  // A "text" file whose first bytes hold a NUL is not text (a picture named .txt).
+  if (kind.cls === 'text' && size > 0) {
+    const head = new Uint8Array(await file.slice(0, 1024).arrayBuffer())
+    if (head.includes(0)) return { refused: { code: 'wrong_kind', message: chatFileWords().wrongKind(name) } }
   }
-  return { kind, cut }
+  // Counted as the server counts it: the decoded text's length.
+  const chars = kind.cls === 'text' ? (size > 0 ? (await file.text()).length : 0) : null
+  return { kind, chars }
 }
 
 /**
@@ -60,8 +64,9 @@ export async function readChatFile(file) {
  * throws an Error whose message is the sentence to show.
  */
 export async function uploadChatFile({ userId, conversation, file, kind, client = supabase }) {
-  const path = chatFilePath(userId, conversation, newId(), kind)
   const name = String(file?.name || 'This file')
+  let path
+  try { path = chatFilePath(userId, conversation, newId(), kind) } catch { throw new Error(chatFileWords().signedOut) }
   // storage-js sends a File as a multipart part typed by the File itself and
   // ignores contentType for it, and browsers type files their own way (a .csv
   // from a machine with Excel arrives as application/vnd.ms-excel). So the
@@ -78,7 +83,17 @@ export async function uploadChatFile({ userId, conversation, file, kind, client 
   }
   if (answer?.error) {
     const status = Number(answer.error.statusCode || answer.error.status)
-    throw new Error(status === 413 ? chatFileWords().tooLarge(name) : uploadFailedWords(name))
+    if (status === 413) throw new Error(chatFileWords().tooLarge(name))
+    // A refusal by the bucket's write rule: say so plainly when it is the day's cap.
+    if (status === 403 || status === 400) {
+      try {
+        const { data } = await client.rpc('assistant_files_today')
+        if (Number(data) >= CHAT_FILE_LIMITS.dayFiles) throw new Error(chatFileWords().dayFull)
+      } catch (err) {
+        if (err?.message === chatFileWords().dayFull) throw err
+      }
+    }
+    throw new Error(uploadFailedWords(name))
   }
   return path
 }
@@ -138,7 +153,7 @@ export function useChatFiles({ userId, conversation, enabled, deps }) {
   const add = useCallback((fileList) => {
     if (!enabled) return
     for (const file of Array.from(fileList || [])) {
-      const chip = { id: newId(), file, name: String(file?.name || 'file'), size: Number(file?.size) || 0, status: 'reading', message: '', cut: false }
+      const chip = { id: newId(), file, name: String(file?.name || 'file'), size: Number(file?.size) || 0, status: 'reading', message: '', chars: null }
       const live = chipsRef.current.filter((c) => c.status !== 'refused')
       const tooMany = chatFilesRefusal([...live, chip])
       if (tooMany) {
@@ -154,8 +169,9 @@ export function useChatFiles({ userId, conversation, enabled, deps }) {
           patch(chip.id, { status: 'refused', message: got.refused?.message || chatFileWords().wrongKind(chip.name) })
           return
         }
-        const ready = { ...chip, kind: got.kind, cut: !!got.cut }
-        patch(chip.id, { kind: got.kind, cut: !!got.cut })
+        const chars = Number.isFinite(got.chars) ? got.chars : null
+        const ready = { ...chip, kind: got.kind, chars }
+        patch(chip.id, { kind: got.kind, chars })
         await send(ready)
       })()
     }

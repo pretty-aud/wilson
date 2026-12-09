@@ -125,8 +125,8 @@ SELECT ok(NOT has_table_privilege('authenticated', 'public.workspace_assistant_s
 SET LOCAL ROLE authenticated;
 SELECT public.t148_as('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'admin');
 SELECT is(public.t148_err($$INSERT INTO public.workspace_assistant_settings (assistant_on, allow_money, quiet_days) VALUES (true, true, 30)
-          ON CONFLICT (workspace_id) DO UPDATE SET assistant_on = EXCLUDED.assistant_on, allow_money = EXCLUDED.allow_money, quiet_days = EXCLUDED.quiet_days
-          RETURNING workspace_id$$), 'no refusal', 'B1 an admin turns the assistant on, by an upsert, in the caller''s exact shape');
+          RETURNING workspace_id, assistant_on, assistant_on_by, quiet_days$$), 'no refusal',
+  'B1 an admin''s first save turns the assistant on (the screen''s INSERT after its UPDATE changed no row; CONTRACT_DATA 5.9)');
 SELECT is(public.t148_count('14800000-0000-0000-0000-000000000005', 'user',
             $$SELECT count(*)::int FROM public.workspace_assistant_settings WHERE assistant_on AND allow_money AND quiet_days = 30 AND NOT allow_notes$$), 1,
   'B2 every member reads the settings; the switches not sent stay off');

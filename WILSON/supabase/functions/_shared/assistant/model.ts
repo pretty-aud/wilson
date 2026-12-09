@@ -51,23 +51,32 @@ const ANTHROPIC_VERSION = '2023-06-01'
 
 /** The real call. `fetchImpl` is handed in, so no test can reach the network by accident. */
 export function anthropicCall(opts: { key: string; model: string; effort: 'low' | 'medium' | 'high'; fetchImpl: typeof fetch; signal?: AbortSignal }): ModelCall {
+  // Some models in the approved catalogue refuse the effort setting: the first refusal that
+  // names it turns it off for the rest of this turn, and the same request goes again without it.
+  let withEffort = true
+  const send = (req: Parameters<ModelCall>[0]) => opts.fetchImpl(ANTHROPIC_MESSAGES, {
+    method: 'POST',
+    signal: opts.signal,
+    headers: { 'x-api-key': opts.key, 'anthropic-version': ANTHROPIC_VERSION, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: opts.model,
+      max_tokens: req.maxTokens,
+      system: req.system,
+      messages: req.messages,
+      tools: req.tools,
+      ...(withEffort ? { output_config: { effort: opts.effort } } : {}),
+    }),
+  })
   return async (req) => {
-    const res = await opts.fetchImpl(ANTHROPIC_MESSAGES, {
-      method: 'POST',
-      signal: opts.signal,
-      headers: { 'x-api-key': opts.key, 'anthropic-version': ANTHROPIC_VERSION, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        model: opts.model,
-        max_tokens: req.maxTokens,
-        system: req.system,
-        messages: req.messages,
-        tools: req.tools,
-        output_config: { effort: opts.effort },
-      }),
-    })
+    let res = await send(req)
     if (!res.ok) {
-      const text = await res.text().catch(() => '')
-      throw new ModelError(res.status, errorKind(res.status, text), `the model call failed (${res.status})`)
+      let text = await res.text().catch(() => '')
+      if (res.status === 400 && withEffort && /effort|output_config/i.test(text)) {
+        withEffort = false
+        res = await send(req)
+        text = res.ok ? '' : await res.text().catch(() => '')
+      }
+      if (!res.ok) throw new ModelError(res.status, errorKind(res.status, text), `the model call failed (${res.status})`)
     }
     const body = await res.json() as ModelReply
     if (!body || !Array.isArray(body.content)) throw new ModelError(502, 'other', 'the model answered without content')
