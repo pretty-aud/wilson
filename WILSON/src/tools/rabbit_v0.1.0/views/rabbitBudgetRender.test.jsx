@@ -11,6 +11,7 @@ import { render, cleanup, within, screen, fireEvent, act, waitFor } from '@testi
 import { _resetOverlaysForTests } from '../../../ui/overlay'
 // Review round two, R2-01: a question the app raises over a tab.
 import { Dialog } from '../../../ui/Dialog'
+import { ToastProvider } from '../../../ui/Toast'
 import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -2362,7 +2363,7 @@ describe('the agency fee switched on anywhere fills in the one default (F2, Q1)'
     const { NewProjectForm } = await import('./IntakeWizardView')
     const created = async (typed) => {
       const createProject = vi.fn(async () => ({ id: 'new' }))
-      const { container } = render(<NewProjectForm createProject={createProject} onCreated={vi.fn()} onCancel={vi.fn()} />)
+      const { container } = render(<ToastProvider><NewProjectForm createProject={createProject} onCreated={vi.fn()} onCancel={vi.fn()} /></ToastProvider>)
       fireEvent.change(container.querySelector('input[type="text"]'), { target: { value: 'Fee test' } })
       fireEvent.click(screen.getByRole('checkbox', { name: 'Enable' }))
       const pct = container.querySelector('input[type="number"][placeholder="20"]')
@@ -2386,7 +2387,7 @@ describe('the agency fee switched on anywhere fills in the one default (F2, Q1)'
     expect(fifteen.confirm).toContain('Agency fee15%')
     // CONTROL: the fee not ticked writes no percentage.
     const createProject = vi.fn(async () => ({ id: 'new' }))
-    const { container } = render(<NewProjectForm createProject={createProject} onCreated={vi.fn()} onCancel={vi.fn()} />)
+    const { container } = render(<ToastProvider><NewProjectForm createProject={createProject} onCreated={vi.fn()} onCancel={vi.fn()} /></ToastProvider>)
     fireEvent.change(container.querySelector('input[type="text"]'), { target: { value: 'Fee test' } })
     fireEvent.click(screen.getByRole('button', { name: 'Review and create' }))
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Confirm and create' })) })

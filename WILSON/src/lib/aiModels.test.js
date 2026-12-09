@@ -23,7 +23,10 @@ describe('REGISTRY integrity', () => {
   it('covers every call site the S19 audit found', () => {
     // 28 call sites across six files. If this number moves, the audit moved —
     // re-run the mapping before changing it, don't just bump the constant.
-    expect(REGISTRY).toHaveLength(28)
+    // 2026-12-09: 29 with `assistant.turn`, the server-side assistant's one
+    // model call (supabase/functions/_shared/assistant/model.ts, chosen on the
+    // server by this registry's order; a test there pins the key).
+    expect(REGISTRY).toHaveLength(29)
   })
 
   it('has unique keys', () => {

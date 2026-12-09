@@ -47,6 +47,7 @@ import RateCardPageRoot from './components/RateCard'
 import TeamMembersPageRoot from './components/TeamMembers/TeamMembersPage'
 import ProjectFilesExplorer from './components/Resources/ProjectFilesExplorer'
 import DashboardPageRoot from './components/Dashboard/DashboardPage'
+import { notePipelineRequest } from './pipeline/openPipeline'
 import AdminTerminalPage from './components/AdminTerminal/AdminTerminalPage'
 import HelpPageRoot from './components/HelpPage'
 import UpdatePrompt from './components/UpdatePrompt'
@@ -95,7 +96,12 @@ import SessionWarning, { describeSessionExpiry, HELD_REFUSED_NOTICE } from './cl
 import ConnectionLostBanner from './cloud/ConnectionLostBanner'
 import { connectionWatchdog } from './cloud/connectionWatchdog'
 import { reportAppEvent } from './cloud/errorCodes'
-import { RabbitProvider } from './tools/rabbit_v0.1.0/state/RabbitProvider'
+import { RabbitProvider, useRabbit } from './tools/rabbit_v0.1.0/state/RabbitProvider'
+import { ASSISTANT_CHAT } from './agent/assistantSwitch'
+import { useAssistantChat } from './agent/useAssistantChat'
+import { useDueReminders } from './agent/useDueReminders'
+import { handOffToDog, filesForDog } from './agent/dogHandOff'
+import { followAssistantLink, OPEN_ITEM, openItemFromEvent } from './agent/chatLinks'
 // Post-overhaul S3c, step 7 (D12): an unsaved edit asks before every exit.
 import { hasUnsavedWork, confirmLeave, unsavedForClose, subscribeLeaveGuards } from './tools/rabbit_v0.1.0/state/leaveGuard'
 // S3c review round 1 (R1-11): the close question takes the keyboard as a dialog does.
@@ -1961,11 +1967,13 @@ export default function App() {
   useEffect(() => {
     const toDashboard = () => { navigateToRef.current('dashboard'); };
     window.addEventListener('wilson:open-dashboard-note', toDashboard);
-    // The Pipeline tab (src/pipeline/openPipeline.js), asked for the same way.
-    window.addEventListener('wilson:open-pipeline', toDashboard);
+    // The Pipeline tab (src/pipeline/openPipeline.js), asked for the same way;
+    // the request waits there until the Pipeline takes it.
+    const toPipeline = (e) => { notePipelineRequest(e?.detail); navigateToRef.current('dashboard'); };
+    window.addEventListener('wilson:open-pipeline', toPipeline);
     return () => {
       window.removeEventListener('wilson:open-dashboard-note', toDashboard);
-      window.removeEventListener('wilson:open-pipeline', toDashboard);
+      window.removeEventListener('wilson:open-pipeline', toPipeline);
     };
   }, []);
   useEffect(() => {
@@ -2824,6 +2832,24 @@ export default function App() {
 // change of page or a sign-out writes (whether the chat is open, whether the
 // pet is on screen, the Create Egg result). App sets the pet through the
 // handle (its `setPetData`).
+// The assistant's view of the screen (build 8): R.A.B.B.I.T.'s open project, its
+// store and its reload, and the Pipeline panel that says it is open. Drawn only on
+// the assistant's road, so on the old road nothing renders for a R.A.B.B.I.T. change.
+function AssistantScreenProbe({ into }) {
+  const rabbit = useRabbit();
+  useLayoutEffect(() => {
+    into.current.rabbitProjectId = rabbit?.activeProjectId ?? null;
+    into.current.adapterMode = rabbit?.adapterMode ?? null;
+    into.current.reloadActiveProject = rabbit?.reloadActiveProject;
+  });
+  useEffect(() => {
+    const onOpen = (e) => { into.current.pipelineItem = openItemFromEvent(e); };
+    window.addEventListener(OPEN_ITEM, onOpen);
+    return () => window.removeEventListener(OPEN_ITEM, onOpen);
+  }, [into]);
+  return null;
+}
+
 function PetHost({
   ref, children,
   authed, currentPage, showOverlay, perms, isDarkPage, petBottomOffset, petVisible,
@@ -2862,6 +2888,32 @@ function PetHost({
   // which it does when the person signs out or changes. An answer, or a hatch
   // dialog, set going before the count moved is the leaving person's.
   const personChangesRef = useRef(0);
+  // ── The assistant's road (build 8; src/agent/assistantSwitch.js says when) ──
+  const assistantCtxRef = useRef({});
+  assistantCtxRef.current.page = currentPage;
+  const assistant = useAssistantChat({
+    enabled: ASSISTANT_CHAT && !!authed,
+    userId: perms?.userId || null,
+    personChangesRef,
+    contextRef: assistantCtxRef,
+  });
+  const assistantRef = useRef(assistant);
+  assistantRef.current = assistant;
+  // A person's own due reminders, shown by the pet until their Slack is linked
+  // (on the assistant's road: the assistant is what sets them).
+  const reminders = useDueReminders({ enabled: ASSISTANT_CHAT && !!authed, userId: perms?.userId || null });
+  const dueCount = reminders.due.length;
+  const dueSeenRef = useRef(0);
+  useEffect(() => {
+    if (dueCount > dueSeenRef.current) {
+      setAttentionJump(true);
+      const t = setTimeout(() => setAttentionJump(false), 500);
+      dueSeenRef.current = dueCount;
+      return () => clearTimeout(t);
+    }
+    dueSeenRef.current = dueCount;
+    return undefined;
+  }, [dueCount]);
   // App's loads, its stale-copy refresh and its sign-out set the pet through
   // this. 🚨 F4, review round 1 (A-3; OUTSTANDING F4-04): WHEN APP BLANKS THE
   // PET, THE PERSON IS LEAVING (a sign-out, or another account signed in over
@@ -2884,6 +2936,7 @@ function PetHost({
         setChatThinking(false);
         setShowHatchModal(false);
         setHatchNameInput('');
+        assistantRef.current.reset();
       }
       setPetData(next);
     },
@@ -3258,22 +3311,6 @@ function PetHost({
       .join(', ');
     context += '\nAVAILABLE PAGES: ' + pageList;
 
-    // RABBIT knowledge snippet — appended when the user is on the
-    // RABBIT page so the companion can field tool-specific questions
-    // without polluting the base companion prompt for other tools.
-    if (currentPage === 'rabbit') {
-      context += `\n\nRABBIT KNOWLEDGE:`;
-      context += `\nRABBIT is a production-planning tool with this hierarchy: Workspace → Projects → Phases → Assets → Tasks. Each task carries bid_days, logged_days, status, priority, and an assigned_role_slug. Task dependencies form a DAG; the critical path is the longest-weighted chain through that DAG by bid_days.`;
-      context += `\nTabs (left submenu): Project Summary (overview cards), Project Assets (table or gallery, inline editing, type/phase filters), Timeline (Gantt with day/week/month/quarter/year zoom + critical path highlight), Budget (Summary / By Phase / By Role / By Asset / Custom), Intake Wizard (Prepare → Run → Review — turns source documents into a structured breakdown via the Anthropic API).`;
-      context += `\nResources submenu (slide-out): Projects (list + create), Rate Card (workspace-level role/day_rate table), Settings (adapter mode, default currency, default rate card).`;
-      context += `\nStorage adapters: Local Server (default, single-user, in-app Express), Supabase (multi-user Postgres), Google Drive (read-only sync; writes deferred to v0.2).`;
-      context += `\nTask statuses (10): bidding, waiting_to_start, in_progress, blocked, on_hold, pending_review, revisions, approved, final, omitted. Done = approved/final/omitted.`;
-      context += `\nAsset types include character, environment, prop, vehicle, vfx, animation, rig, model, texture, audio, vo, music, cinematic, ui, level, script, treatment, concept, storyboard, illustration, document, deliverable, other (24 total).`;
-      context += `\nIntake supported formats: PDF, DOCX, PPTX, TXT, MD only. The wizard's AI features are included with the workspace sign-in — no API key setup needed.`;
-      context += `\nCommon flows: import a script → Intake Wizard. Switch projects → project picker in the RABBIT header. Set day rates → Rate Card page. Mark a task done → inline-edit its status on the Project Assets tab. Change adapter or default currency → App settings → Storage tab.`;
-      context += `\nRABBIT is currently v0.1.0 inside WILSON v0.6. Costs in the budget tabs come from the active rate card; tasks whose role isn't in the card compute at 0 (the Summary tab surfaces a warning).`;
-    }
-
     // Pet status context
     if (petData) {
       context += `\n\nPET STATUS:`;
@@ -3425,6 +3462,7 @@ function PetHost({
   const handleCompanionNavLink = useCallback((navStr) => {
     // navStr format: "nav:type:slug" or "nav:type:slug:subslug"
     const parts = navStr.replace(/^nav:/, '').split(':');
+    if (followAssistantLink(parts, { navigateTo })) { setCompanionOpen(false); return; }
     const type = parts[0];
     if (type === 'quiz' || type === 'library' || type === 'hotkeys' || type === 'functions') {
       navigateTo('otter');
@@ -3600,6 +3638,31 @@ function PetHost({
     onNewPet,
   }), [settingsPet, handlePetModeToggle, handleDifficultyChange, handlePetReset, onNewPet]);
 
+  // The assistant's road: the text box empties once the message is in the
+  // conversation; "Open D.O.G. with this" brings the files down and goes there.
+  const sendAssistant = useCallback(() => {
+    assistantRef.current.send(chatInputRef.current, {
+      onAccepted: () => { chatInputRef.current = ''; setChatInput(''); },
+    });
+  }, []);
+  const openDog = useCallback(async (action) => {
+    const { files, missing } = await filesForDog(action?.files, { userId: perms?.userId || null });
+    handOffToDog({ context: action?.context, files });
+    if (missing.length) {
+      assistantRef.current.note(`${missing.join(', ')} could not be brought to D.O.G. Attach ${missing.length === 1 ? 'it' : 'them'} there.`);
+    }
+    navigateTo('dog');
+    setCompanionOpen(false);
+  }, [perms?.userId, navigateTo, setCompanionOpen]);
+  const assistantView = ASSISTANT_CHAT ? {
+    files: assistant.files,
+    attachBlocked: assistant.attachBlocked,
+    onUndo: assistant.undo,
+    onReply: (text) => assistantRef.current.send(text),
+    onContinue: () => assistantRef.current.send('continue'),
+    onOpenDog: openDog,
+  } : null;
+
   // ── The companion, built here and drawn by <PetCompanionSlot> (F4) ──
   const petCompanion = petData && (
       <PetCompanionWithAgent
@@ -3614,13 +3677,16 @@ function PetHost({
         petIsCloudBacked={!!perms.userId}
         companionOpen={companionOpen}
         onCompanionToggle={setCompanionOpen}
-        chatMessages={chatMessages}
+        chatMessages={ASSISTANT_CHAT ? assistant.messages : chatMessages}
         chatInput={chatInput}
         onChatInputChange={handleChatInputChange}
-        onSendChat={sendChat}
-        onClearChat={() => setChatMessages([])}
-        chatLoading={chatLoading}
-        chatThinking={chatThinking}
+        onSendChat={ASSISTANT_CHAT ? sendAssistant : sendChat}
+        onClearChat={ASSISTANT_CHAT ? assistant.clear : () => setChatMessages([])}
+        chatLoading={ASSISTANT_CHAT ? assistant.busy : chatLoading}
+        chatThinking={ASSISTANT_CHAT ? assistant.busy : chatThinking}
+        assistant={assistantView}
+        dueReminders={reminders.due}
+        onReminderDone={reminders.done}
         feedbackJustRated={feedbackJustRated}
         thumbFlash={thumbFlash}
         onThumbRating={handleThumbRating}
@@ -3647,6 +3713,7 @@ function PetHost({
   return (
     <PetSettingsContext.Provider value={petSettings}>
       <PetCompanionContext.Provider value={petCompanion}>
+        {ASSISTANT_CHAT && <AssistantScreenProbe into={assistantCtxRef} />}
         {children}
       </PetCompanionContext.Provider>
     </PetSettingsContext.Provider>

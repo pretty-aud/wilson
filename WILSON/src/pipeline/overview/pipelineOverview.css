@@ -89,15 +89,19 @@
     overflow-y: auto;
   }
   .plo-list-fill { flex: 1; max-height: 320px; }
+  /* Each row is its own grid, so the columns are fixed widths: an amount and
+     a date line up from row to row. "Overdue · Sat, Feb 28" fits 11.5em. */
   .plo-row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto 8.5em;
+    grid-template-columns: minmax(0, 1fr) 7.5em 11.5em;
     gap: 12px;
     align-items: baseline;
     padding: 6px 0;
     border-bottom: 1px solid var(--color-rule);
     font-size: var(--text-dense);
   }
+  .plo-bids > .plo-row { grid-template-columns: minmax(0, 1fr) 7.5em 4.5em; }
+  .plo-quiet > .plo-row { grid-template-columns: minmax(0, 1fr) 6em 6.5em; }
   .plo-step > .plo-row { border-bottom: 0; padding-bottom: 2px; }
   .plo-step { border-bottom: 1px solid var(--color-rule); padding-bottom: 6px; }
   .plo-step-text {
@@ -147,6 +151,8 @@
 
   /* ═══ The pie ═══ */
   .plo-pie-controls { display: inline-flex; align-items: center; gap: 12px; }
+  /* The tab bar keeps its width beside the period; shrunk, its tabs wrap into a column. */
+  .plo-pie-controls > .ui-tabs { flex: none; }
   .plo-pie { display: flex; align-items: center; gap: 24px; min-width: 0; }
   .plo-pie-chart { flex: none; }
   .plo-slice {

@@ -1012,8 +1012,16 @@ export async function runMigration({ workspaceId, dryRun = false, onProgress, lo
     if (bid.amount != null) {
       let refused = true
       try {
+        // Never an upsert: the database grants UPDATE on the figures only, and
+        // an upsert also sets project_id, so it is always refused. An arriving
+        // project has no deal row unless the database made an empty one (a
+        // stage given): insert, and on that row (23505) update the figure.
         const { error } = await supabase.from('project_deals').insert({ project_id: projectId, bid_budget: bid.amount })
-        refused = !!error
+        if (!error) refused = false
+        else if (error.code === '23505') {
+          const { data, error: again } = await supabase.from('project_deals').update({ bid_budget: bid.amount }).eq('project_id', projectId).select('id')
+          refused = !!again || !(Array.isArray(data) && data.length > 0)
+        }
       } catch { /* refused */ }
       if (!refused) { report.bidBudgets.carried++; return }
     }

@@ -5,7 +5,8 @@
 // back or something it shows changes: a deal, a payment or a next step (the
 // pane follows the company's pipeline topic and moves a number per table,
 // usePipelineLive), or a project's own row (its stage, dates, title: they
-// come on the company's channel that carries projects today). Events carry
+// come on the company's channel that carries projects today, which the
+// Overview's ProjectRowChanges follows and tells noteProjectRowChange). Events carry
 // ids only; each read is as the person, and the database decides which deals,
 // payments and next steps come back, so a project's manager gets the projects
 // they manage.
@@ -24,7 +25,6 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { usePermissions } from '../../permissions/usePermissions'
-import { useRabbit } from '../../tools/rabbit_v0.1.0/state/RabbitProvider'
 import { usePipelineData } from '../data/PipelineDataContext'
 import { usePipelineLive } from '../PipelinePanels'
 import { isMissingCode } from '../data/errors'
@@ -65,7 +65,6 @@ export function useOverviewData({ shown, reads = overviewReads }) {
   const perms = usePermissions()
   const data = usePipelineData()
   const live = usePipelineLive()
-  const subscribeWorkspaceEvents = useRabbit()?.subscribeWorkspaceEvents
   const ready = !!perms?.ready
   const userId = perms?.userId ?? null
   const workspaceId = perms?.workspaceId ?? null
@@ -79,6 +78,17 @@ export function useOverviewData({ shown, reads = overviewReads }) {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
+
+  // Another person, another company, or signed out: nothing of the last one's
+  // stays on screen (cleared while drawing, React's pattern for state that
+  // follows a prop), and an answer still on its way for them is dropped.
+  const owner = `${userId ?? ''}:${workspaceId ?? ''}`
+  const [stateOwner, setStateOwner] = useState(owner)
+  if (stateOwner !== owner) {
+    setStateOwner(owner)
+    setState(START)
+  }
+  useEffect(() => { seqRef.current += 1 }, [owner])
 
   const load = useCallback(async () => {
     if (!ready || !userId || !workspaceId || offline) return
@@ -130,13 +140,10 @@ export function useOverviewData({ shown, reads = overviewReads }) {
 
   // A change while on screen: read again once the burst settles. A change
   // while hidden is caught by the read above when the Overview comes back.
+  // A project's own row changing is told by noteProjectRowChange (the
+  // Overview's ProjectRowChanges follows the company's channel for it).
   const [projectsMoved, setProjectsMoved] = useState(0)
-  useEffect(() => {
-    if (!shown || typeof subscribeWorkspaceEvents !== 'function') return undefined
-    return subscribeWorkspaceEvents((event) => {
-      if (event?.table === 'projects' || event?.op === 'RESYNC') setProjectsMoved((n) => n + 1)
-    })
-  }, [shown, subscribeWorkspaceEvents])
+  const noteProjectRowChange = useCallback(() => setProjectsMoved((n) => n + 1), [])
   const liveKey = LIVE_TABLES.reduce((n, table) => n + (live[table] || 0), projectsMoved)
   const liveRef = useRef(liveKey)
   useEffect(() => {
@@ -169,5 +176,5 @@ export function useOverviewData({ shown, reads = overviewReads }) {
     return saved
   }, [reads, workspaceId])
 
-  return { ...state, isAdmin, offline, liveKey, reload: load, setReminderDone, saveQuietDays }
+  return { ...state, isAdmin, offline, liveKey, reload: load, setReminderDone, saveQuietDays, noteProjectRowChange }
 }

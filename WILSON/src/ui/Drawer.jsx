@@ -27,7 +27,8 @@
 import { useEffect } from 'react'
 
 // xl (420) is B3c-KR-1: R.A.B.B.I.T.'s edit history and Timeline settings.
-const WIDTHS = ['sm', 'md', 'lg', 'xl']
+// xxl (560): the Pipeline's client and project panels (a deal's payments).
+const WIDTHS = ['sm', 'md', 'lg', 'xl', 'xxl']
 
 export function Drawer({
   open,
