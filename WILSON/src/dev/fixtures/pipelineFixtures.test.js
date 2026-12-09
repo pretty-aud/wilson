@@ -203,3 +203,12 @@ describe('each client\'s projects for a person who is not an admin (her answer)'
     expect((await api.listClientProjects(C.acme)).map((p) => p.id).sort()).toEqual([P.acmeLaunch, P.acmeStorefront].sort())
   })
 })
+
+describe("the person's reminders, as the database lets them read them (0146)", () => {
+  it("the admin reads all three; the manager not the one about Zenith, a client they cannot see", () => {
+    expect(as().fx.pipeline.world.reminders).toHaveLength(3)
+    const bodies = as("manager").fx.pipeline.world.reminders.map((r) => r.body)
+    expect(bodies).not.toContain("Send Zenith the final invoice")
+    expect(bodies).toContain("Call Sam at Acme about the storefront bid")
+  })
+})

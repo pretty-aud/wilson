@@ -195,6 +195,9 @@ export function createPipelineFixtures({ store, userId, appRole, workspaceId, sa
   const maySeeClient = (c) => !!c && !c.deleted_at && (isAdmin || c.created_by === userId || clientManagedByMe(c.id))
   const mayWriteClient = (c) => maySeeClient(c) && (isAdmin || isCompanyManager || c.created_by === userId || clientManagedByMe(c.id))
   const clientOf = (id) => w.clients.find((c) => c.id === id) || null
+  // 0146's reminders rule: a person reads their own reminders whose project
+  // they can open and whose client they can see. The other builds read this array.
+  w.reminders = w.reminders.filter((r) => (r.project_id == null || visibleProject(projectOf(r.project_id))) && (r.client_id == null || maySeeClient(clientOf(r.client_id))))
   const sales = (p) => ({ id: p.id, title: p.title, status: p.status, client_id: p.client_id ?? null, client_name: p.client_name ?? null, sales_stage: p.sales_stage ?? null, budget_currency: p.budget_currency || 'USD', start_date: p.start_date ?? null, end_date: p.end_date ?? null, updated_at: p.updated_at ?? null, budget_margin_pct: p.budget_margin_pct ?? null, budget_contingency_pct: p.budget_contingency_pct ?? null, budget_agency_enabled: p.budget_agency_enabled ?? null, budget_agency_pct: p.budget_agency_pct ?? null })
   const linkList = (kind) => (kind === 'client' ? { list: w.clientLinks, parent: 'client_id' } : kind === 'project' ? { list: w.projectLinks, parent: 'project_id' } : null)
   const mayReadParent = (kind, id) => (kind === 'client' ? maySeeClient(clientOf(id)) : visibleProject(projectOf(id)))
