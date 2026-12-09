@@ -1,5 +1,6 @@
 -- =============================================================================
--- 164_assistant_record.sql: the assistant's record and the request marks (0156).
+-- 164_assistant_record.sql: the assistant's record and the request marks (0156),
+-- narrowed by 0157 and hardened by 0158.
 --
 -- A. Structure: row security enabled and forced; no foreign key (the record
 --    outlives what it records); no client role writes; anon reads nothing;
@@ -10,9 +11,9 @@
 --    live membership row, not the token); a company manager reads none.
 -- C. Writing: a member's own session cannot insert, change or delete; the
 --    server can insert and close a row once (every closing column), cannot
---    change a closed row, delete one or rewrite who or where (0157); the checks
+--    change a closed row (0158), delete one or rewrite who or where (0157); the checks
 --    refuse a bad kind, a bad model id, a bad reason, a class outside the
---    seven, and a tool list holding anything but names (0157).
+--    seven (0158), and a tool list holding anything but names (0157, 0158).
 -- D. Marks: the headers when no setting is set; the settings when either is
 --    set; nothing when nothing is set or the headers are not JSON; anon may
 --    not call it.
