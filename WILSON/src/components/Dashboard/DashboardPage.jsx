@@ -47,6 +47,7 @@ import ProfileSection from '../settings/ProfileSection'
 import DashboardTasksView from './DashboardTasksView'
 import { LazyPart } from '../LazyPageBoundary'
 import { OPEN_DASHBOARD_NOTE, peekPendingNote } from '../../tools/rabbit_v0.1.0/state/linkedThings'
+import { usePipelineTab, PipelinePart } from '../../pipeline/PipelineTab'
 import { Tabs, Toolbar } from '../../ui'
 import './dashboard.css'
 
@@ -73,6 +74,8 @@ export default function DashboardPage() {
   // for state that follows a prop), so the first draw with the tab shown already holds it, never an empty frame.
   const [notesOpened, setNotesOpened] = useState(tab === 'notes')
   if (tab === 'notes' && !notesOpened) setNotesOpened(true)
+  // The Pipeline tab (src/pipeline/PipelineTab.jsx): in the bar only once the database said yes.
+  const pipeline = usePipelineTab({ tab, setTab, tabs: TABS })
 
   // F4 (2026-11-13): the page no longer reads R.A.B.B.I.T.'s provider. It read
   // the whole value for the strip's two props, so it was drawn again at every
@@ -86,7 +89,7 @@ export default function DashboardPage() {
         <Tabs
           label="Dashboard views"
           panelId={DASH_PANEL_ID}
-          items={TABS}
+          items={pipeline.items}
           value={tab}
           onChange={setTab}
         />
@@ -95,7 +98,7 @@ export default function DashboardPage() {
       {/* The region the tabs switch. One tabpanel, three mounted children, of
           which one is shown — the hidden siblings are how this page keeps its
           state, not three panels the tablist has to point at. */}
-      <div className="dash-panel" id={DASH_PANEL_ID} role="tabpanel" aria-label={`${TABS.find(t => t.id === tab)?.label} view`}>
+      <div className="dash-panel" id={DASH_PANEL_ID} role="tabpanel" aria-label={`${pipeline.items.find(t => t.id === tab)?.label} view`}>
         <div className="dash-tabpane" style={{ display: tab === 'tasks' ? 'flex' : 'none' }}>
           <DashboardTasksView />
         </div>
@@ -105,6 +108,9 @@ export default function DashboardPage() {
               {({ default: NotesView }) => <NotesView />}
             </LazyPart>
           )}
+        </div>
+        <div className="dash-tabpane" style={{ display: pipeline.shown ? 'flex' : 'none' }}>
+          {pipeline.opened && <PipelinePart shown={pipeline.shown} />}
         </div>
         <div className="dash-tabpane dash-tabpane-scroll" style={{ display: tab === 'profile' ? 'block' : 'none' }}>
           {/* 🚨 THE LIGHT BRIDGE, AND IT IS TEMPORARY.

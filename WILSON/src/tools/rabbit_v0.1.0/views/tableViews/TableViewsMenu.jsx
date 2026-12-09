@@ -359,7 +359,7 @@ function ViewsList({
   }
   async function remove(v) {
     const index = rows.findIndex(x => x.id === v.id)
-    const yes = await ask({ title: `Delete ${v.name} for everyone on this project?`, confirm: 'Delete', danger: true })
+    const yes = await ask({ title: `Delete ${v.name} for ${tv.everyone || 'everyone on this project'}?`, confirm: 'Delete', danger: true })
     // Cancel: back to the … it came from (R1-13).
     if (!yes) { setPendingFocus({ id: v.id, col: 'more' }); return }
     try {
