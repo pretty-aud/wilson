@@ -3643,7 +3643,11 @@ function PetHost({
     });
   }, []);
   const openDog = useCallback(async (action) => {
+    const asked = personChangesRef.current;
     const { files, missing } = await filesForDog(action?.files, { userId: perms?.userId || null });
+    // The files are the asker's: a sign-out or a change of person while they
+    // came down hands nothing to whoever opens D.O.G. next.
+    if (personChangesRef.current !== asked) return;
     handOffToDog({ context: action?.context, files });
     if (missing.length) {
       assistantRef.current.note(`${missing.join(', ')} could not be brought to D.O.G. Attach ${missing.length === 1 ? 'it' : 'them'} there.`);

@@ -50,6 +50,13 @@ describe('the pet sends through the assistant\'s road when the switch is on', ()
     expect(blank).toContain('assistantRef.current.reset();')
   })
 
+  it('Open D.O.G. hands nothing over once its asker has gone', () => {
+    const at = APP.indexOf('const openDog = useCallback(async (action) => {')
+    const fn = APP.slice(at, APP.indexOf('handOffToDog({ context: action?.context, files });', at))
+    expect(fn).toContain('const asked = personChangesRef.current;')
+    expect(fn.indexOf('if (personChangesRef.current !== asked) return;')).toBeGreaterThan(fn.indexOf('await filesForDog('))
+  })
+
   it('the pet shows the person\'s due reminders on the assistant\'s road only', () => {
     expect(APP).toContain('const reminders = useDueReminders({ enabled: ASSISTANT_CHAT && !!authed, userId: perms?.userId || null });')
     expect(APP).toContain('dueReminders={reminders.due}')
