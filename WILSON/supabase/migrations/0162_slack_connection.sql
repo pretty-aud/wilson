@@ -34,9 +34,9 @@
 --       the linked company as the active one; NULL unless Slack is switched
 --       on, the person's link is confirmed and the person is a live member
 --       there; aal fixed at aal1 (Slack is not a second factor).
---   slack_match_member(workspace, email)    service only. The one active
---       member of that company whose confirmed sign-in email is this one, or
---       NULL (none, or more than one, or an address WILSON synthesized).
+--   slack_match_members(workspace, people)  service only. For each Slack
+--       person, the one active member of that company whose confirmed sign-in
+--       email is theirs (none, several, or a synthesized address: left out).
 --   slack_event_claim(workspace, event id)  service only. True the first time.
 --   slack_note_delivery(workspace, ok)      service only. The card's stamps.
 --   slack_identity_mine()                   a person: their own proposals.
@@ -274,50 +274,59 @@ GRANT EXECUTE ON FUNCTION public.assistant_claims_for(uuid, uuid) TO service_rol
 COMMENT ON FUNCTION public.assistant_claims_for(uuid, uuid) IS
   '0162: the claims a Slack turn of the assistant runs under, from custom_access_token_hook for that person with the company as the active one, read live at the turn; NULL unless the company''s Slack is switched on, the person holds a confirmed link to its connected Slack workspace, and the person is a live member of the company; aal always aal1, is_platform_operator always false. Service role only.';
 
--- The one active member of the company whose confirmed sign-in email is this
--- one. NULL for none, for more than one (sign-in emails differ by case only,
--- which GoTrue's unique index allows), for an unconfirmed, deleted or banned
--- account, and for an address WILSON synthesized for an account made without
--- one (admin-create-user: a domain of WILSON's own that no person reads).
-CREATE OR REPLACE FUNCTION public.slack_match_member(p_workspace uuid, p_email text)
-RETURNS uuid
+-- The email match, for many Slack people at once (the sync reads a whole Slack
+-- workspace in one call). p_people is a JSON array of {"slack": <user id>,
+-- "email": <Slack's confirmed email>}, at most 2,000. For each Slack person it
+-- answers the one active member of the company whose confirmed sign-in email
+-- is that email, and leaves out everyone else: no member; more than one (sign-in
+-- emails that differ by case only, which GoTrue's unique index allows); an
+-- unconfirmed, deleted or banned account; an address WILSON synthesized for an
+-- account made without one (admin-create-user: a domain of WILSON's own that
+-- no person reads). A match only feeds a PROPOSAL; no email is stored.
+CREATE OR REPLACE FUNCTION public.slack_match_members(p_workspace uuid, p_people jsonb)
+RETURNS TABLE (slack_user_id text, user_id uuid)
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
 SET search_path = public
 AS $$
-DECLARE
-  v_email text := lower(btrim(coalesce(p_email, '')));
-  v_users uuid[];
 BEGIN
-  IF p_workspace IS NULL OR v_email !~ '^[^@[:space:]]+@[^@[:space:]]+$' THEN
-    RETURN NULL;
+  IF p_workspace IS NULL OR p_people IS NULL OR jsonb_typeof(p_people) <> 'array' THEN
+    RETURN;
   END IF;
-  IF right(v_email, char_length('@mail.petalstudios.co')) = '@mail.petalstudios.co' THEN
-    RETURN NULL;
+  IF jsonb_array_length(p_people) > 2000 THEN
+    RAISE EXCEPTION 'slack_match_members: at most 2000 people a call' USING ERRCODE = '22023';
   END IF;
-  SELECT array_agg(wm.user_id)
-    INTO v_users
-    FROM public.workspace_members wm
-    JOIN auth.users u ON u.id = wm.user_id
-   WHERE wm.workspace_id = p_workspace
-     AND wm.is_active
-     AND lower(btrim(u.email)) = v_email
-     AND u.email_confirmed_at IS NOT NULL
-     AND u.deleted_at IS NULL
-     AND (u.banned_until IS NULL OR u.banned_until <= now());
-  IF coalesce(array_length(v_users, 1), 0) <> 1 THEN
-    RETURN NULL;
-  END IF;
-  RETURN v_users[1];
+  RETURN QUERY
+  WITH asked AS (
+    SELECT DISTINCT x.slack AS slack_user_id, lower(btrim(x.email)) AS email
+      FROM jsonb_to_recordset(p_people) AS x(slack text, email text)
+     WHERE x.slack ~ '^[UW][A-Z0-9]{2,30}$'
+       AND lower(btrim(x.email)) ~ '^[^@[:space:]]+@[^@[:space:]]+$'
+       AND right(lower(btrim(x.email)), char_length('@mail.petalstudios.co')) <> '@mail.petalstudios.co'
+  ), members AS (
+    SELECT wm.user_id AS uid, lower(btrim(u.email)) AS email
+      FROM public.workspace_members wm
+      JOIN auth.users u ON u.id = wm.user_id
+     WHERE wm.workspace_id = p_workspace
+       AND wm.is_active
+       AND u.email_confirmed_at IS NOT NULL
+       AND u.deleted_at IS NULL
+       AND (u.banned_until IS NULL OR u.banned_until <= now())
+  )
+  SELECT a.slack_user_id, (array_agg(m.uid))[1]
+    FROM asked a
+    JOIN members m ON m.email = a.email
+   GROUP BY a.slack_user_id
+  HAVING count(DISTINCT m.uid) = 1;
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.slack_match_member(uuid, text) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.slack_match_member(uuid, text) TO service_role;
+REVOKE ALL ON FUNCTION public.slack_match_members(uuid, jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.slack_match_members(uuid, jsonb) TO service_role;
 
-COMMENT ON FUNCTION public.slack_match_member(uuid, text) IS
-  '0162: the single active member of the company whose confirmed sign-in email equals the given one (lower-cased, trimmed), else NULL (none, several, unconfirmed, deleted, banned, or a synthesized address). It only feeds a PROPOSAL in slack_identities. Service role only; the email is never stored.';
+COMMENT ON FUNCTION public.slack_match_members(uuid, jsonb) IS
+  '0162: for each {slack, email} given, the single active member of the company whose confirmed sign-in email equals it (lower-cased, trimmed); none, several, unconfirmed, deleted, banned and synthesized addresses are left out. At most 2,000 a call. It only feeds a PROPOSAL in slack_identities. Service role only; no email is stored.';
 
 -- Take a Slack event id once. Clears the company's ids older than two days
 -- first, so the table needs no timer.
@@ -478,8 +487,8 @@ BEGIN
   -- The four service functions are the service role's alone.
   IF has_function_privilege('authenticated', 'public.assistant_claims_for(uuid, uuid)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.assistant_claims_for(uuid, uuid)', 'EXECUTE')
-     OR has_function_privilege('authenticated', 'public.slack_match_member(uuid, text)', 'EXECUTE')
-     OR has_function_privilege('anon', 'public.slack_match_member(uuid, text)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.slack_match_members(uuid, jsonb)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.slack_match_members(uuid, jsonb)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.slack_event_claim(uuid, text)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.slack_note_delivery(uuid, boolean)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.slack_identity_mine()', 'EXECUTE')

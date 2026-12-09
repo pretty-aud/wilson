@@ -7,7 +7,7 @@
 --    confirmed and declined; one live Slack account per WILSON account in a
 --    Slack workspace; only a member of the company can be linked; leaving the
 --    company removes the link.
--- C. slack_match_member: the email match. Ignores capitals and outer spaces;
+-- C. slack_match_members: the email match. Ignores capitals and outer spaces;
 --    never matches an unconfirmed, deleted or banned account, a deactivated
 --    member, a member of another company, two accounts with one email, or an
 --    address WILSON synthesized; a person in two companies matches in each.
@@ -27,7 +27,7 @@
 -- =============================================================================
 
 BEGIN;
-SELECT plan(55);
+SELECT plan(57);
 
 SELECT * FROM tests.rls_setup();
 
@@ -128,40 +128,61 @@ DELETE FROM public.workspace_members WHERE workspace_id = '11111111-1111-1111-11
 SELECT is((SELECT count(*)::int FROM public.slack_identities WHERE slack_user_id = 'U0TMP'), 0,
   'leaving the company removes the link');
 
--- ── C. slack_match_member ───────────────────────────────────────────────────
+-- ── C. slack_match_members ──────────────────────────────────────────────────
+
+-- One Slack person asked at a time, through the batch function itself.
+CREATE FUNCTION public.t173_match(p_ws uuid, p_email text) RETURNS uuid LANGUAGE sql AS $f$
+  SELECT m.user_id FROM public.slack_match_members(p_ws,
+    jsonb_build_array(jsonb_build_object('slack', 'U0ASKER', 'email', p_email))) m
+$f$;
 
 SELECT ok(
-  NOT has_function_privilege('authenticated', 'public.slack_match_member(uuid, text)', 'EXECUTE')
-  AND NOT has_function_privilege('anon', 'public.slack_match_member(uuid, text)', 'EXECUTE')
-  AND has_function_privilege('service_role', 'public.slack_match_member(uuid, text)', 'EXECUTE'),
+  NOT has_function_privilege('authenticated', 'public.slack_match_members(uuid, jsonb)', 'EXECUTE')
+  AND NOT has_function_privilege('anon', 'public.slack_match_members(uuid, jsonb)', 'EXECUTE')
+  AND has_function_privilege('service_role', 'public.slack_match_members(uuid, jsonb)', 'EXECUTE'),
   'the email match is the server''s alone (it reads sign-in emails)');
-SELECT is(public.slack_match_member('11111111-1111-1111-1111-111111111111', 'dana.k@acme.test'),
+SELECT is(public.t173_match('11111111-1111-1111-1111-111111111111', 'dana.k@acme.test'),
   'a7173000-0000-0000-0000-000000000002'::uuid, 'a confirmed email of one active member matches');
-SELECT is(public.slack_match_member('11111111-1111-1111-1111-111111111111', '  DANA.K@Acme.TEST '),
+SELECT is(public.t173_match('11111111-1111-1111-1111-111111111111', '  DANA.K@Acme.TEST '),
   'a7173000-0000-0000-0000-000000000002'::uuid, 'capitals and outer spaces are ignored');
-SELECT ok(public.slack_match_member('11111111-1111-1111-1111-111111111111', 'una@acme.test') IS NULL,
+SELECT ok(public.t173_match('11111111-1111-1111-1111-111111111111', 'una@acme.test') IS NULL,
   'an account whose email was never confirmed never matches');
-SELECT ok(public.slack_match_member('11111111-1111-1111-1111-111111111111', 'lee@acme.test') IS NULL,
+SELECT ok(public.t173_match('11111111-1111-1111-1111-111111111111', 'lee@acme.test') IS NULL,
   'a deactivated member never matches');
-SELECT ok(public.slack_match_member('11111111-1111-1111-1111-111111111111', 'kim@billboard.test') IS NULL,
+SELECT ok(public.t173_match('11111111-1111-1111-1111-111111111111', 'kim@billboard.test') IS NULL,
   'a member of another company never matches here');
-SELECT is(public.slack_match_member('22222222-2222-2222-2222-222222222222', 'lee@acme.test'),
+SELECT is(public.t173_match('22222222-2222-2222-2222-222222222222', 'lee@acme.test'),
   'a7173000-0000-0000-0000-000000000003'::uuid, 'the same person matches where they ARE active');
-SELECT ok(public.slack_match_member('11111111-1111-1111-1111-111111111111', 'twin@acme.test') IS NULL,
+SELECT ok(public.t173_match('11111111-1111-1111-1111-111111111111', 'twin@acme.test') IS NULL,
   'two accounts with one email (differing by capitals) match nobody');
-SELECT ok(public.slack_match_member('11111111-1111-1111-1111-111111111111', 'wilson.11111111.synth@mail.petalstudios.co') IS NULL,
+SELECT ok(public.t173_match('11111111-1111-1111-1111-111111111111', 'wilson.11111111.synth@mail.petalstudios.co') IS NULL,
   'an address WILSON synthesized never matches, though it is confirmed');
-SELECT ok(public.slack_match_member('11111111-1111-1111-1111-111111111111', 'gone@acme.test') IS NULL,
+SELECT ok(public.t173_match('11111111-1111-1111-1111-111111111111', 'gone@acme.test') IS NULL,
   'a deleted account never matches');
-SELECT ok(public.slack_match_member('11111111-1111-1111-1111-111111111111', 'ban@acme.test') IS NULL,
+SELECT ok(public.t173_match('11111111-1111-1111-1111-111111111111', 'ban@acme.test') IS NULL,
   'a banned account never matches');
-SELECT ok(public.slack_match_member('11111111-1111-1111-1111-111111111111', 'not an email') IS NULL
-          AND public.slack_match_member('11111111-1111-1111-1111-111111111111', NULL) IS NULL
-          AND public.slack_match_member(NULL, 'dana.k@acme.test') IS NULL,
+SELECT ok(public.t173_match('11111111-1111-1111-1111-111111111111', 'not an email') IS NULL
+          AND public.t173_match('11111111-1111-1111-1111-111111111111', NULL) IS NULL
+          AND public.t173_match(NULL, 'dana.k@acme.test') IS NULL,
   'nothing matches without an email of a sane shape and a company');
-SELECT ok(public.slack_match_member('11111111-1111-1111-1111-111111111111', 'multi@acme.test') = 'a7173000-0000-0000-0000-00000000000b'::uuid
-          AND public.slack_match_member('22222222-2222-2222-2222-222222222222', 'multi@acme.test') = 'a7173000-0000-0000-0000-00000000000b'::uuid,
+SELECT ok(public.t173_match('11111111-1111-1111-1111-111111111111', 'multi@acme.test') = 'a7173000-0000-0000-0000-00000000000b'::uuid
+          AND public.t173_match('22222222-2222-2222-2222-222222222222', 'multi@acme.test') = 'a7173000-0000-0000-0000-00000000000b'::uuid,
   'a person in two companies matches in each, each company asking for itself');
+
+SELECT is(
+  (SELECT string_agg(m.slack_user_id || '=' || m.user_id::text, ' ' ORDER BY m.slack_user_id)
+     FROM public.slack_match_members('11111111-1111-1111-1111-111111111111', '[
+       {"slack": "U0DANA", "email": "dana.k@acme.test"},
+       {"slack": "U0UNA", "email": "una@acme.test"},
+       {"slack": "U0TWIN", "email": "twin@acme.test"},
+       {"slack": "U0MULTI", "email": "Multi@Acme.test"},
+       {"slack": "not-a-slack-id", "email": "sam@acme.test"}]'::jsonb) m),
+  'U0DANA=a7173000-0000-0000-0000-000000000002 U0MULTI=a7173000-0000-0000-0000-00000000000b',
+  'many at once: each Slack person answered for alone, the unmatched and the malformed left out');
+SELECT throws_ok(
+  $$SELECT * FROM public.slack_match_members('11111111-1111-1111-1111-111111111111',
+      (SELECT jsonb_agg(jsonb_build_object('slack', 'U0P' || g, 'email', 'p' || g || '@acme.test')) FROM generate_series(1, 2001) g))$$,
+  '22023'::char(5), NULL, 'at most 2,000 people a call');
 
 -- ── D. assistant_claims_for ─────────────────────────────────────────────────
 
