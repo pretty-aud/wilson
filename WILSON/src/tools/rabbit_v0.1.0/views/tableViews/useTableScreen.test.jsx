@@ -41,8 +41,9 @@ describe('the four table views take their screen from the one hook', () => {
       expect(src, file).not.toMatch(/localStorage\.removeItem\(/)
     }
     // The roster for a view's name is the hook's; the Tasks table keeps its own
-    // for its cells' names.
-    for (const file of ['../EntityListView.jsx', '../ProjectAssetsView.jsx', '../ScenesView.jsx']) {
+    // for its cells' names, and so, since 0150 (build 6), does the Scenes tab:
+    // its "Assigned to" cells name people (AssigneeSelect's allPeople).
+    for (const file of ['../EntityListView.jsx', '../ProjectAssetsView.jsx']) {
       expect(read(file), file).not.toMatch(/\buseRosterMembers\(/)
     }
   })
