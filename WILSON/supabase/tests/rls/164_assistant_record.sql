@@ -100,12 +100,12 @@ SELECT is((SELECT count(*) FROM public.assistant_record WHERE workspace_id = '22
           'B2: and none of company B''s');
 SELECT public.t164_as('c1640000-0000-4000-8000-00000000000c', 'user');
 SELECT is(public.t164_count(), 0::bigint, 'B3: a plain member of company A reads none');
+SELECT public.t164_as('f1640000-0000-4000-8000-00000000000f', 'manager');
+SELECT is(public.t164_count(), 0::bigint, 'B7: a company manager of A reads none: admins only');
 SELECT public.t164_as('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'admin', '22222222-2222-2222-2222-222222222222');
 SELECT is(public.t164_count(), 0::bigint, 'B4: an admin of A under company B''s claims reads none');
 SELECT public.t164_as('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'admin', '22222222-2222-2222-2222-222222222222');
 SELECT is(public.t164_count(), 1::bigint, 'B5: a live admin of company B reads B''s one row');
-SELECT public.t164_as('f1640000-0000-4000-8000-00000000000f', 'manager');
-SELECT is(public.t164_count(), 0::bigint, 'B7: a company manager of A reads none: admins only');
 RESET ROLE;
 UPDATE public.workspace_members SET app_role = 'user'
  WHERE workspace_id = '11111111-1111-1111-1111-111111111111' AND user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
