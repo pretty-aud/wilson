@@ -35,7 +35,8 @@ function files(dir, ext = /\.(ts|js|jsx|mjs)$/) {
   }
   return out
 }
-const read = (p) => readFileSync(p, 'utf8')
+const cache = new Map()
+const read = (p) => { if (!cache.has(p)) cache.set(p, readFileSync(p, 'utf8')); return cache.get(p) }
 const serverFiles = [...files(SHARED), ...files(ENTRY)]
 const executorFiles = files(SHARED)
 
@@ -149,12 +150,13 @@ describe('every export of the assistant\'s modules has a caller', () => {
   // Exports whose only callers are tests, on purpose.
   const TEST_ONLY = new Set(['forgetProbes', 'fakeModel'])
   const others = [...files(join(APP, 'src')), ...files(join(APP, 'supabase', 'functions'))]
+  const texts = others.map((o) => [o, read(o)])
   for (const f of executorFiles) {
     const names = [...read(f).matchAll(/^export (?:async )?(?:function|const|class|type) ([A-Za-z0-9_]+)/gm)].map((m) => m[1])
     for (const name of names) {
       it(`${relative(SHARED, f)}: ${name}`, () => {
         const re = new RegExp(`\\b${name}\\b`)
-        const users = others.filter((o) => o !== f && re.test(read(o)))
+        const users = texts.filter(([o, t]) => o !== f && re.test(t)).map(([o]) => o)
         const production = users.filter((o) => !/\.test\.(js|jsx|ts)$/.test(o) && !o.endsWith('fakeWorld.js'))
         if (TEST_ONLY.has(name)) expect(users.length, `${name} has no test caller`).toBeGreaterThan(0)
         else expect(production.length + (read(f).split(re).length - 1 > 1 ? 1 : 0), `${name} has no caller`).toBeGreaterThan(0)

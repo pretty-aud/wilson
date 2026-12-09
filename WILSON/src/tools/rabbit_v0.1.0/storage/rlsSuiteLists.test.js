@@ -93,8 +93,8 @@ describe('rls.yml\'s failure-replay list', () => {
     // moth_mention_reservations; each table in RLS_TABLES. 0128 and 0129: suite 133, the record of the four, no table.
     // MO4's 0130: suites 134 and 135, boards and board_elements, both in RLS_TABLES. 0131: suite 136, no table. 0132: suite 137, no table. 0133: suite 138,
     // sticky_locks, in RLS_TABLES. F7's 0137: suite 139, no table. MO5's 0138: suite 140, no table.
-    // The assistant track's 0139: suite 141, no table; 0140: suite 142, no table; 0156: suite 164, assistant_record, in RLS_TABLES.
-    expect(listed.slice(-15)).toEqual(['129_moth_tag_assignments.sql', '130_moth_tag_nominations.sql', '131_moth_relationships.sql', '132_moth_mention_reservations.sql', '133_moth_history_s3.sql', '134_boards.sql', '135_board_elements.sql', '136_folder_trash_and_moves.sql', '137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '164_assistant_record.sql'])
+    // The assistant track's 0139: suite 141, no table; 0140: suite 142, no table; 0156: suite 164, assistant_record, in RLS_TABLES; suite 165, the assistant's generated role grid, no table.
+    expect(listed.slice(-15)).toEqual(['130_moth_tag_nominations.sql', '131_moth_relationships.sql', '132_moth_mention_reservations.sql', '133_moth_history_s3.sql', '134_boards.sql', '135_board_elements.sql', '136_folder_trash_and_moves.sql', '137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '164_assistant_record.sql', '165_assistant_grid.sql'])
   })
 })
 
@@ -139,12 +139,12 @@ describe('scripts/tap-all.mjs picks suites by number', () => {
   // 116_network_share_checks.sql, 117_network_share_ops.sql and
   // 118_network_share_catalogue.sql (0117) are; F7 (2026-11-13):
   // 139_per_row_work.sql (0137) was; MO5 (2026-11-16): 140_boards_in_any_folder.sql (0138) was;
-  // the assistant track: 141_sales_gates.sql (0139) and 142_history_marks.sql (0140), and 164_assistant_record.sql (0156).
+  // the assistant track: 141_sales_gates.sql (0139) and 142_history_marks.sql (0140), 164_assistant_record.sql (0156) and 165_assistant_grid.sql (the assistant's role grid).
   it('over the real directory, every suite once, 115, 116, 117, 118, 119 then 120 last', () => {
     const files = readdirSync(SUITE_DIR)
     const picked = pickSuites(files)
     expect(picked).toHaveLength(files.filter((f) => f.endsWith('.sql')).length)
-    expect(picked.slice(-16)).toEqual(['128_moth_tags.sql', '129_moth_tag_assignments.sql', '130_moth_tag_nominations.sql', '131_moth_relationships.sql', '132_moth_mention_reservations.sql', '133_moth_history_s3.sql', '134_boards.sql', '135_board_elements.sql', '136_folder_trash_and_moves.sql', '137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '164_assistant_record.sql'])
+    expect(picked.slice(-16)).toEqual(['129_moth_tag_assignments.sql', '130_moth_tag_nominations.sql', '131_moth_relationships.sql', '132_moth_mention_reservations.sql', '133_moth_history_s3.sql', '134_boards.sql', '135_board_elements.sql', '136_folder_trash_and_moves.sql', '137_board_channels.sql', '138_sticky_locks.sql', '139_per_row_work.sql', '140_boards_in_any_folder.sql', '141_sales_gates.sql', '142_history_marks.sql', '164_assistant_record.sql', '165_assistant_grid.sql'])
     expect(picked.indexOf('10_task_dependencies.sql')).toBeLessThan(picked.indexOf('11_task_links.sql'))
   })
 })
