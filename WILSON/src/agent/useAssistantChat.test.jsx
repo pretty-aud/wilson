@@ -178,6 +178,32 @@ describe('after the answer', () => {
     expect(JSON.stringify(hook.result.current.messages)).not.toContain('Late answer')
   })
 
+  it('New session while an answer is on its way drops it, and Send is free again', async () => {
+    const server = fakeServer()
+    server.queue.push('hold')
+    const { hook } = setup({ server })
+    let pending
+    act(() => { pending = hook.result.current.send('first conversation') })
+    await waitFor(() => expect(server.calls).toHaveLength(1))
+    act(() => hook.result.current.clear())
+    expect(hook.result.current.busy).toBe(false)
+    await act(async () => { server.releaseHeld(); await pending })
+    expect(hook.result.current.messages).toEqual([])
+    await act(() => hook.result.current.send('second conversation'))
+    expect(server.calls[1].conversation).not.toBe(server.calls[0].conversation)
+    expect(server.calls[1].history).toEqual([])
+  })
+
+  it('a message of files only is in the next turn\'s history as their names', async () => {
+    const { hook, server } = setup()
+    act(() => hook.result.current.files.add([pdf('zenith-brief.pdf')]))
+    await waitFor(() => expect(hook.result.current.files.ready).toBe(true))
+    await act(() => hook.result.current.send(''))
+    await act(() => hook.result.current.send('what does it say?'))
+    expect(server.calls[1].history).toEqual([{ role: 'user', text: 'zenith-brief.pdf' }, { role: 'assistant', text: 'Done.' }])
+    expect(server.calls[1].files).toEqual([])
+  })
+
   it('the screen on view reloads what changed', async () => {
     const reload = vi.fn()
     const server = fakeServer()

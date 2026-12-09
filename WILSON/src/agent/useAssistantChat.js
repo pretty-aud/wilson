@@ -46,9 +46,11 @@ export function openItemFor({ page, rabbitProjectId, pipelineItem } = {}) {
 /** The earlier messages as the request carries them: text only, newest last, bounded. */
 export function historyFor(messages) {
   return messages
-    .filter((m) => !m.local && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+    .filter((m) => !m.local && (m.role === 'user' || m.role === 'assistant'))
+    .map((m) => ({ role: m.role, text: String(m.sentText ?? m.content ?? '') }))
+    .filter((m) => m.text.trim())
     .slice(-HISTORY_MAX)
-    .map((m) => ({ role: m.role, text: m.content.length > TEXT_MAX ? m.content.slice(0, TEXT_MAX) : m.content }))
+    .map((m) => ({ role: m.role, text: m.text.length > TEXT_MAX ? m.text.slice(0, TEXT_MAX) : m.text }))
 }
 
 /**
@@ -113,8 +115,13 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
     const attached = files.take() || []
     if (!text && attached.length === 0) return false
     const asked = personChangesRef.current
+    const conv = conversationRef.current
+    // An answer belongs to its asker and to its conversation: a sign-out, a
+    // change of person or New session while it is on its way drops it.
+    const gone = () => personChangesRef.current !== asked || conversationRef.current !== conv
     const history = historyFor(messagesRef.current)
-    const userMsg = { id: newId(), role: 'user', content: text, files: attached.map((f) => ({ name: f.name })) }
+    const message = text || attached.map((f) => f.name).join(', ')
+    const userMsg = { id: newId(), role: 'user', content: text, sentText: message, files: attached.map((f) => ({ name: f.name })) }
     setMessages((list) => [...list, userMsg])
     onAccepted?.()
     sentRefsRef.current.push(...attached.map((f) => f.ref))
@@ -123,17 +130,17 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
     setBusy(true)
     try {
       const material = await knowledge(text)
-      if (personChangesRef.current !== asked) return false
+      if (gone()) return false
       const body = {
-        conversation: conversationRef.current,
-        message: text || attached.map((f) => f.name).join(', '),
+        conversation: conv,
+        message,
         history,
         files: attached,
         open: openItemFor(ctx),
         ...(material.length ? { material } : {}),
       }
       const r = await turn(body)
-      if (personChangesRef.current !== asked) return false
+      if (gone()) return false
       if (!r.ok) {
         patch(userMsg.id, { local: true })
         if (r.code === 'assistant_off' || r.code === 'not_a_member') setBlocked(r.message)
@@ -159,7 +166,7 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
       reloadWhatChanged(d.reload, reply.changes)
       return true
     } finally {
-      if (personChangesRef.current === asked) {
+      if (!gone()) {
         busyRef.current = false
         setBusy(false)
       }
@@ -184,13 +191,17 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
     return false
   }, [undoCall, patch, personChangesRef, reloadWhatChanged])
 
-  /** New session: a new conversation; its files leave the bucket. */
+  /** New session: a new conversation; its files leave the bucket; an answer still on its way is dropped. */
   const clear = useCallback(() => {
     removeFiles(sentRefsRef.current.splice(0))
     files.clear()
     setMessages([])
     setBlocked(null)
-    setConversation(newId())
+    const next = newId()
+    conversationRef.current = next
+    setConversation(next)
+    busyRef.current = false
+    setBusy(false)
     sweep()
   }, [files, removeFiles, setMessages, sweep])
 
@@ -202,7 +213,9 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
     setBlocked(null)
     busyRef.current = false
     setBusy(false)
-    setConversation(newId())
+    const next = newId()
+    conversationRef.current = next
+    setConversation(next)
   }, [files, setMessages])
 
   const attachBlocked = !enabled ? chatFileWords().signedOut : blocked
