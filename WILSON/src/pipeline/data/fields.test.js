@@ -3,10 +3,10 @@
 //
 // COLUMNS below is the agreed list of the new tables' columns. Every field the
 // clients table describes, and every key a request may send, must be one of
-// them; and once a migration in this repository creates one of these tables,
-// every column listed here must be in it (so the screens and the database
-// cannot drift apart without this file saying so). A field a screen shows
-// that is worked out rather than stored is named as such.
+// them; and every column listed here must be in the table's CREATE TABLE in
+// this repository's migrations (so the screens and the database cannot drift
+// apart without this file saying so). A field a screen shows that is worked
+// out rather than stored is named as such.
 // =============================================================================
 
 import { describe, it, expect } from 'vitest'
@@ -79,8 +79,9 @@ describe('the migrations, once they create these tables', () => {
   for (const table of Object.keys(COLUMNS)) {
     it(`${table}: every agreed column is in its CREATE TABLE`, () => {
       const cols = created(table)
-      // Not in the repository yet: nothing to hold the list to.
-      if (cols === null) return
+      // The tables are in the repository (0141 to 0143): one not found is a
+      // test that reads nothing, so it fails rather than passing in silence.
+      expect(cols, `${table}: no CREATE TABLE found`).not.toBeNull()
       for (const key of COLUMNS[table]) expect(cols, `${table}.${key}`).toContain(key)
     })
   }

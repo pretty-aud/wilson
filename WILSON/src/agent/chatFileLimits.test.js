@@ -35,6 +35,7 @@ describe('the numbers', () => {
       totalBytes: 60 * MB,
       textChars: 400000,
       keepHours: 24,
+      dayFiles: 50,
     })
     expect(Object.isFrozen(CHAT_FILE_LIMITS)).toBe(true)
     expect(CHAT_FILES_BUCKET).toBe('assistant-files')

@@ -3,7 +3,8 @@
 // ============================================================
 //
 // From RABBIT v0.6 onward, all tool agent system prompts live in
-// this registry. When adding a new tool with an agent, create an
+// this registry. (R.A.B.B.I.T.'s planned entry is gone: the assistant on
+// the server works on projects, and its prompt lives there.) When adding a new tool with an agent, create an
 // `{toolname}AgentPrompt.js` file in the tool's `agent/` folder
 // and import it here. Do NOT inline agent prompts inside tool
 // components or AgentProvider.jsx.
@@ -22,7 +23,6 @@
 //      future skills can be added without hardcoding.
 
 import { otterAgentPrompt } from '../../tools/otter_v0.3.1/agent/otterAgentPrompt'
-import { rabbitAgentPrompt } from '../../tools/rabbit_v0.1.0/agent/rabbitAgentPrompt'
 
 export const AGENT_SKILL_REGISTRY = {
   otter: {
@@ -53,67 +53,6 @@ export const AGENT_SKILL_REGISTRY = {
         id: 'generate_course',
         label: 'Generate a new course',
         description: 'Create a software/language course with 5-10 subject stubs.',
-        defaultEnabled: true,
-      },
-    ],
-  },
-  rabbit: {
-    label: rabbitAgentPrompt.displayName,
-    // Session 17 (§6 #56): honest copy. The prompt and tool schema below are
-    // real and editable, but nothing executes them — the agent surface is
-    // hard-gated to the O.T.T.E.R. page (App.jsx:60-65), so the RABBIT
-    // prompt can never reach the model and handleAgentAction has no case for
-    // any RABBIT action. Wiring it is post-1.0; advertising it is not.
-    description: 'Planned — prompt and schema only; not executable yet.',
-    systemPrompt: rabbitAgentPrompt.systemPrompt,
-    toolSchema:   rabbitAgentPrompt.toolSchema,
-    skills: [
-      {
-        id: 'create_phase',
-        label: 'Create phase',
-        description: 'Add a new phase to the active project.',
-        defaultEnabled: true,
-      },
-      {
-        id: 'create_asset',
-        label: 'Create asset',
-        description: 'Add a new asset under a phase.',
-        defaultEnabled: true,
-      },
-      {
-        id: 'create_task',
-        label: 'Create task',
-        description: 'Add a task to an asset with bid days + role.',
-        defaultEnabled: true,
-      },
-      {
-        id: 'update_task',
-        label: 'Update task',
-        description: 'Edit task fields (title, bid days, role, status, dates).',
-        defaultEnabled: true,
-      },
-      {
-        id: 'set_dependency',
-        label: 'Link task dependencies',
-        description: 'Add or remove FS/SS/FF/SF links between tasks.',
-        defaultEnabled: true,
-      },
-      {
-        id: 'set_status',
-        label: 'Change task status',
-        description: 'Move tasks through the 10-state workflow.',
-        defaultEnabled: true,
-      },
-      {
-        id: 'bulk_create_from_breakdown',
-        label: 'Bulk create from breakdown',
-        description: 'Apply a chunked-intake breakdown to the project in one pass.',
-        defaultEnabled: true,
-      },
-      {
-        id: 'summarize_project',
-        label: 'Summarize project',
-        description: 'Read-only summary of phases, assets, status, and budget.',
         defaultEnabled: true,
       },
     ],

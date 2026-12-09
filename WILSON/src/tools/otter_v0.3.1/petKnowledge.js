@@ -837,7 +837,7 @@ function clip(text, limit) {
 }
 
 /**
- * The injected block. Formatted like the RABBIT KNOWLEDGE block beside it, with
+ * The injected block. Formatted like the PET STATUS block beside it, with
  * the source named on every excerpt so the model can cite it in prose.
  *
  * 🚨 The citation rule and the empty-result rule live HERE, in the context —

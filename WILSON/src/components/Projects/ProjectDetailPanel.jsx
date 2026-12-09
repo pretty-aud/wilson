@@ -61,7 +61,7 @@
 import { useState, useRef } from 'react'
 import {
   ChevronLeft, Rabbit as RabbitIcon, Upload, Trash2,
-  Calendar, DollarSign, User, Film, Sparkles, FolderOpen,
+  Calendar, DollarSign, User, Film, Sparkles, FolderOpen, NotebookPen,
 } from 'lucide-react'
 import ProjectFilesTable from '../../tools/rabbit_v0.1.0/components/ProjectFilesTable'
 import { useTeamMembers } from '../TeamMembers/useTeamMembers'
@@ -98,6 +98,9 @@ export default function ProjectDetailPanel({
   onBack,
   onUpdate,
   onOpenInRabbit,
+  // The assistant's track, build 5: opens the project's notes panel; absent
+  // where notes cannot be kept (the page decides: signed in, on the cloud).
+  onOpenNotes = null,
   onDelete,
   deleteConfirm,
   onRequestDelete,
@@ -186,6 +189,11 @@ export default function ProjectDetailPanel({
         {onOpenInRabbit && (
           <Button size="sm" onClick={onOpenInRabbit} title="Open this project in R.A.B.B.I.T.">
             <RabbitIcon aria-hidden="true" /> Open in R.A.B.B.I.T.
+          </Button>
+        )}
+        {onOpenNotes && (
+          <Button variant="secondary" size="sm" onClick={onOpenNotes}>
+            <NotebookPen aria-hidden="true" /> Notes
           </Button>
         )}
       </Toolbar>

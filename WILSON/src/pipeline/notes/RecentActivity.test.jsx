@@ -28,8 +28,8 @@ const ROWS = [
   { id: 'h4', entity_type: 'project_notes', entity_id: 'n1', project_id: P1, action: 'update', via: 'scheduled', actor_label: null, actor_user_id: null, created_at: '2026-12-08T09:00:00Z', diff: { body: { old: 'Kickoff done', new: 'Kickoff done\n\nCut due Friday\nSound mix next' }, revision: { old: 3, new: 4 } } },
 ]
 
-function api(rows = ROWS) {
-  return { listRecentActivity: vi.fn(async () => rows) }
+function api(rows = ROWS, kinds = new Map([['n1', 'memory']])) {
+  return { listRecentActivity: vi.fn(async () => rows), listNoteKinds: vi.fn(async () => kinds) }
 }
 
 beforeEach(() => {
@@ -56,8 +56,10 @@ describe('RecentActivity — the latest changes, in words', () => {
     expect(screen.getByText('Paid on:')).toBeTruthy()
     expect(screen.getByText('Stage:')).toBeTruthy()
     expect(screen.queryByText('revision:')).toBeNull()
-    // A notes page reads as what was added, never the page twice.
+    // A notes page reads as what was added, never the page twice, and is named by its page.
     expect(screen.getByText('Cut due Friday (+1 more)')).toBeTruthy()
+    expect(screen.getByText('Zenith launch · AI memory')).toBeTruthy()
+    expect(a.listNoteKinds).toHaveBeenCalledWith(['n1'])
     // No Revert in the Overview's list.
     expect(screen.queryByRole('button', { name: /Revert|Restore|Delete/ })).toBeNull()
   })
@@ -67,9 +69,24 @@ describe('RecentActivity — the latest changes, in words', () => {
     await waitFor(() => expect(screen.getByText('Acme Studios · client')).toBeTruthy())
   })
 
-  it('an empty list says so in its own words', async () => {
-    render(<RecentActivity api={api([])} />)
+  it('loading until the first answer, never "nothing changed"; then an empty answer says so in its own words', async () => {
+    let answer
+    const a = { listRecentActivity: vi.fn(() => new Promise((r) => { answer = r })), listNoteKinds: vi.fn(async () => new Map()) }
+    render(<RecentActivity api={a} />)
+    expect(screen.getByRole('status', { name: 'Loading history' })).toBeTruthy()
+    expect(screen.queryByText('No changes you can see in the last 90 days.')).toBeNull()
+    await waitFor(() => expect(a.listRecentActivity).toHaveBeenCalledWith(W1, 6))
+    answer([])
     await waitFor(() => expect(screen.getByText('No changes you can see in the last 90 days.')).toBeTruthy())
+  })
+
+  it('no company yet (permissions still loading): loading, and nothing asked', async () => {
+    perms.current = { ready: false, role: null, workspaceId: null, userId: null, can: () => false }
+    const a = api()
+    render(<RecentActivity api={a} />)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.getByRole('status', { name: 'Loading history' })).toBeTruthy()
+    expect(a.listRecentActivity).not.toHaveBeenCalled()
   })
 
   it('a failed read says what failed', async () => {
