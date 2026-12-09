@@ -373,7 +373,7 @@ export function RabbitHelpContent({ helpPage, theme }) {
           <li>• <span className={T.listBold}>One row, many lists</span> — A scene or shot is one row shared by every shot list that holds it: rename a shot, or change its status, notes or thumbnail, in one list and it changes in every list. Only which scenes and shots a list holds, and their order, belong to the list.</li>
           <li>• <span className={T.listBold}>Viewing and active</span> — The Scenes tab shows the list you are viewing, which can differ from the project's active list. The Timeline, Budget, Tasks, Assets, Bins and every other tab show only the active list's scenes and shots.</li>
           <li>• <span className={T.listBold}>Tasks stay</span> — Clearing a list, making another one active, or taking a scene or shot out of the active list never deletes a task, a phase or anything on the Budget. A task on a scene or shot the active list does not hold reads as not assigned to it on the Timeline and the Budget (under "No scene in the active list" or "No shot in the active list"), and its tooltip there and the task's own window say what it points at. The task keeps its link: when the scene is in the active list again, so is the task.</li>
-          <li>• <span className={T.listBold}>Who can do what</span> — Reviewers can make and change shot lists, but cannot add, rename or delete a scene or shot. Making a list active and archiving one are for project managers and workspace admins, except that whoever made a new list can withdraw it while nobody has saved it or saved an edit of it. On the Local Server there are no roles, so everything is open.</li>
+          <li>• <span className={T.listBold}>Who can do what</span> — Reviewers can make and change shot lists, and add, rename and change scenes and shots, but cannot delete a scene or shot. Making a list active and archiving one are for project managers and workspace admins, except that whoever made a new list can withdraw it while nobody has saved it or saved an edit of it. On the Local Server there are no roles, so everything is open.</li>
           <li>• <span className={T.listBold}>Folders</span> — A scene has its own folder under SCENES, and its shots' folders sit inside it. Each popup's Folder line says where the folder is; its Files section adds and shows the files in it. A project from before this change keeps its shot folders under SHOTS until the Files tab's one-time move puts them into their scenes.</li>
         </ul>
         <div className="space-y-3">
@@ -507,8 +507,8 @@ export function RabbitHelpContent({ helpPage, theme }) {
           <div className={T.card}>
             <h4 className={T.cardTitle}>Who can do what with edits</h4>
             <p className={T.listItem}>
-              Reviewers can make and save edits, but New shot is for the
-              members who add scenes and shots. Archive this edit is for
+              Reviewers can make and save edits, and add new shots.
+              Archive this edit is for
               project managers and workspace admins. On the Local Server
               there are no roles.
             </p>

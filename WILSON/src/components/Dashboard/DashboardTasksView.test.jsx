@@ -32,21 +32,31 @@ vi.mock('../../cloud/auth/supabaseClient', () => ({
 // closing itself unless the answer is exactly `false`
 // (TaskDetailPopup.jsx:568). `vetoed` records that answer so the test can
 // assert the contract rather than the implementation.
+// Build 6: `seen.ctx` is the context the window was last handed (its
+// `projectAccess` is the task's own project's gate).
 const vetoed = vi.hoisted(() => ({ value: null, closed: false }))
+const seen = vi.hoisted(() => ({ ctx: null }))
 vi.mock('../../tools/rabbit_v0.1.0/components/TaskDetailPopup', () => ({
-  default: ({ taskId, ctx, onClose }) => (
-    <button
-      type="button"
-      data-testid="popup-delete"
-      onClick={() => {
-        vetoed.value = ctx.deleteTask(taskId)
-        if (vetoed.value !== false) { vetoed.closed = true; onClose() }
-      }}
-    >
-      Delete task
-    </button>
-  ),
+  default: ({ taskId, ctx, onClose }) => {
+    seen.ctx = ctx
+    return (
+      <button
+        type="button"
+        data-testid="popup-delete"
+        onClick={() => {
+          vetoed.value = ctx.deleteTask(taskId)
+          if (vetoed.value !== false) { vetoed.closed = true; onClose() }
+        }}
+      >
+        Delete task
+      </button>
+    )
+  },
 }))
+// Build 6: the R.A.B.B.I.T. provider's context — null (no provider) unless a
+// test sets one (the Local Server's adapterMode).
+const rabbitCtx = vi.hoisted(() => ({ current: null }))
+vi.mock('../../tools/rabbit_v0.1.0/state/RabbitProvider', () => ({ useRabbit: () => rabbitCtx.current }))
 
 const myTasks = vi.hoisted(() => ({ current: null }))
 vi.mock('./useMyTasks', () => ({ useMyTasks: () => myTasks.current }))
@@ -59,8 +69,9 @@ vi.mock('../../permissions/usePermissions', () => ({
 
 const { default: DashboardTasksView } = await import('./DashboardTasksView')
 const { TASK_COLUMNS } = await import('./dashboardTaskModel')
+const { projectActionDeniedReason } = await import('../../permissions/projectRoleMatrix')
 
-afterEach(cleanup)
+afterEach(() => { cleanup(); rabbitCtx.current = null; seen.ctx = null })
 
 const task = (over = {}) => ({
   id: 't1',
@@ -451,5 +462,75 @@ describe('S2 — a sign-in held at an offline launch', () => {
     mount({ offline: false, tasks: [] })
     expect(screen.queryByText(SENTENCE)).toBeNull()
     expect(screen.getByText('Nothing assigned to you yet')).toBeTruthy()
+  })
+})
+
+// ── Build 6 (0150/0151): the per-task gate ──────────────────────────────────
+// The database lets a REVIEWER work on their own task (its assignee is them)
+// and nothing else of the project's; a project with no team is closed to
+// company users; the Local Server has no roles. The page built each row's
+// context by hand without `noRoles` and asked the entity gate, so a reviewer
+// — the page's primary persona — could change none of their own tasks here.
+describe('build 6: each row follows canWorkOnTask, with `ready` and `noRoles`', () => {
+  const NOT_YOURS = 'Reviewers can change only the tasks assigned to them. Ask a project manager to assign it to you.'
+  const NO_TEAM = projectActionDeniedReason({ appRole: 'user', projectRole: null, isStaffed: false }, 'project.entity.write')
+  const REVIEWER_ENTITY = projectActionDeniedReason({ appRole: 'user', projectRole: 'reviewer', isStaffed: true }, 'project.entity.write')
+  const mine = task({ id: 't1', title: 'Model the fox', assignee_id: 'me' })
+  const reviewing = task({ id: 't2', title: 'Rig the fox', assignee_id: 'lee', reviewer_id: 'me' })
+  const rowOf = (container, title) => [...container.querySelectorAll('td.dash-cell-title')].find((td) => td.textContent === title).closest('tr')
+  const statusOf = (row) => row.querySelector('select.dash-cell-select')
+  const dt = (id) => ({ dataTransfer: { getData: () => id, setData: () => {}, effectAllowed: '' } })
+  const approvedBand = (container) => [...container.querySelectorAll('tr.dash-group-row')].find((b) => b.textContent.startsWith('Approved'))
+
+  it('a reviewer\'s own task is theirs to change here; one they only review is greyed with the reviewer sentence', () => {
+    const { container } = mount({ tasks: [mine, reviewing], myRoleByProject: { p1: 'reviewer' }, staffedByProject: { p1: true } }, { role: 'user', ready: true })
+    const own = rowOf(container, 'Model the fox')
+    const theirs = rowOf(container, 'Rig the fox')
+    expect(own.getAttribute('draggable')).toBe('true')
+    expect(statusOf(own).disabled).toBe(false)
+    expect(theirs.getAttribute('draggable')).toBe('false')
+    expect(statusOf(theirs).disabled).toBe(true)
+    expect(statusOf(theirs).getAttribute('title')).toBe(NOT_YOURS)
+    fireEvent.change(statusOf(theirs), { target: { value: 'final' } })
+    expect(myTasks.current.patchTask).not.toHaveBeenCalled()
+    fireEvent.change(statusOf(own), { target: { value: 'final' } })
+    expect(myTasks.current.patchTask).toHaveBeenCalledWith('t1', { status: 'final' })
+  })
+
+  it('a drop lands for their own task, never for another person\'s', () => {
+    const { container } = mount({ tasks: [mine, reviewing], myRoleByProject: { p1: 'reviewer' }, staffedByProject: { p1: true } }, { role: 'user', ready: true })
+    fireEvent.drop(approvedBand(container), dt('t2'))
+    expect(myTasks.current.patchTask).not.toHaveBeenCalled()
+    fireEvent.drop(approvedBand(container), dt('t1'))
+    expect(myTasks.current.patchTask).toHaveBeenCalledWith('t1', { status: 'approved' })
+  })
+
+  it('the window is handed its task\'s project\'s gate, in useProjectAccess()\'s shape', () => {
+    const { container } = mount({ tasks: [mine, reviewing], myRoleByProject: { p1: 'reviewer' }, staffedByProject: { p1: true } }, { role: 'user', ready: true })
+    fireEvent.click(rowOf(container, 'Rig the fox'))
+    expect(seen.ctx.projectAccess).toEqual({
+      gateCtx: { appRole: 'user', projectRole: 'reviewer', isStaffed: true, ready: true, noRoles: false },
+      canWrite: false,
+      writeReason: REVIEWER_ENTITY,
+    })
+  })
+
+  it('the Local Server (no roles, no roster) keeps every row open; the same rows on the cloud are closed by the no-team rule', () => {
+    rabbitCtx.current = { adapterMode: 'local_server' }
+    const local = mount({ tasks: [mine, reviewing], myRoleByProject: {}, staffedByProject: {} }, { role: null, ready: true })
+    for (const title of ['Model the fox', 'Rig the fox']) {
+      expect(statusOf(rowOf(local.container, title)).disabled, title).toBe(false)
+      expect(rowOf(local.container, title).getAttribute('draggable'), title).toBe('true')
+    }
+    cleanup()
+    rabbitCtx.current = { adapterMode: 'supabase' }
+    const cloud = mount({ tasks: [mine, reviewing], myRoleByProject: {}, staffedByProject: {} }, { role: 'user', ready: true })
+    expect(statusOf(rowOf(cloud.container, 'Rig the fox')).disabled).toBe(true)
+    expect(statusOf(rowOf(cloud.container, 'Rig the fox')).getAttribute('title')).toBe(NO_TEAM)
+  })
+
+  it('before the permissions are known nothing is greyed (loading is never denied)', () => {
+    const { container } = mount({ tasks: [reviewing], myRoleByProject: {}, staffedByProject: { p1: true } }, { role: null, ready: false })
+    expect(statusOf(rowOf(container, 'Rig the fox')).disabled).toBe(false)
   })
 })

@@ -12,6 +12,8 @@ import { render, screen, cleanup, act, waitFor, fireEvent, within } from '@testi
 import { mountRabbit } from '../../state/mountRabbit'
 import { _resetOverlaysForTests } from '../../../../ui/overlay'
 import { ToastProvider } from '../../../../ui/Toast'
+import { assetsDescription, assetsTableWidths } from './assetsTableView'
+import { applyViewFilters, applyViewSorts } from './viewScreenModel'
 
 const holder = vi.hoisted(() => ({ adapter: null, projectId: null }))
 const seat = vi.hoisted(() => ({ canWrite: true }))
@@ -292,6 +294,46 @@ describe('code review round 1', () => {
     groupBy('scene')
     expect(rows().some(r => r.getAttribute('data-draggable') === 'true')).toBe(true)
     expect(gate()).toBeNull()
+  })
+})
+
+// 0150 (build 6): the asset's Assigned to in the table's description, the
+// Tasks table's Assignee field in shape (tasksTableView.js), where the backend
+// keeps it. Pure: the description alone, no mount.
+describe('0150: Assigned to, a field of the table where the backend keeps it', () => {
+  const OFFERED = [{ id: 'u-lee', name: 'Lee' }, { id: 'u-kim', name: 'Kim' }]
+  const EVERYONE = [...OFFERED, { id: 'u-dana', name: 'Dana' }]
+  const ROWS = [
+    { id: 1, name: 'Mara', assignee_id: 'u-lee' },
+    { id: 2, name: 'Cliff Path', assignee_id: null },
+    { id: 3, name: 'Lookbook', assignee_id: 'u-dana' }, // assigned, then off the team
+    { id: 4, name: 'Festival DCP', assignee_id: 'u-kim' },
+  ]
+  it('a choice field filtered by the people the picker offers, sorted by the person\'s name (nobody last), grouped, and a column after Status', () => {
+    const desc = assetsDescription({ assignees: true, members: OFFERED, allMembers: EVERYONE })
+    expect(desc.field('assignee_id')).toMatchObject({ key: 'assignee_id', label: 'Assigned to', filter: 'choice', sortable: true, groupable: true, column: true })
+    expect(desc.fieldKeys.slice(0, 5)).toEqual(['name', 'type', 'phase_id', 'status', 'assignee_id'])
+    for (const list of ['filterFields', 'sortFields', 'groupFields']) expect(desc[list].map(f => f.key), list).toContain('assignee_id')
+    expect(desc.options('assignee_id')).toEqual([{ value: 'u-lee', label: 'Lee' }, { value: 'u-kim', label: 'Kim' }])
+    expect(desc.valuesOf(ROWS[0], 'assignee_id')).toEqual(['u-lee'])
+    expect(desc.valuesOf(ROWS[1], 'assignee_id')).toEqual([])
+    expect(applyViewSorts(ROWS, [{ field: 'assignee_id', dir: 'asc' }], desc).map(r => r.id)).toEqual([3, 4, 1, 2])
+    expect(applyViewFilters(ROWS, [{ field: 'assignee_id', op: 'is', values: ['u-kim', 'u-lee'] }], desc).map(r => r.id)).toEqual([1, 4])
+    expect(applyViewFilters(ROWS, [{ field: 'assignee_id', op: 'is_empty', values: [] }], desc).map(r => r.id)).toEqual([2])
+    // Its column's width is the Phase column's (a name in the same quiet select).
+    const column = desc.columns.find(c => c.key === 'assignee_id')
+    expect(column).toMatchObject({ label: 'Assigned to', width: 'var(--rb-asset-phase)', min: 'var(--rb-asset-phase)' })
+    expect(assetsTableWidths(desc.columns).fixed.match(/var\(--rb-asset-phase\)/g)).toHaveLength(2)
+  })
+  it('CONTROL: where the backend keeps no Assigned to (a cloud without 0150), no field, column, filter, sort, grouping or value', () => {
+    const desc = assetsDescription({ members: OFFERED, allMembers: EVERYONE })
+    expect(desc.field('assignee_id')).toBeNull()
+    expect(desc.fieldKeys).not.toContain('assignee_id')
+    for (const list of ['filterFields', 'sortFields', 'groupFields']) expect(desc[list].map(f => f.key), list).not.toContain('assignee_id')
+    expect(desc.options('assignee_id')).toEqual([])
+    // A stored view's sort or filter on it reads as none: the rows as they came.
+    expect(applyViewSorts(ROWS, [{ field: 'assignee_id', dir: 'asc' }], desc).map(r => r.id)).toEqual([1, 2, 3, 4])
+    expect(applyViewFilters(ROWS, [{ field: 'assignee_id', op: 'is', values: ['u-kim'] }], desc).map(r => r.id)).toEqual([1, 2, 3, 4])
   })
 })
 

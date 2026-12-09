@@ -56,13 +56,16 @@ describe('canSeeProjectMoney — who may see budgets, rates and actuals', () => 
     expect(canSeeProjectMoney({ appRole: null, projectRole: null })).toBe(false)
   })
 
-  it('has no unstaffed-project opening, unlike every write permission', () => {
-    // canOnProject lets ANYONE write on an unstaffed project (isStaffed
-    // false). If money ever inherited that, an unstaffed project would expose
-    // its whole budget to the workspace. There is no isStaffed input here at
-    // all, which is the point.
-    expect(canOnProject({ appRole: 'user', projectRole: null, isStaffed: false }, 'project.entity.write')).toBe(true)
+  it('has no unstaffed-project opening (and since 0151 neither has any write permission)', () => {
+    // canOnProject let ANYONE write on an unstaffed project until 0151 closed
+    // that to company users. Money never had the opening: an unstaffed project
+    // must not expose its budget to the workspace. There is no isStaffed input
+    // here at all, which is the point; and a company MANAGER, whom writes
+    // admit on such a project, still sees no money without the manager seat.
+    expect(canOnProject({ appRole: 'user', projectRole: null, isStaffed: false }, 'project.entity.write')).toBe(false)
+    expect(canOnProject({ appRole: 'manager', projectRole: null, isStaffed: false }, 'project.entity.write')).toBe(true)
     expect(canSeeProjectMoney({ appRole: 'user', projectRole: null })).toBe(false)
+    expect(canSeeProjectMoney({ appRole: 'manager', projectRole: null })).toBe(false)
   })
 
   it('diverges from canOnProject exactly where it should', () => {

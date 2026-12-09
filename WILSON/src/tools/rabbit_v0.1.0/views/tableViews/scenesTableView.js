@@ -20,6 +20,11 @@
 // `start_date`, `end_date`; `scene`, a grouping with no column (*All*'s, a
 // shot's one scene, finding 5); `shot_number` and `created_at`, sorts with no
 // column. Leading: `thumbnail`, `shot_number`.
+//
+// 0150 (build 6): `assignee_id`, "Assigned to", on both tables while the
+// backend keeps it (`assignees`): a column after Status, a choice to filter,
+// a sort by the person's name, a grouping. The nested shot rows do not show
+// it (the nest's widths are the sheet's, and it names none for it).
 
 import { statusMeta, humanizeStatus } from '../../../../ui'
 import { CHOICE_OPS, TEXT_OPS } from './tasksTableView'
@@ -78,15 +83,50 @@ function frozenFields(list) {
   return { fields, byKey, field: (key) => (typeof key === 'string' && byKey.has(key) ? byKey.get(key) : null) }
 }
 
+// ── "Assigned to" (0150, build 6) ──
+// A scene's or a shot's one person, or nobody. The column is as wide as
+// Status: the sheet names no width of its own for it yet.
+const ASSIGNEE_COLUMN = Object.freeze({ key: 'assignee_id', label: 'Assigned to', width: 'var(--rb-scene-col-status)', min: 'var(--rb-scene-col-status)' })
+const ASSIGNEE_FIELD = Object.freeze({ key: 'assignee_id', label: 'Assigned to', filter: 'choice', sortable: true, groupable: true })
+const PERSON_ORDER = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+const personWord = (p) => p.name || p.display_name || 'Unnamed'
+
+/**
+ * The Tasks table's Assignee field (tasksTableView.js) for a scene or a shot:
+ * its values the person's id, its options the people the picker offers
+ * (`members`, useAssignablePeople's, in their order), its sort by the
+ * person's name. Someone still assigned who is no longer offered is named
+ * from `allMembers` (the roster); nobody, or someone no list names, sorts
+ * last.
+ */
+function assigneeField(members, allMembers) {
+  const name = new Map()
+  for (const p of [...(allMembers || []), ...(members || [])]) if (p && p.id != null) name.set(String(p.id), personWord(p))
+  const nameOf = (row) => (row.assignee_id == null || row.assignee_id === '' ? null : name.get(String(row.assignee_id)) || null)
+  return {
+    compare: (a, b) => {
+      const x = nameOf(a)
+      const y = nameOf(b)
+      if (x === y) return 0
+      if (x === null) return 1
+      if (y === null) return -1
+      return PERSON_ORDER.compare(x, y)
+    },
+    options: () => (members || []).filter(m => m && m.id != null).map(m => ({ value: m.id, label: personWord(m) })),
+  }
+}
+
 /**
  * The Scenes table's columns: each with its CSS width and what it takes at
  * the least (§4.10, finding 8: the name is FIXED here, Description the auto
  * column). `nest` marks a nested shot row's own column (no scene column).
+ * `assignees`: the backend keeps "Assigned to" (0150).
  */
-export function scenesTableColumns({ takes = false } = {}) {
+export function scenesTableColumns({ takes = false, assignees = false } = {}) {
   return [
     { key: 'name', label: 'Name', width: 'var(--rb-scene-col-name)', min: 'var(--rb-scene-col-name)' },
     { key: 'status', label: 'Status', width: 'var(--rb-scene-col-status)', min: 'var(--rb-scene-col-status)' },
+    ...(assignees ? [{ ...ASSIGNEE_COLUMN }] : []),
     { key: 'time_of_day', label: 'Time of day', width: 'var(--rb-scene-col-time)', min: 'var(--rb-scene-col-time)' },
     { key: 'type', label: 'Type', width: 'var(--rb-scene-col-type)', min: 'var(--rb-scene-col-type)' },
     { key: 'description', label: 'Description', min: 'var(--rb-scene-col-desc)', grow: true },
@@ -98,12 +138,13 @@ export function scenesTableColumns({ takes = false } = {}) {
   ]
 }
 
-/** The Shots table's columns (§4.10: the name fixed, Description the auto column). */
-export function shotsTableColumns({ takes = false } = {}) {
+/** The Shots table's columns (§4.10: the name fixed, Description the auto column); `assignees` as the Scenes table's. */
+export function shotsTableColumns({ takes = false, assignees = false } = {}) {
   return [
     { key: 'name', label: 'Shot name', width: 'var(--rb-scene-col-name)', min: 'var(--rb-scene-col-name)' },
     ...(takes ? [{ key: 'takes', label: 'Takes', width: 'var(--rb-scene-col-takes)', min: 'var(--rb-scene-col-takes)', title: 'Bin files assigned to the shot; the starred one is the primary take' }] : []),
     { key: 'status', label: 'Status', width: 'var(--rb-scene-col-status)', min: 'var(--rb-scene-col-status)' },
+    ...(assignees ? [{ ...ASSIGNEE_COLUMN }] : []),
     { key: 'time_of_day', label: 'Time of day', width: 'var(--rb-scene-col-time)', min: 'var(--rb-scene-col-time)' },
     { key: 'type', label: 'Type', width: 'var(--rb-scene-col-type)', min: 'var(--rb-scene-col-type)' },
     { key: 'framing', label: 'Framing', width: 'var(--rb-scene-col-framing)', min: 'var(--rb-scene-col-framing)' },
@@ -162,13 +203,17 @@ export function nestMin(nestKeys, leadingShown) {
 /**
  * The Scenes table's description: the empty sort's word (`defaultOrderLabel`:
  * "List order" while a list is on screen, finding 14), whether the backend
- * keeps takes, and each scene's frames (its shots' sum).
+ * keeps takes, and each scene's frames (its shots' sum). 0150: whether it
+ * keeps "Assigned to" (`assignees`), the people its picker offers
+ * (`members`) and everyone who can be named (`allMembers`, the roster).
  */
-export function scenesDescription({ defaultOrderLabel = 'Default order', takes = false, framesOf = () => 0 } = {}) {
-  const columns = scenesTableColumns({ takes })
+export function scenesDescription({ defaultOrderLabel = 'Default order', takes = false, framesOf = () => 0, assignees = false, members = [], allMembers = members } = {}) {
+  const columns = scenesTableColumns({ takes, assignees })
+  const assignee = assigneeField(members, allMembers)
   const { fields, byKey, field } = frozenFields([
     { key: 'name', label: 'Name', filter: 'text', sortable: true },
     { key: 'status', label: 'Status', filter: 'choice', sortable: true, groupable: true },
+    ...(assignees ? [ASSIGNEE_FIELD] : []),
     { key: 'time_of_day', label: 'Time of day', filter: 'choice', sortable: true },
     { key: 'type', label: 'Type', filter: 'choice', sortable: true, groupable: true },
     { key: 'description', label: 'Description', filter: 'text' },
@@ -199,6 +244,7 @@ export function scenesDescription({ defaultOrderLabel = 'Default order', takes =
       case 'runtime':
       case 'frames': return framesOf(a) - framesOf(b)
       case 'name': return plain(String(a.name || '').toLowerCase(), String(b.name || '').toLowerCase())
+      case 'assignee_id': return assignee.compare(a, b)
       default: return plain(String(a[key] ?? ''), String(b[key] ?? ''))
     }
   }
@@ -206,6 +252,7 @@ export function scenesDescription({ defaultOrderLabel = 'Default order', takes =
     if (key === 'status') return SCENE_STATUSES.map(s => ({ value: s, label: statusMeta(s).label }))
     if (key === 'type') return labelsOf(SCENE_TYPES)
     if (key === 'time_of_day') return labelsOf(TIME_OF_DAY_OPTIONS)
+    if (key === 'assignee_id' && assignees) return assignee.options()
     return []
   }
   return Object.freeze({
@@ -217,7 +264,7 @@ export function scenesDescription({ defaultOrderLabel = 'Default order', takes =
     fixed: ['name'],
     leading: SCENE_LEADING,
     leadingKeys: SCENE_LEADING.map(l => l.key),
-    filterFields: ['status', 'type', 'time_of_day', 'name', 'description'].map(k => byKey.get(k)),
+    filterFields: ['status', 'type', 'time_of_day', ...(assignees ? ['assignee_id'] : []), 'name', 'description'].map(k => byKey.get(k)),
     sortFields: fields.filter(f => f.sortable),
     groupFields: fields.filter(f => f.groupable),
     cardFields: SCENE_CARD_FIELDS.filter(k => byKey.has(k)),
@@ -236,14 +283,17 @@ export function scenesDescription({ defaultOrderLabel = 'Default order', takes =
  * on screen's, in its order), and the framing and camera movement choices
  * (`[{ value, label }]`, the table's own lists in ScenesView); `takesOf(shot)`
  * a shot's number of takes, Takes' sort (code review round 1, R1-5: every
- * computed column sorts as a number, §4.7).
+ * computed column sorts as a number, §4.7). 0150: `assignees`, `members` and
+ * `allMembers` as the Scenes table's.
  */
-export function shotsDescription({ defaultOrderLabel = 'Default order', takes = false, scenes = [], framings = [], movements = [], takesOf = () => 0 } = {}) {
-  const columns = shotsTableColumns({ takes })
+export function shotsDescription({ defaultOrderLabel = 'Default order', takes = false, scenes = [], framings = [], movements = [], takesOf = () => 0, assignees = false, members = [], allMembers = members } = {}) {
+  const columns = shotsTableColumns({ takes, assignees })
+  const assignee = assigneeField(members, allMembers)
   const { fields, byKey, field } = frozenFields([
     { key: 'name', label: 'Name', filter: 'text', sortable: true },
     ...(takes ? [{ key: 'takes', label: 'Takes', sortable: true }] : []),
     { key: 'status', label: 'Status', filter: 'choice', sortable: true, groupable: true },
+    ...(assignees ? [ASSIGNEE_FIELD] : []),
     { key: 'time_of_day', label: 'Time of day', filter: 'choice', sortable: true, groupable: true },
     { key: 'type', label: 'Type', filter: 'choice', sortable: true, groupable: true },
     { key: 'framing', label: 'Framing', filter: 'choice', sortable: true, groupable: true },
@@ -278,6 +328,7 @@ export function shotsDescription({ defaultOrderLabel = 'Default order', takes = 
       case 'duration': return (Number(a.frame_count) || 0) - (Number(b.frame_count) || 0)
       case 'takes': return takesOf(a) - takesOf(b)
       case 'name': return plain(String(a.name || '').toLowerCase(), String(b.name || '').toLowerCase())
+      case 'assignee_id': return assignee.compare(a, b)
       default: return plain(String(a[key] ?? '').toLowerCase(), String(b[key] ?? '').toLowerCase())
     }
   }
@@ -288,6 +339,7 @@ export function shotsDescription({ defaultOrderLabel = 'Default order', takes = 
     if (key === 'scene') return (Array.isArray(scenes) ? scenes : []).map(s => ({ value: s.id, label: s.name || 'Untitled scene' }))
     if (key === 'framing') return framings
     if (key === 'camera_movement') return movements
+    if (key === 'assignee_id' && assignees) return assignee.options()
     return []
   }
   return Object.freeze({
@@ -301,7 +353,7 @@ export function shotsDescription({ defaultOrderLabel = 'Default order', takes = 
     leadingKeys: SHOT_LEADING.map(l => l.key),
     // A card's number follows the Number column (her Q-J), listed with its lines.
     cardLeading: ['shot_number'],
-    filterFields: ['status', 'type', 'time_of_day', 'framing', 'camera_movement', 'scene', 'name', 'description'].map(k => byKey.get(k)),
+    filterFields: ['status', 'type', 'time_of_day', 'framing', 'camera_movement', 'scene', ...(assignees ? ['assignee_id'] : []), 'name', 'description'].map(k => byKey.get(k)),
     sortFields: fields.filter(f => f.sortable),
     groupFields: fields.filter(f => f.groupable),
     cardFields: SHOT_CARD_FIELDS.filter(k => byKey.has(k)),

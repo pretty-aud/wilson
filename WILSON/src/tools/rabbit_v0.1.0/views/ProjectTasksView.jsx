@@ -73,8 +73,9 @@ import { useRabbit } from '../state/RabbitProvider'
 import { useNavigateTarget } from '../state/rabbitNavigate'
 import { useRosterMembers } from '../../../components/TeamMembers/useRosterMembers'
 import { usePermissions } from '../../../permissions/usePermissions'
-import { canOnProject, projectActionDeniedReason } from '../../../permissions/projectRoleMatrix'
+import { canWorkOnTask, taskWorkDeniedReason } from '../../../permissions/projectRoleMatrix'
 import GatedAction, { WriteReasonProvider, useWriteReason } from '../../../permissions/GatedAction'
+import { useProjectAccess } from '../state/useProjectAccess'
 import TaskDetailPopup from '../components/TaskDetailPopup'
 // Post-overhaul S5b (constraint 9): Remove from this version, or Delete.
 import { useRemovalAsk } from '../components/RemovalQuestion'
@@ -353,7 +354,7 @@ export default function ProjectTasksView() {
 
   // Edit history (Session 5) — DB-side RLS is the real gate; this only
   // hides the affordance below manager.
-  const { can, role, ready: permsReady } = usePermissions()
+  const { can, userId: permsUserId } = usePermissions()
   const canViewHistory = can('rabbit.history.view')
   const [historyTaskId, setHistoryTaskId] = useState(null)
 
@@ -371,25 +372,38 @@ export default function ProjectTasksView() {
   // TaskDetailPopup already has here and in TimelineView.
   const [trashOpen, setTrashOpen] = useState(false)
 
-  // Entity writes (Session 6) — DB-side RLS is the real gate; this only
-  // hides write affordances for staffed-project reviewers.
-  // `ready` matters: without it, a session read still in flight leaves `role`
-  // null and every New task affordance in this view — toolbar, add-rows,
-  // per-group rows, row menu, both kanban adds — silently disappears.
+  // Entity writes (Session 6) — DB-side RLS is the real gate; this greys what
+  // it would refuse.
+  // `ready` matters: without it, a session read still in flight leaves the
+  // role null and every New task affordance in this view — toolbar,
+  // add-rows, per-group rows, row menu, both kanban adds — reads as denied.
   //
   // Session 29 — these controls used to VANISH when canWrite was false. They
   // now stay visible, greyed, and say why (Audrey, 2026-08-04: "keep button
   // gray and explain why"), so this screen and the Timeline behave the same
   // way. `writeReason` reaches the leaves through WriteReasonProvider below
   // rather than eight more prop signatures.
-  const writeGateCtx = {
-    appRole: role,
-    projectRole: ctx?.myProjectRole,
-    isStaffed: ctx?.projectIsStaffed,
-    ready: permsReady,
-  }
-  const canWrite = canOnProject(writeGateCtx, 'project.entity.write')
-  const writeReason = projectActionDeniedReason(writeGateCtx, 'project.entity.write')
+  //
+  // Build 6 (0150/0151): the context is useProjectAccess()'s. Built here by
+  // hand it had `ready` but no `noRoles`, so since 0151 (a project with no
+  // team is closed) the Local Server — no roles, no roster — read every write
+  // as denied; and it had no roster readiness, so an unloaded roster read as
+  // "no team". Two gates now:
+  //   canWrite  project.entity.write: New (task, phase, key date), a row's
+  //             Delete, the bulk Delete, the Trash, a task's items, and
+  //             handing a task to someone else (its assignee)
+  //   taskGate  canWorkOnTask, per task: a row's other cells, the bulk
+  //             Status, Priority and Phase, and a drop that changes a status,
+  //             phase or priority. A reviewer's OWN task (its assignee is
+  //             them) is theirs to change; the database keeps it theirs.
+  const { gateCtx, canWrite, writeReason } = useProjectAccess()
+  const userId = ctx?.authUserId || permsUserId || null
+  // (canWrite first: the entity gate always works on a task, whatever
+  // context a caller's stand-in for the gate carries.)
+  const taskGate = useMemo(() => ({
+    canEdit: (task) => canWrite || canWorkOnTask(gateCtx, task, userId),
+    reasonFor: (task) => (canWrite ? null : taskWorkDeniedReason(gateCtx, task, userId)),
+  }), [canWrite, gateCtx, userId])
 
   // VW1d: the Views dropdown's seat rule is the table's (Q2: anyone who can
   // edit the project saves views; Q-F: a seat that cannot write sees no
@@ -901,6 +915,7 @@ export default function ProjectTasksView() {
             toggleGroup={toggleGroup}
             ctx={ctx}
             canWrite={canWrite}
+            taskGate={taskGate}
             canEditViews={tv.canEdit}
             onAddTask={handleAddTask}
             onDetailClick={(id) => setDetailTaskId(id)}
@@ -921,6 +936,7 @@ export default function ProjectTasksView() {
             cardShows={cardShows}
             ctx={ctx}
             canWrite={canWrite}
+            taskGate={taskGate}
             canEditViews={tv.canEdit}
             onAddTask={handleAddTask}
             onDetailClick={(id) => setDetailTaskId(id)}
@@ -1051,7 +1067,7 @@ export default function ProjectTasksView() {
 // VW1d (2026-10-25): the columns are the view's (its fields' order and
 // visibility over tasksTableColumns, her Q6 and Q7), the Title always first
 // for the sticky columns; with no growable one shown, `data-grow="none"`.
-function TaskTable({ tasks, hasAnyTask = false, groups, groupBy, itemLookup, columns: shown = null, itemSort = 'type', phases, members, phaseById, collapsedGroups, toggleGroup, ctx, canWrite, canEditViews = false, onAddTask, onDetailClick, onHistoryClick, milestones = [], sortField, sortDir, onDropFail, onRemoveGrouping }) {
+function TaskTable({ tasks, hasAnyTask = false, groups, groupBy, itemLookup, columns: shown = null, itemSort = 'type', phases, members, phaseById, collapsedGroups, toggleGroup, ctx, canWrite, taskGate = null, canEditViews = false, onAddTask, onDetailClick, onHistoryClick, milestones = [], sortField, sortDir, onDropFail, onRemoveGrouping }) {
   const columns = useMemo(() => shown || tasksTableColumns(['asset']), [shown])
   const widths = useMemo(() => tasksTableWidths(columns), [columns])
   // The checkbox column plus the columns above: what a spanning cell spans.
@@ -1069,6 +1085,16 @@ function TaskTable({ tasks, hasAnyTask = false, groups, groupBy, itemLookup, col
   }, [groups, tasks])
   const allSelected = allTaskIds.length > 0 && allTaskIds.every(id => selected.has(id))
   const someSelected = selected.size > 0
+  // Build 6 (0150/0151): the bulk Status, Priority and Phase change the
+  // ticked tasks' own fields, so every ticked task must pass canWorkOnTask (a
+  // reviewer sets their own tasks'); the first that does not says why. The
+  // bulk Assignee (handing them to someone) and Delete stay canWrite.
+  const firstRefused = useMemo(() => {
+    if (canWrite) return null
+    return (ctx?.tasks || []).find(t => selected.has(t.id) && !taskGate?.canEdit(t)) || null
+  }, [canWrite, ctx?.tasks, selected, taskGate])
+  const canBulkWork = canWrite || (someSelected && !firstRefused)
+  const bulkWorkReason = canBulkWork ? null : (firstRefused && taskGate ? taskGate.reasonFor(firstRefused) : null)
 
   function toggleOne(id) {
     setSelected(prev => { const s = new Set(prev); s.has(id) ? s.delete(id) : s.add(id); return s })
@@ -1083,6 +1109,9 @@ function TaskTable({ tasks, hasAnyTask = false, groups, groupBy, itemLookup, col
   // only when the write goes ahead, so "Go back" leaves the person exactly
   // where they were.
   function bulkUpdate(patch) {
+    // Build 6: refused as the bar is greyed (the assignee by canWrite, the
+    // rest by every ticked task's own gate).
+    if (Object.prototype.hasOwnProperty.call(patch, 'assignee_id') ? !canWrite : !canBulkWork) return
     const ids = [...selected]
     guard.update({
       ids, patch,
@@ -1095,6 +1124,7 @@ function TaskTable({ tasks, hasAnyTask = false, groups, groupBy, itemLookup, col
   // Bulk keeps its confirm (large blast radius); single rows rely on undo.
   // W9: the confirm is the kit's Dialog now, not window.confirm.
   function bulkDelete() {
+    if (!canWrite) return
     setConfirmBulkDelete(true)
   }
   function confirmedBulkDelete() {
@@ -1124,7 +1154,7 @@ function TaskTable({ tasks, hasAnyTask = false, groups, groupBy, itemLookup, col
   }
 
   const rowProps = {
-    columns, itemLookup, itemSort, phases, members, ctx, canWrite,
+    columns, itemLookup, itemSort, phases, members, ctx, canWrite, taskGate, groupBy,
     picking: picker.picking, onOpenItems: picker.open, draftStore: picker.store,
   }
   const taskRow = (t, drop) => (
@@ -1150,7 +1180,7 @@ function TaskTable({ tasks, hasAnyTask = false, groups, groupBy, itemLookup, col
           <TaskGroup key={g.key} group={g} groupBy={groupBy} span={span}
             phaseById={phaseById}
             collapsed={collapsedGroups.has(g.key)} onToggle={() => toggleGroup(g.key)}
-            ctx={ctx} canWrite={canWrite} canEditViews={canEditViews} onAddTask={onAddTask}
+            ctx={ctx} canWrite={canWrite} taskGate={taskGate} canEditViews={canEditViews} onAddTask={onAddTask}
             renderTask={taskRow} onDropFail={onDropFail} onRemoveGrouping={onRemoveGrouping} />
         ))}
       </>
@@ -1200,16 +1230,21 @@ function TaskTable({ tasks, hasAnyTask = false, groups, groupBy, itemLookup, col
           <span className="rb-task-bulk-count">
             {selected.size} selected
           </span>
-          {/* One wrapper for the whole bulk group rather than six. It must
+          {/* One wrapper per gate rather than one per control. It must
               generate a BOX (inline-flex, not `contents`) or the wrapper
               carries neither the dimming nor the hover that shows the
               reason. The parent row is `gap-3`, so the wrapper repeats that
-              gap internally to keep the spacing identical. */}
-          <GatedAction allowed={canWrite} style={{ gap: 12, alignItems: 'center' }}>
+              gap internally to keep the spacing identical. Build 6: two
+              gates — the ticked tasks' own fields (every one must pass
+              canWorkOnTask), then handing them to someone and deleting them
+              (canWrite). */}
+          <GatedAction allowed={canBulkWork} reason={bulkWorkReason} style={{ gap: 12, alignItems: 'center' }}>
             <span className="rb-task-divider" aria-hidden="true" />
             <BulkSelect label="Status" options={TASK_STATUSES} labels={STATUS_LABELS} onPick={v => bulkUpdate({ status: v })} />
             <BulkSelect label="Priority" options={PRIORITIES} labels={PRIORITY_LABELS} onPick={v => bulkUpdate({ priority: v })} />
             <BulkSelect label="Phase" options={phases.map(p => p.id)} labels={phases.reduce((m, p) => { m[p.id] = p.name; return m }, {})} onPick={v => bulkUpdate({ phase_id: v || null })} allowEmpty />
+          </GatedAction>
+          <GatedAction allowed={canWrite} style={{ gap: 12, alignItems: 'center' }}>
             <BulkSelect label="Assignee" options={members.map(m => m.id)} labels={members.reduce((m, p) => { m[p.id] = p.name; return m }, {})} onPick={v => bulkUpdate({ assignee_id: v || null })} allowEmpty />
             <span className="rb-task-divider" aria-hidden="true" />
             <Button size="sm" variant="danger" Icon={Trash2} onClick={bulkDelete}>
@@ -1303,12 +1338,24 @@ function buildGroupPatch(groupBy, targetKey) {
   return {}
 }
 
+// Build 6 (0150/0151): may this task be dragged onto a group of `groupBy`,
+// and land there? A status, phase or priority group changes the task's own
+// fields: canWorkOnTask (`taskGate`), so a reviewer moves their own task. An
+// assignee group hands it to someone and an item group changes its items:
+// both the entity gate's (`canWrite`), as is a drag with no grouping.
+const FIELD_GROUPS = new Set(['status', 'phase', 'priority'])
+function canDropTask(groupBy, task, canWrite, taskGate) {
+  if (canWrite) return true
+  if (!task || !FIELD_GROUPS.has(groupBy)) return false
+  return !!taskGate?.canEdit(task)
+}
+
 // ── Task group: header row + task rows + add row, one drop target ──
 // A <tbody> cannot nest in the kit Table's own, so the group is a run of
 // rows that share one set of drag handlers: entering any row of the group
 // counts, leaving the last one un-counts (the same counter as before, over
 // several elements instead of one wrapper).
-function TaskGroup({ group, groupBy, span, phaseById, collapsed, onToggle, ctx, canWrite, canEditViews = false, onAddTask, renderTask, onDropFail, onRemoveGrouping }) {
+function TaskGroup({ group, groupBy, span, phaseById, collapsed, onToggle, ctx, canWrite, taskGate = null, canEditViews = false, onAddTask, renderTask, onDropFail, onRemoveGrouping }) {
   const [dragOver, setDragOver] = useState(false)
   const guard = useDependencyStatusGuard(ctx)
   const dragCountRef = useRef(0)
@@ -1333,7 +1380,8 @@ function TaskGroup({ group, groupBy, span, phaseById, collapsed, onToggle, ctx, 
     const taskId = e.dataTransfer.getData('text/plain')
     // Session 29 — dropping a task on another group commits a real update.
     // The card's own draggable is gated below; this catches the drop itself.
-    if (!canWrite) return
+    // Build 6: by the task and the grouping (canDropTask).
+    if (!canDropTask(groupBy, (ctx?.tasks || []).find(t => t.id === taskId), canWrite, taskGate)) return
     // VW1m: the group's items become the task's (her Q-D1).
     if (taskId && isItemKind(groupBy) && ctx?.taskItemsAvailable === true) {
       dropOnItemGroup(ctx, taskId, groupBy, group, onDropFail)
@@ -1663,10 +1711,17 @@ function MilestoneRow({ milestone, columns, ctx, canWrite }) {
 }
 
 // ── Single task row ──
-function TaskRow({ task, columns, itemLookup, itemSort = 'type', picking = null, onOpenItems, draftStore = null, phases, members, ctx, canWrite, onDetailClick, onHistoryClick, isSelected, onToggleSelect, drop }) {
+function TaskRow({ task, columns, itemLookup, itemSort = 'type', picking = null, onOpenItems, draftStore = null, phases, members, ctx, canWrite, taskGate = null, groupBy = '', onDetailClick, onHistoryClick, isSelected, onToggleSelect, drop }) {
   const guard = useDependencyStatusGuard(ctx)
   const removal = useRemovalAsk(ctx)
   const writeReason = useWriteReason()
+  // Build 6 (0150/0151): this row's cells follow canWorkOnTask for its task
+  // (a reviewer's own task is theirs to change); its Delete, its items and
+  // its assignee (handing it to someone else) stay canWrite.
+  const canEdit = taskGate ? taskGate.canEdit(task) : canWrite
+  const editReason = canEdit ? null : ((taskGate ? taskGate.reasonFor(task) : writeReason) || null)
+  const assignReason = canWrite ? null : ((canEdit ? writeReason : editReason) || null)
+  const canDrag = canDropTask(groupBy, task, canWrite, taskGate)
 
   // 🚨 Session 29 — this funnel was UNGATED, and it is not a create affordance
   // so neither the S23 nor the S29 brief covered it. Every inline cell on this
@@ -1679,7 +1734,8 @@ function TaskRow({ task, columns, itemLookup, itemSort = 'type', picking = null,
   // The controls below are individually disabled too — gating only this funnel
   // would leave nine editable-looking cells that silently discard input.
   function handleUpdate(patch) {
-    if (!canWrite) return
+    if (!canEdit) return
+    if (Object.prototype.hasOwnProperty.call(patch, 'assignee_id') && !canWrite) return
     // Phase 7: a status move into done over an unfinished predecessor warns
     // first; any other cell commits straight through.
     guard.update({ ids: task.id, patch, write: () => ctx?.updateTask?.(task.id, patch) })
@@ -1716,7 +1772,7 @@ function TaskRow({ task, columns, itemLookup, itemSort = 'type', picking = null,
               <IconButton size="sm" Icon={Trash2} danger title={`Delete ${name}`} onClick={handleDelete} />
             )}
           </>}>
-            <CellInlineText value={task.title || ''} placeholder="Untitled task" onCommit={v => handleUpdate({ title: v })} readOnly={!canWrite} />
+            <CellInlineText value={task.title || ''} placeholder="Untitled task" onCommit={v => handleUpdate({ title: v })} readOnly={!canEdit} />
           </RowTitle>
         )
       case 'status':
@@ -1725,7 +1781,7 @@ function TaskRow({ task, columns, itemLookup, itemSort = 'type', picking = null,
             <StatusDot status={task.status || 'waiting_to_start'} aria-hidden="true" role={undefined} aria-label={undefined} title="" />
             <span className="rb-task-cell-editor">
               <select value={task.status || 'waiting_to_start'} onChange={e => handleUpdate({ status: e.target.value })}
-                disabled={!canWrite}
+                disabled={!canEdit} title={editReason || undefined}
                 aria-label="Status"
                 className="rb-task-cell-select">
                 {TASK_STATUSES.map(s => <option key={s} value={s}>{STATUS_LABELS[s]}</option>)}
@@ -1737,7 +1793,7 @@ function TaskRow({ task, columns, itemLookup, itemSort = 'type', picking = null,
         return (
           <span className="rb-task-cell-editor">
             <select value={task.priority || 'medium'} onChange={e => handleUpdate({ priority: e.target.value })}
-              disabled={!canWrite}
+              disabled={!canEdit} title={editReason || undefined}
               aria-label="Priority"
               className="rb-task-cell-select"
               data-tone={priorityTone(task.priority || 'medium')}>
@@ -1749,7 +1805,7 @@ function TaskRow({ task, columns, itemLookup, itemSort = 'type', picking = null,
         return (
           <span className="rb-task-cell-editor">
             <select value={task.phase_id || ''} onChange={e => handleUpdate({ phase_id: e.target.value || null })}
-              disabled={!canWrite}
+              disabled={!canEdit} title={editReason || undefined}
               aria-label="Phase"
               className="rb-task-cell-select"
               data-empty={task.phase_id ? 'false' : 'true'}>
@@ -1759,10 +1815,13 @@ function TaskRow({ task, columns, itemLookup, itemSort = 'type', picking = null,
           </span>
         )
       case 'assignee_id':
+        // Build 6: handing the task to someone else is canWrite's, so a
+        // reviewer's own task greys this cell (and says why) while the rest
+        // of its row is theirs to change.
         return (
           <span className="rb-task-cell-editor">
             <select value={task.assignee_id || ''} onChange={e => handleUpdate({ assignee_id: e.target.value || null })}
-              disabled={!canWrite}
+              disabled={!canWrite} title={assignReason || undefined}
               aria-label="Assignee"
               className="rb-task-cell-select"
               data-empty={task.assignee_id ? 'false' : 'true'}>
@@ -1772,11 +1831,11 @@ function TaskRow({ task, columns, itemLookup, itemSort = 'type', picking = null,
           </span>
         )
       case 'start_date':
-        return <CellDateInput value={task.start_date || ''} label="Start date" onCommit={v => handleUpdate({ start_date: v || null })} readOnly={!canWrite} />
+        return <CellDateInput value={task.start_date || ''} label="Start date" onCommit={v => handleUpdate({ start_date: v || null })} readOnly={!canEdit} />
       case 'end_date':
-        return <CellDateInput value={task.end_date || ''} label="End date" onCommit={v => handleUpdate({ end_date: v || null })} readOnly={!canWrite} />
+        return <CellDateInput value={task.end_date || ''} label="End date" onCommit={v => handleUpdate({ end_date: v || null })} readOnly={!canEdit} />
       case 'bid_days':
-        return <CellNumberInput value={task.bid_days} label="Bid days" onCommit={v => handleUpdate({ bid_days: v })} readOnly={!canWrite} />
+        return <CellNumberInput value={task.bid_days} label="Bid days" onCommit={v => handleUpdate({ bid_days: v })} readOnly={!canEdit} />
       default:
         // VW1b (her Q9, Q10, Q11): an item column — every live item of its
         // kind by name, a click opening the picker (TaskItemCells.jsx).
@@ -1784,7 +1843,7 @@ function TaskRow({ task, columns, itemLookup, itemSort = 'type', picking = null,
           const mine = picking && picking.taskId === task.id && picking.kind === col.kind
           return (
             <TaskItemCell task={task} kind={col.kind} lookup={itemLookup} sort={itemSort}
-              canWrite={canWrite} available={ctx?.taskItemsAvailable === true}
+              canWrite={canWrite} reason={canWrite ? null : writeReason} available={ctx?.taskItemsAvailable === true}
               draftStore={draftStore} open={!!mine}
               onOpen={onOpenItems} onOpenWindow={onDetailClick} />
           )
@@ -1803,10 +1862,10 @@ function TaskRow({ task, columns, itemLookup, itemSort = 'type', picking = null,
       className="rb-task-row"
       selected={isSelected}
       data-ticked={isSelected ? 'true' : 'false'}
-      data-draggable={canWrite ? 'true' : 'false'}
-      draggable={canWrite}
+      data-draggable={canDrag ? 'true' : 'false'}
+      draggable={canDrag}
       onDragStart={handleDragStart}
-      title={canWrite ? undefined : (writeReason || undefined)}
+      title={canEdit ? undefined : (editReason || undefined)}
       {...(drop?.handlers || {})}
     >
       {guard.modal}
@@ -1861,20 +1920,20 @@ function AddRow({ span, canWrite, onAdd, drop }) {
 // • Prägnanz — clean cards, no excess decoration
 // • Fitts's Law — generous add-task targets, large enough card touch areas
 //
-function KanbanBoard({ groups, kanbanGroup, itemLookup, itemSort = 'type', memberById, cardShows = null, ctx, canWrite, canEditViews = false, onAddTask, onDetailClick, onDropFail, onRemoveGrouping }) {
+function KanbanBoard({ groups, kanbanGroup, itemLookup, itemSort = 'type', memberById, cardShows = null, ctx, canWrite, taskGate = null, canEditViews = false, onAddTask, onDetailClick, onDropFail, onRemoveGrouping }) {
   return (
     <div className="rb-task-board">
       {groups.map(g => (
         <KanbanColumn key={g.key} group={g} kanbanGroup={kanbanGroup}
           itemLookup={itemLookup} itemSort={itemSort} memberById={memberById} cardShows={cardShows}
-          ctx={ctx} canWrite={canWrite} canEditViews={canEditViews} onAddTask={onAddTask} onDetailClick={onDetailClick} onDropFail={onDropFail}
+          ctx={ctx} canWrite={canWrite} taskGate={taskGate} canEditViews={canEditViews} onAddTask={onAddTask} onDetailClick={onDetailClick} onDropFail={onDropFail}
           onRemoveGrouping={onRemoveGrouping} />
       ))}
     </div>
   )
 }
 
-function KanbanColumn({ group, kanbanGroup, itemLookup, itemSort, memberById, cardShows = null, ctx, canWrite, canEditViews = false, onAddTask, onDetailClick, onDropFail, onRemoveGrouping }) {
+function KanbanColumn({ group, kanbanGroup, itemLookup, itemSort, memberById, cardShows = null, ctx, canWrite, taskGate = null, canEditViews = false, onAddTask, onDetailClick, onDropFail, onRemoveGrouping }) {
   const [addTitle, setAddTitle] = useState('')
   const guard = useDependencyStatusGuard(ctx)
   const [dragOver, setDragOver] = useState(false)
@@ -1908,7 +1967,8 @@ function KanbanColumn({ group, kanbanGroup, itemLookup, itemSort, memberById, ca
     const taskId = e.dataTransfer.getData('text/plain')
     // Session 29 — dropping a task on another group commits a real update.
     // The card's own draggable is gated below; this catches the drop itself.
-    if (!canWrite) return
+    // Build 6: by the task and the column's grouping (canDropTask).
+    if (!canDropTask(kanbanGroup, (ctx?.tasks || []).find(t => t.id === taskId), canWrite, taskGate)) return
     // VW1m: the column's items become the card's (her Q-D1).
     if (taskId && isItemKind(kanbanGroup) && ctx?.taskItemsAvailable === true) {
       dropOnItemGroup(ctx, taskId, kanbanGroup, group, onDropFail)
@@ -1952,7 +2012,8 @@ function KanbanColumn({ group, kanbanGroup, itemLookup, itemSort, memberById, ca
         {group.tasks.map(t => (
           <KanbanCard key={t.id} task={t}
             itemLookup={itemLookup} itemSort={itemSort} memberById={memberById} cardShows={cardShows}
-            ctx={ctx} canWrite={canWrite} onDetailClick={() => onDetailClick?.(t.id)} />
+            ctx={ctx} canWrite={canWrite} canDrag={canDropTask(kanbanGroup, t, canWrite, taskGate)}
+            onDetailClick={() => onDetailClick?.(t.id)} />
         ))}
 
         {/* Inline add.
@@ -1975,7 +2036,10 @@ function KanbanColumn({ group, kanbanGroup, itemLookup, itemSort, memberById, ca
   )
 }
 
-function KanbanCard({ task, itemLookup, itemSort, memberById, cardShows = null, ctx, canWrite, onDetailClick }) {
+// Build 6: `canDrag` is the column's canDropTask for this card (a reviewer
+// drags their own card between status, phase and priority columns); its
+// Delete stays canWrite.
+function KanbanCard({ task, itemLookup, itemSort, memberById, cardShows = null, ctx, canWrite, canDrag = canWrite, onDetailClick }) {
   const removal = useRemovalAsk(ctx)
   // VW1d, her Q-E ("allow the user to select what shows in the cards"): a
   // field the view hides leaves its part of the card; the card keeps its own
@@ -1995,8 +2059,8 @@ function KanbanCard({ task, itemLookup, itemSort, memberById, cardShows = null, 
 
   return (
     <div className="rb-task-card ui-hover-host"
-      data-draggable={canWrite ? 'true' : 'false'}
-      draggable={canWrite} onDragStart={handleDragStart}>
+      data-draggable={canDrag ? 'true' : 'false'}
+      draggable={canDrag} onDragStart={handleDragStart}>
       {removal.dialog}
 
       {/* Title + actions */}

@@ -19,6 +19,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { render, screen, cleanup, fireEvent, within, waitFor, act } from '@testing-library/react'
 import { _resetOverlaysForTests } from '../../../ui/overlay'
 import { formatHistoryTimestamp } from '../components/editHistoryFormat'
+import { projectActionDeniedReason } from '../../../permissions/projectRoleMatrix'
 
 vi.mock('../state/RabbitProvider', () => ({ useRabbit: () => rabbit.current }))
 const rabbit = vi.hoisted(() => ({ current: null }))
@@ -56,10 +57,12 @@ const TASKS = [
   { id: 't5', asset_id: 'a2', title: 'Another asset\'s task', status: 'in_progress' },
 ]
 
-function warning({ asset = MARA, tasks = TASKS, updateAsset = vi.fn(async () => {}) } = {}) {
+// `canItems` / `itemsReason`: the Assets tab's items gate (0151), which it
+// hands the dialog; a seat that may change the asset unless a test says not.
+function warning({ asset = MARA, tasks = TASKS, updateAsset = vi.fn(async () => {}), canItems = true, itemsReason = null } = {}) {
   rabbit.current = { tasks, updateAsset }
   const onClose = vi.fn()
-  const utils = render(<AssetStatusWarningModal asset={asset} onClose={onClose} />)
+  const utils = render(<AssetStatusWarningModal asset={asset} onClose={onClose} canItems={canItems} itemsReason={itemsReason} />)
   return { onClose, updateAsset, ...utils }
 }
 const warningDialog = () => screen.getByRole('dialog', { name: 'Status mismatch' })
@@ -125,6 +128,24 @@ describe('AssetStatusWarningModal — the kit Dialog', () => {
     fireEvent.click(bump)
     expect(updateAsset).toHaveBeenCalledWith('a1', { status: 'in_progress' })
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+  })
+
+  // 0151 (build 6): the bump changes the asset, so it is the items gate's. A
+  // person with no seat on a staffed project is refused it, greyed with the
+  // sentence, and a press (jsdom lets one through the greyed wrapper) writes
+  // nothing; Keep as-is still closes. The test above is the CONTROL (a seat
+  // that may change the asset, a reviewer's included).
+  it('a seat that may not change the asset: "Bump to in-progress" is greyed with the reason and writes nothing; Keep as-is still closes', async () => {
+    const NO_SEAT = projectActionDeniedReason({ appRole: 'user', projectRole: null, isStaffed: true }, 'project.items.write')
+    const { onClose, updateAsset } = warning({ canItems: false, itemsReason: NO_SEAT })
+    const bump = screen.getByRole('button', { name: 'Bump to in-progress' })
+    expect(bump.closest('[aria-disabled="true"]')?.getAttribute('title')).toBe(NO_SEAT)
+    fireEvent.click(bump)
+    await act(async () => { await Promise.resolve() })
+    expect(updateAsset).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.click(within(warningDialog()).getByRole('button', { name: 'Keep as-is' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   it('a bump that fails still closes, and says why in the console', async () => {

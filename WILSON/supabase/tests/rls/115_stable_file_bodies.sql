@@ -109,7 +109,10 @@ INSERT INTO public.project_members (project_id, user_id, project_role) VALUES
   ('11500000-aaaa-0000-0000-000000000001', 'ffffffff-ffff-ffff-ffff-ffffffffffff', 'manager'),
   ('11500000-aaaa-0000-0000-000000000001', '99999999-9999-9999-9999-999999999999', 'member'),
   ('11500000-aaaa-0000-0000-000000000004', 'cccccccc-cccc-cccc-cccc-cccccccccccc', 'manager'),
-  ('11500000-aaaa-0000-0000-000000000005', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'manager');
+  ('11500000-aaaa-0000-0000-000000000005', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'manager'),
+  -- 0151: a project with no team is closed to company users; seat who writes there.
+  ('11500000-aaaa-0000-0000-000000000003', 'cccccccc-cccc-cccc-cccc-cccccccccccc', 'member'),
+  ('11500000-bbbb-0000-0000-000000000001', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'member');
 
 INSERT INTO public.folders (id, project_id, parent_id, kind, slug, path) VALUES
   ('11500000-0000-0000-0000-0000000000f0', '11500000-aaaa-0000-0000-000000000001', NULL, 'root', 'shared-s', ''),
@@ -2216,6 +2219,9 @@ SELECT is(pg_temp.t115_sees('rabbit-thumbnails', 'projects/11500000-aaaa-0000-00
 SELECT pg_temp.t115_logout();
 INSERT INTO public.projects (id, workspace_id, title, is_private, created_by) VALUES
   ('11500000-aaaa-0000-0000-000000000008', '22222222-2222-2222-2222-222222222222', 'Took the id', false, 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb');
+-- 0151: a project with no team is closed to company users; seat who writes.
+INSERT INTO public.project_members (project_id, user_id, project_role) VALUES
+  ('11500000-aaaa-0000-0000-000000000008', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'member');
 SELECT pg_temp.t115_login('dddddddd-dddd-dddd-dddd-dddddddddddd', '22222222-2222-2222-2222-222222222222', 'user');
 SELECT is(pg_temp.t115_sees('rabbit-files', 'projects/11500000-aaaa-0000-0000-000000000008/files/a607/out-of-x.txt'), 0, 'a project in another company holding the id reads nothing a file names');
 SELECT is(pg_temp.t115_sees('rabbit-thumbnails', 'projects/11500000-aaaa-0000-0000-000000000008/files/a607/out-of-x.txt.jpg'), 0, 'nor its picture');

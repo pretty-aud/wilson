@@ -18,6 +18,10 @@ import { ToastProvider } from '../../../../ui/Toast'
 
 const holder = vi.hoisted(() => ({ adapter: null, projectId: null }))
 const seat = vi.hoisted(() => ({ canWrite: true }))
+// The company's roster (0150's "Assigned to" picker reads it): one person
+// unless a test names others.
+const ROSTER = [{ id: 'teammate-mara', name: 'Mara Okonkwo' }]
+const roster = vi.hoisted(() => ({ members: null }))
 // The real provider and the whole Scenes page: the Tasks harness's 20 s.
 vi.setConfig({ testTimeout: 20_000 })
 
@@ -50,7 +54,7 @@ vi.mock('../../../../permissions/projectRoleMatrix', async (importOriginal) => (
   projectActionDeniedReason: () => (seat.canWrite ? null : 'Only the project\'s editors can change this.'),
 }))
 vi.mock('../../../../components/TeamMembers/useRosterMembers', () => ({
-  useRosterMembers: () => ({ members: [{ id: 'teammate-mara', name: 'Mara Okonkwo' }], mode: 'supabase' }),
+  useRosterMembers: () => ({ members: roster.members, mode: 'supabase' }),
 }))
 vi.mock('../../components/EditHistoryDrawer', () => ({ default: () => null }))
 
@@ -59,6 +63,7 @@ const { PROJECT_ID } = await import('../../../../dev/fixtures/data/project')
 holder.projectId = PROJECT_ID
 const { RabbitProvider, useRabbit } = await import('../../state/RabbitProvider')
 const { default: ScenesView } = await import('../ScenesView')
+const { scenesDescription, shotsDescription, scenesTableColumns, sceneTableMin, nestColumnsOf } = await import('./scenesTableView')
 
 let ctx = null
 function Probe() { ctx = useRabbit(); return null }
@@ -100,7 +105,7 @@ async function saveAsNew(name) {
   await run(async () => { fireEvent.keyDown(field, { key: 'Enter' }) })
 }
 
-beforeEach(() => { fx = buildDevFixtures(); seat.canWrite = true })
+beforeEach(() => { fx = buildDevFixtures(); seat.canWrite = true; roster.members = ROSTER })
 afterEach(() => { cleanup(); _resetOverlaysForTests(); ctx = null; fx = null; localStorage.clear(); vi.restoreAllMocks() })
 
 describe('two lists, one per table (Q5, Q16, Q17)', () => {
@@ -351,5 +356,62 @@ describe('code review round 2', () => {
     const labels = [...document.querySelectorAll('.rb-scene-group-label')].map(n => n.textContent.trim())
     const order = ['Not started', 'In progress', 'Pending review', 'Needs revisions', 'Approved', 'Final', 'Blocked', 'On hold', 'Omitted']
     expect(labels.map(l => order.find(o => l.startsWith(o)))).toEqual(order)
+  })
+})
+
+// 0150 (build 6): "Assigned to", one person or nobody, on scenes and shots —
+// the Tasks table's Assignee field (tasksTableView.js) in each description,
+// while the backend keeps it.
+describe('0150: "Assigned to" in the Scenes and Shots descriptions', () => {
+  const members = [{ id: 'u-sam', name: 'Sam' }, { id: 'u-lee', name: 'Lee' }]
+  const allMembers = [...members, { id: 'u-kim', name: 'Kim' }]
+  it('a column after Status, a choice to filter by the people offered, a sort by name with nobody last, a grouping; CONTROL: none without it', () => {
+    for (const make of [scenesDescription, shotsDescription]) {
+      const on = make({ assignees: true, members, allMembers })
+      const keys = on.fieldKeys.filter((k) => k !== 'takes')
+      expect(keys.indexOf('assignee_id'), make.name).toBe(keys.indexOf('status') + 1)
+      expect(on.field('assignee_id'), make.name).toMatchObject({ label: 'Assigned to', filter: 'choice', sortable: true, groupable: true, column: true })
+      expect(on.filterFields.map((f) => f.key), make.name).toContain('assignee_id')
+      expect(on.sortFields.map((f) => f.key), make.name).toContain('assignee_id')
+      expect(on.groupFields.map((f) => f.key), make.name).toContain('assignee_id')
+      expect(on.filterOps(on.field('assignee_id')).map((o) => o.value)).toEqual(['is', 'is_not', 'is_empty', 'is_not_empty'])
+      // Its choices: the people the picker offers, in their order.
+      expect(on.options('assignee_id')).toEqual([{ value: 'u-sam', label: 'Sam' }, { value: 'u-lee', label: 'Lee' }])
+      expect(on.valuesOf({ assignee_id: 'u-kim' }, 'assignee_id')).toEqual(['u-kim'])
+      expect(on.valuesOf({ assignee_id: null }, 'assignee_id')).toEqual([])
+      // By the person's name — Kim, no longer offered, named from the roster — nobody last.
+      const rows = [{ id: 1, assignee_id: null }, { id: 2, assignee_id: 'u-sam' }, { id: 3, assignee_id: 'u-kim' }, { id: 4, assignee_id: 'u-lee' }]
+      expect([...rows].sort((a, b) => on.compare('assignee_id', a, b)).map((r) => r.id), make.name).toEqual([3, 4, 2, 1])
+      const off = make({ assignees: false, members, allMembers })
+      expect(off.field('assignee_id'), make.name).toBeNull()
+      expect(off.fieldKeys, make.name).not.toContain('assignee_id')
+      expect(off.filterFields.map((f) => f.key), make.name).not.toContain('assignee_id')
+      expect(off.options('assignee_id'), make.name).toEqual([])
+    }
+  })
+  it('the column takes Status\'s width in the table\'s least width; the nested shot rows do not show it', () => {
+    const lead = new Set(['expand', 'thumbnail', 'scene_number'])
+    expect(sceneTableMin(scenesTableColumns({ assignees: true }), lead).min).toMatch(/var\(--rb-scene-col-status\) \+ var\(--rb-scene-col-status\) \+ var\(--rb-scene-col-time\)/)
+    expect(sceneTableMin(scenesTableColumns(), lead).min).not.toMatch(/var\(--rb-scene-col-status\) \+ var\(--rb-scene-col-status\)/)
+    expect(nestColumnsOf(scenesTableColumns({ assignees: true }).map((c) => c.key))).not.toContain('assignee_id')
+  })
+})
+
+describe('0150: "Assigned to" through the real provider', () => {
+  it('a scene row\'s choice writes assignee_id to the scene; the Shots table has the column too', async () => {
+    // One person who holds a seat on the fixtures' project: the picker offers them.
+    const seated = fx.store.projectMembers.find((m) => m.project_id === PROJECT_ID).user_id
+    roster.members = [{ id: seated, name: 'Sam' }, { id: 'u-off-team', name: 'Dana' }]
+    await mount()
+    const name = firstSceneName()
+    const id = ctx.scenes.find((s) => (s.name || 'Untitled') === name).id
+    const select = screen.getByRole('combobox', { name: `Assigned to for ${name}` })
+    expect([...select.options].map((o) => o.textContent)).toEqual(['—', 'Sam'])
+    await run(async () => { fireEvent.change(select, { target: { value: seated } }) })
+    await waitFor(() => expect(fx.store.scenes.find((s) => s.id === id).assignee_id).toBe(seated))
+    expect(ctx.sceneById(id).assignee_id).toBe(seated)
+    expect(select.value).toBe(seated)
+    toShots()
+    expect([...document.querySelectorAll('table.rb-scene-table-shots thead th')].map((th) => th.textContent)).toContain('Assigned to')
   })
 })

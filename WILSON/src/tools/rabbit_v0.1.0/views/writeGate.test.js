@@ -314,8 +314,11 @@ describe('project write gate', () => {
     // Standing rule 2: before believing an absence, prove the instrument can
     // see a presence. A scan that silently matched nothing would pass every
     // assertion below forever.
+    // Build 6: ProjectTasksView no longer calls canOnProject (it takes the
+    // gate from useProjectAccess, below), so the presence proved here is the
+    // one place the open project's context is assembled.
     expect(sites.length).toBeGreaterThanOrEqual(4)
-    expect(sites.some(s => s.file.includes('ProjectTasksView'))).toBe(true)
+    expect(sites.some(s => s.file.endsWith('state/useProjectAccess.js'))).toBe(true)
   })
 
   it('every canOnProject() call passes `ready` — omitting it renders "loading" as "denied"', () => {
@@ -439,15 +442,89 @@ describe('project write gate', () => {
     // The census that would have caught the Timeline in S23 instead of S29.
     // Post-overhaul S3b: the Scenes tab, whose scene and shot verbs were
     // ungated until a reviewer could write shot lists beside them.
+    // Build 6: the Levels and Experiences page (EntityListView), gated since R1
+    // by a context it built by hand, now on useProjectAccess.
     const surfaces = [
       'tools/rabbit_v0.1.0/views/TimelineView.jsx',
       'tools/rabbit_v0.1.0/views/ProjectTasksView.jsx',
       'tools/rabbit_v0.1.0/views/ProjectAssetsView.jsx',
       'tools/rabbit_v0.1.0/components/TaskDetailPopup.jsx',
       'tools/rabbit_v0.1.0/views/ScenesView.jsx',
+      'tools/rabbit_v0.1.0/views/EntityListView.jsx',
     ]
     const ungated = surfaces.filter(rel => !/useProjectAccess|canOnProject/.test(readSrc(rel)))
     expect(ungated, 'these surfaces write project entities and must gate them').toEqual([])
+  })
+
+  // Build 6 (0150/0151): the task surfaces moved onto useProjectAccess(). A
+  // context built by hand there had `ready` but neither `noRoles` (the Local
+  // Server has no roles: since 0151 closed a project with no team, every
+  // write there read as denied) nor the roster's readiness (an unloaded
+  // roster read as "no team"). Each must CALL the gate, build no context of
+  // its own (no `appRole:` key, no canOnProject call), and gate a task's own
+  // fields through canWorkOnTask on the gate's context. The Dashboard spans
+  // projects, so it builds each project's context itself — in ONE literal,
+  // which must carry both fields.
+  const TASK_SURFACES = [
+    'tools/rabbit_v0.1.0/views/ProjectTasksView.jsx',
+    'tools/rabbit_v0.1.0/components/TaskDetailPopup.jsx',
+    'tools/rabbit_v0.1.0/views/TimelineView.jsx',
+  ]
+  const taskGateProblems = (code) => {
+    const out = []
+    if (!/\buseProjectAccess\s*\(\s*\)/.test(code)) out.push('does not call useProjectAccess()')
+    if (/\bappRole\s*:/.test(code)) out.push('builds a gate context by hand (appRole:)')
+    if (/\bcanOnProject\s*\(/.test(code)) out.push('calls canOnProject with a context of its own')
+    if (!/\bcanWorkOnTask\s*\(\s*gateCtx\b/.test(code)) out.push('no canWorkOnTask(gateCtx, …) for a task\'s own fields')
+    return out
+  }
+  /** Every object literal in `code` that holds `key:`, whole (brace-matched both ways). */
+  const literalsWith = (code, key) => [...code.matchAll(new RegExp(`\\b${key}\\s*:`, 'g'))].map((m) => {
+    let depth = 0
+    let open = -1
+    for (let i = m.index; i >= 0 && open < 0; i--) {
+      if (code[i] === '}') depth++
+      else if (code[i] === '{') { if (depth === 0) open = i; else depth-- }
+    }
+    if (open < 0) return null
+    let d = 0
+    for (let j = open; j < code.length; j++) {
+      if (code[j] === '{') d++
+      else if (code[j] === '}' && --d === 0) return code.slice(open, j + 1)
+    }
+    return null
+  })
+  const dashboardGateProblems = (code) => {
+    const lits = literalsWith(code, 'projectRole')
+    if (lits.length !== 1) return [`${lits.length} gate contexts built, not one`]
+    const out = []
+    if (!/\bready\s*:/.test(lits[0] || '')) out.push('its context has no `ready`')
+    if (!/\bnoRoles\b/.test(lits[0] || '')) out.push('its context has no `noRoles`')
+    if (!/\bcanWorkOnTask\s*\(\s*gateCtxOf\s*\(/.test(code)) out.push('a row is not gated by canWorkOnTask on that context')
+    return out
+  }
+  it('the task surfaces take their gate from useProjectAccess(), build none by hand, and gate a task by canWorkOnTask (build 6)', () => {
+    for (const rel of TASK_SURFACES) {
+      expect(taskGateProblems(blankComments(readSrc(rel))), rel).toEqual([])
+    }
+  })
+  it('the Dashboard builds each project\'s context in one literal, with `ready` and `noRoles` (build 6)', () => {
+    expect(dashboardGateProblems(blankComments(readSrc('components/Dashboard/DashboardTasksView.jsx')))).toEqual([])
+  })
+  it('CONTROL: the task-surface and Dashboard checks fail on a hand-built context, a missing call, or a context without noRoles', () => {
+    const gate = 'const { gateCtx, canWrite } = useProjectAccess()\nconst ok = canWorkOnTask(gateCtx, task, userId)'
+    expect(taskGateProblems(gate)).toEqual([])
+    // The S29 shape, back again: a context of the view's own.
+    const handBuilt = 'const gateCtx = { appRole: role, projectRole: r, isStaffed: s, ready }\nconst canWrite = canOnProject(gateCtx, "project.entity.write")\nconst ok = canWorkOnTask(gateCtx, task, userId)'
+    expect(taskGateProblems(handBuilt)).toEqual(expect.arrayContaining([
+      'does not call useProjectAccess()', 'builds a gate context by hand (appRole:)', 'calls canOnProject with a context of its own',
+    ]))
+    expect(taskGateProblems('const { canWrite } = useProjectAccess()')).toEqual(['no canWorkOnTask(gateCtx, …) for a task\'s own fields'])
+    const dash = (fields) => `const gateCtxOf = (p) => { const gateCtx = { appRole, projectRole: mine[p], isStaffed: s[p], ${fields} }; return gateCtx }\nconst row = (t) => canWorkOnTask(gateCtxOf(t.project_id), t, me)`
+    expect(dashboardGateProblems(dash('ready: permsReady, noRoles'))).toEqual([])
+    expect(dashboardGateProblems(dash('ready: permsReady'))).toEqual(['its context has no `noRoles`'])
+    expect(dashboardGateProblems(dash('noRoles'))).toEqual(['its context has no `ready`'])
+    expect(dashboardGateProblems(`${dash('ready, noRoles')}\nconst x = { projectRole: 'reviewer' }`)).toEqual(['2 gate contexts built, not one'])
   })
 
   // MO1 (0110, MOTH_DESIGN §2.2 CL-1): Files decides a personal space through
@@ -456,76 +533,194 @@ describe('project write gate', () => {
     expect(readSrc('components/Resources/ProjectFilesExplorer.jsx')).toMatch(/canOnProject\(personalCtx, 'project\.entity\.write'\)/)
   })
 
-  // Post-overhaul S3b step 7: the Timeline test's shape, for the Scenes tab.
-  // A reviewer now builds shot lists on this tab, so its scene and shot
-  // verbs — which the database refuses them — must be gated where they are
-  // drawn: the flag from the gate's CALL, and every table, gallery and popup
-  // render handed it as its own attribute (a sub-view's `canWrite` defaults
-  // to false, so a render without it greys everything — and one handed
-  // `true` gates nothing).
+  // Post-overhaul S3b step 7: the Timeline test's shape, for the Scenes tab:
+  // its scene and shot verbs gated where they are drawn, the flags from the
+  // gate's CALL, and every table, gallery and popup render handed them as its
+  // own attributes (a sub-view's gates default to false, so a render without
+  // one greys what it gates — and one handed `true` gates nothing).
+  // 0151 (build 6) split the tab's one gate in two. CREATING and CHANGING a
+  // scene or a shot is project.items.write (`canItems`: a reviewer has it);
+  // DELETING one stays project.entity.write (`canWriteProject`: a reviewer
+  // does not). Every table, gallery and popup takes the delete gate as its
+  // `canWrite`; every table and popup takes the change gate as `canItems`.
   const SCENES = 'tools/rabbit_v0.1.0/views/ScenesView.jsx'
-  // Post-overhaul S3c, step 3: EditTable (an edit's cut) writes the shot's
-  // status and frame count, so it takes the gate too.
-  const SCENE_SUBVIEWS = ['EditTable', 'SceneTable', 'ShotTable', 'SceneGallery', 'ShotGallery', 'SceneDetailPopup', 'ShotDetailPopup']
+  const DELETE_SUBVIEWS = ['SceneTable', 'ShotTable', 'SceneGallery', 'ShotGallery', 'SceneDetailPopup', 'ShotDetailPopup']
+  const CHANGE_SUBVIEWS = ['SceneTable', 'ShotTable', 'SceneDetailPopup', 'ShotDetailPopup']
+  // [view, its prop, the gate it must be handed]. Post-overhaul S3c, step 3:
+  // EditTable (an edit's cut) changes a shot's status and frame count, and
+  // deletes nothing, so its own `canWrite` is the CHANGE gate.
+  const SCENE_GATES = [
+    ['EditTable', 'canWrite', 'canItems'],
+    ...DELETE_SUBVIEWS.map((view) => [view, 'canWrite', 'canWriteProject']),
+    ...CHANGE_SUBVIEWS.map((view) => [view, 'canItems', 'canItems']),
+  ]
+  /** What `prop` resolves to on an element — gateValue's rule (the last
+      spelling wins; a spread after it is 'spread') for any prop. */
+  const propValue = (attrs, prop) => {
+    let at = -1
+    attrs.forEach(([name], k) => { if (name === prop) at = k })
+    if (at < 0) return null
+    if (attrs.slice(at + 1).some(([name]) => name === '...')) return 'spread'
+    return attrs[at][1]
+  }
   // Review round 1 (R1-04): the scene and shot popups made tasks for a
   // reviewer — RelationsPanel shows "Add new task" whenever it is handed
   // onCreateTask, and the funnel behind it checked nothing. Every hand-off
   // of onCreateTask is conditional on the popup's gate, and every
-  // handleCreateTask refuses first.
+  // handleCreateTask refuses first. (0151 left tasks on the entity gate.)
   const TOOLBAR_GATE = '<GatedAction allowed={canAddRows} reason={addReason}>'
+  const ADD_ROWS = /const canAddRows = canItems && viewed\.mode !== 'archived' && !editOnScreen\r?\n/
   const taskGates = (code) => ({
     sites: (code.match(/onCreateTask=/g) || []).length,
     gated: (code.match(/onCreateTask=\{canWrite \? /g) || []).length,
     funnels: (code.match(/function handleCreateTask\(/g) || []).length,
     refused: (code.match(/function handleCreateTask\([^)]*\) \{\s*if \(!canWrite\) return\b/g) || []).length,
   })
-  it('ScenesView takes its entity gate from the call, and hands it to every table, gallery and popup', () => {
+  // 0151: a popup's own writes go through useEntityWindow on the CHANGE gate,
+  // so its Delete must not reach the hook's requestDelete directly: each
+  // popup asks through its own funnel, which the DELETE gate refuses first.
+  const popupDeletes = (code) => ({
+    hook: (code.match(/useEntityWindow\(\{[^}]*canWrite: canItems,/g) || []).length,
+    funnels: (code.match(/function delete(?:Scene|Shot)\(\) \{ if \(canWrite\) requestDelete\(\) \}/g) || []).length,
+    direct: (code.match(/onClick=\{requestDelete\}/g) || []).length,
+  })
+  it('ScenesView takes both gates from the call, and hands each to every table, gallery and popup it gates', () => {
     const raw = readSrc(SCENES)
     const code = blankComments(raw)
     expect(code).toMatch(/const\s*\{[^}]*\bcanWrite\s*:\s*canWriteProject\b[^}]*\}\s*=\s*useProjectAccess\s*\(/)
-    for (const view of SCENE_SUBVIEWS) {
+    expect(code).toMatch(/const\s*\{[^}]*\bcanItems\b[^}]*\bitemsReason\b[^}]*\}\s*=\s*useProjectAccess\s*\(/)
+    // Neither is assigned again beside the gate's own (a `const canItems =
+    // true` would pass every check below while gating nothing).
+    expect(code).not.toMatch(/\b(?:const|let|var)\s+(?:canItems|canWriteProject)\s*=/)
+    for (const [view, prop, want] of SCENE_GATES) {
       const sites = renderSites(code, view)
       expect(sites.length, `${view} should be rendered by ScenesView`).toBeGreaterThan(0)
       for (const at of sites) {
         const attrs = openingTagAttributes(raw, at)
         expect(attrs, `${view} (offset ${at}): its opening tag could not be read`).not.toBeNull()
-        expect(gateValue(attrs), `${view} must receive canWrite={canWriteProject}`).toBe('canWriteProject')
+        expect(propValue(attrs, prop), `${view} must receive ${prop}={${want}}`).toBe(want)
       }
     }
     // The toolbar's two creates sit inside a GatedAction whose flag is the
-    // gate's — and is off while an archived list, read-only, is on screen
-    // (review round 1, R1-02: a new row there went to the ACTIVE list), and
-    // (post-overhaul S3c, step 3) while an edit is on screen, where a new row
-    // would land in the list, out of sight of the cut.
-    expect(code).toMatch(/const canAddRows = canWriteProject && viewed\.mode !== 'archived' && !editOnScreen\r?\n/)
+    // change gate's — and is off while an archived list, read-only, is on
+    // screen (review round 1, R1-02: a new row there went to the ACTIVE
+    // list), and (post-overhaul S3c, step 3) while an edit is on screen,
+    // where a new row would land in the list, out of sight of the cut. Its
+    // reason is the change gate's sentence when that gate refuses.
+    expect(code).toMatch(ADD_ROWS)
+    expect(code).toMatch(/const addReason = !canItems \? itemsReason\r?\n/)
     expect(code).toMatch(/<GatedAction allowed=\{canAddRows\} reason=\{addReason\}>\s*<Button[^>]*onClick=\{handleNewScene\}/)
     expect(code).toMatch(/<GatedAction allowed=\{canAddRows\} reason=\{addReason\}>\s*<span ref=\{shotPickerRef\}/)
+    // The page's two delete funnels refuse on the delete gate.
+    expect(code).toMatch(/const handleDeleteScene = useCallback\(async \(id\) => \{\s*if \(!canWriteProject\)/)
+    expect(code).toMatch(/const handleDeleteShot = useCallback\(async \(id\) => \{\s*if \(!canWriteProject\)/)
     // R1-04: both popups' task creates.
     expect(taskGates(code)).toEqual({ sites: 2, gated: 2, funnels: 2, refused: 2 })
+    // 0151: both popups' Delete through their own funnel.
+    expect(popupDeletes(code)).toEqual({ hook: 2, funnels: 2, direct: 0 })
   })
-  it('CONTROL: the Scenes check fails on a render without the gate, with a literal, or with the toolbar ungated', () => {
+  it('CONTROL: the Scenes check fails on a render without a gate, with a literal, with the gates swapped, or with the toolbar ungated', () => {
     const raw = readSrc(SCENES)
-    const check = (src) => SCENE_SUBVIEWS.flatMap((view) => renderSites(blankComments(src), view).map((at) => gateValue(openingTagAttributes(src, at) || [])))
-    expect(check(raw).every((v) => v === 'canWriteProject')).toBe(true)
-    // One render's prop taken out, or set to a literal: caught.
-    const first = raw.indexOf('canWrite={canWriteProject}')
-    expect(first).toBeGreaterThan(0)
-    expect(check(raw.slice(0, first) + raw.slice(first + 'canWrite={canWriteProject}'.length)).some((v) => v !== 'canWriteProject')).toBe(true)
-    expect(check(raw.replace('canWrite={canWriteProject}', 'canWrite={true}')).some((v) => v !== 'canWriteProject')).toBe(true)
+    const check = (src) => SCENE_GATES.flatMap(([view, prop, want]) => renderSites(blankComments(src), view)
+      .map((at) => propValue(openingTagAttributes(src, at) || [], prop) === want))
+    expect(check(raw).every(Boolean)).toBe(true)
+    // One render's gate taken out, or set to a literal: caught, for each gate.
+    for (const attr of ['canWrite={canWriteProject}', 'canItems={canItems}']) {
+      const first = raw.indexOf(attr)
+      expect(first, attr).toBeGreaterThan(0)
+      expect(check(raw.slice(0, first) + raw.slice(first + attr.length)).every(Boolean), attr).toBe(false)
+      expect(check(raw.replace(attr, attr.replace(/\{\w+\}$/, '{true}'))).every(Boolean), attr).toBe(false)
+    }
+    // A table handed the change gate as its delete gate (a reviewer could
+    // delete), or the cut handed the delete gate (a reviewer's cut greyed
+    // again): caught.
+    expect(check(raw.replace('canWrite={canWriteProject}', 'canWrite={canItems}')).every(Boolean)).toBe(false)
+    expect(raw).toMatch(/<EditTable[^>]*?canWrite=\{canItems\}/)
+    expect(check(raw.replace(/(<EditTable[^>]*?)canWrite=\{canItems\}/, '$1canWrite={canWriteProject}')).every(Boolean)).toBe(false)
     // The New scene button out of its GatedAction: caught.
     const code = blankComments(raw)
     expect(code.indexOf(TOOLBAR_GATE)).toBeGreaterThan(0)
     const ungated = code.replace(TOOLBAR_GATE, '')
     expect(ungated).not.toMatch(/<GatedAction allowed=\{canAddRows\} reason=\{addReason\}>\s*<Button[^>]*onClick=\{handleNewScene\}/)
-    // Its flag not the gate's: caught.
-    expect(code.replace(/const canAddRows = canWriteProject && /, 'const canAddRows = true && ')).not.toMatch(/const canAddRows = canWriteProject && viewed\.mode !== 'archived' && !editOnScreen\r?\n/)
+    // Its flag not the change gate's (the delete gate's again, or a literal): caught.
+    expect(code.replace(/const canAddRows = canItems && /, 'const canAddRows = canWriteProject && ')).not.toMatch(ADD_ROWS)
+    expect(code.replace(/const canAddRows = canItems && /, 'const canAddRows = true && ')).not.toMatch(ADD_ROWS)
     // S3c: the edit term taken out is caught too.
-    expect(code.replace(" && !editOnScreen\n", '\n').replace(" && !editOnScreen\r\n", '\r\n')).not.toMatch(/const canAddRows = canWriteProject && viewed\.mode !== 'archived' && !editOnScreen\r?\n/)
+    expect(code.replace(" && !editOnScreen\n", '\n').replace(" && !editOnScreen\r\n", '\r\n')).not.toMatch(ADD_ROWS)
+    // A gate assigned beside the call: caught.
+    expect(`${code}\nconst canItems = true`).toMatch(/\b(?:const|let|var)\s+(?:canItems|canWriteProject)\s*=/)
+    // 0151: a popup's Delete straight to the hook (the change gate's), or a
+    // funnel that does not refuse on the delete gate: caught.
+    expect(popupDeletes(code.replace('onClick={deleteScene}', 'onClick={requestDelete}'))).not.toEqual({ hook: 2, funnels: 2, direct: 0 })
+    expect(popupDeletes(code.replace('function deleteShot() { if (canWrite) requestDelete() }', 'function deleteShot() { requestDelete() }'))).not.toEqual({ hook: 2, funnels: 2, direct: 0 })
     // R1-04: a popup handing onCreateTask over whatever the gate, or a
     // handleCreateTask that does not refuse first: caught.
     const handOff = 'onCreateTask={canWrite ? () => setShowCreateTask(true) : undefined}'
     expect(code.indexOf(handOff)).toBeGreaterThan(0)
     expect(taskGates(code.replace(handOff, 'onCreateTask={() => setShowCreateTask(true)}'))).not.toEqual({ sites: 2, gated: 2, funnels: 2, refused: 2 })
     expect(taskGates(code.replace(/(function handleCreateTask\(draft\) \{\s*)if \(!canWrite\) return/, '$1'))).not.toEqual({ sites: 2, gated: 2, funnels: 2, refused: 2 })
+  })
+
+  // 0151 (build 6): the Assets tab moved onto useProjectAccess(). It built its
+  // gate context by hand (no `noRoles`, so the Local Server's every control
+  // would grey; no roster readiness, so a roster still loading would read as
+  // "no team"), and it has two gates now: project.entity.write (`canWrite`:
+  // delete, the Trash, a template's tasks, a task handed on) and
+  // project.items.write (`canItems`: create and change an asset). Both flags
+  // come from the hook's CALL, no context is built in the file, every table,
+  // gallery and window render is handed both as its own attributes, and the
+  // asset window — rendered by the Scenes popups too — falls back to the hook
+  // for a gate its caller does not hand, never to an open default (it was
+  // `canWrite = true`).
+  const ASSETS_VIEW = 'tools/rabbit_v0.1.0/views/ProjectAssetsView.jsx'
+  const ASSET_SUBVIEWS = ['AssetTable', 'AssetGallery', 'AssetDetailPopup', 'NewAssetPopup']
+  // propValue (above, the Scenes block's) answers what a prop resolves to here too.
+  const assetGateProblems = (raw) => {
+    const code = blankComments(raw)
+    const out = []
+    const hook = code.match(/const\s*\{([^}]*)\}\s*=\s*useProjectAccess\s*\(/)
+    if (!hook) out.push('no destructure of useProjectAccess()')
+    for (const flag of ['canWrite', 'writeReason', 'canItems', 'itemsReason']) {
+      if (hook && !new RegExp(`(^|[\\s,{])${flag}\\s*(,|$)`).test(hook[1].trim())) out.push(`${flag} is not useProjectAccess()'s`)
+    }
+    if (/\bcanOnProject\s*\(/.test(code)) out.push('a canOnProject() call of its own')
+    if (/\bappRole\s*:/.test(code)) out.push('a gate context built by hand')
+    for (const view of ASSET_SUBVIEWS) {
+      const sites = renderSites(code, view)
+      if (sites.length === 0) out.push(`${view} is not rendered`)
+      for (const at of sites) {
+        const attrs = openingTagAttributes(raw, at)
+        if (!attrs) { out.push(`${view} (offset ${at}): unreadable`); continue }
+        for (const flag of ['canWrite', 'canItems']) {
+          if (propValue(attrs, flag) !== flag) out.push(`${view} (offset ${at}): ${flag}=${propValue(attrs, flag)}`)
+        }
+      }
+    }
+    const at = code.indexOf('export function AssetDetailPopup(')
+    const popup = at < 0 ? '' : code.slice(at, code.indexOf('\n}\n', at))
+    const signature = popup.slice(0, popup.indexOf('{\n'))
+    if (/\bcan(Write|Items)\s*(:\s*[\w$]+\s*)?=\s*true\b/.test(signature)) out.push('the asset window opens a gate by default')
+    if (!/useProjectAccess\s*\(/.test(popup)) out.push('the asset window does not fall back to useProjectAccess()')
+    for (const flag of ['canWrite', 'canItems']) {
+      if (!new RegExp(`const ${flag} = ${flag}Given \\?\\? access\\.${flag}\\b`).test(popup)) out.push(`the asset window's ${flag} is not its caller's or the hook's`)
+    }
+    return out
+  }
+  it('ProjectAssetsView takes both gates from useProjectAccess() and hands them to every table, gallery and window', () => {
+    expect(assetGateProblems(readSrc(ASSETS_VIEW))).toEqual([])
+  })
+  it('CONTROL: the Assets check fails on a hand-built context, a render without a gate or with a literal, and an open default in the window', () => {
+    const raw = readSrc(ASSETS_VIEW)
+    expect(assetGateProblems(raw)).toEqual([])
+    const first = raw.indexOf('canItems={canItems}')
+    expect(first).toBeGreaterThan(0)
+    expect(assetGateProblems(raw.slice(0, first) + raw.slice(first + 'canItems={canItems}'.length))).not.toEqual([])
+    expect(assetGateProblems(raw.replace('canItems={canItems}', 'canItems={true}'))).not.toEqual([])
+    expect(assetGateProblems(raw.replace('canWrite={canWrite}', 'canWrite={canWrite} {...rest}'))).not.toEqual([])
+    const hook = /const \{ canWrite, writeReason, canItems, itemsReason \} = useProjectAccess\(\)/
+    expect(raw).toMatch(hook)
+    expect(assetGateProblems(raw.replace(hook, "const gateCtx = { appRole: role, ready }\n  const canWrite = true, writeReason = null, canItems = true, itemsReason = null"))).not.toEqual([])
+    expect(assetGateProblems(raw.replace('canItems: canItemsGiven,', 'canItems: canItemsGiven = true,'))).not.toEqual([])
+    expect(assetGateProblems(raw.replace('const canItems = canItemsGiven ?? access.canItems', 'const canItems = canItemsGiven ?? true'))).not.toEqual([])
   })
 })

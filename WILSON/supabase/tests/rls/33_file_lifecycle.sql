@@ -29,6 +29,10 @@ SELECT plan(81);
 
 SELECT * FROM tests.rls_setup();
 
+-- 0151: a project with no team is closed to company users; seat who writes.
+INSERT INTO public.project_members (project_id, user_id, project_role) VALUES
+  ('aaaa1111-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'member');
+
 -- A plain member in ws_a (no admin claims ever built for them) for the
 -- admin-arm negative probe.
 INSERT INTO auth.users (id, email, encrypted_password, email_confirmed_at,
@@ -548,6 +552,10 @@ SELECT is(
       AND policyname IN ('rabbit_files_select', 'rabbit_files_insert', 'rabbit_files_delete_own')),
   3, 'the three rabbit-files storage policies exist'
 );
+
+-- 0151: a project with no team is closed to company users; seat who writes.
+INSERT INTO public.project_members (project_id, user_id, project_role) VALUES
+  ('bbbb2222-0000-0000-0000-000000000001', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'member');
 
 -- 41: a member CAN upload under their own project's path (the policy admits
 -- the legitimate case — otherwise every cloud upload would 403).

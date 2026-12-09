@@ -80,6 +80,9 @@ import { hasLocalServer, loadOtterSettings, saveOtterSettings } from '../../../l
 import { createNetworkShareCatalogue } from './networkShareCatalogue';
 import { desktopFileOps, DESKTOP_ACTION_SENTENCE } from '../storage/desktopFileOps';
 import { devFixtures } from '../../../dev/devFixtures';
+// 0151 (build 6): who may change the open project's folders (the folder tree below).
+import { usePermissions } from '../../../permissions/usePermissions';
+import { canOnProject } from '../../../permissions/projectRoleMatrix';
 import { probeInBrowser } from '../bins/binProbeFallback';
 import { previewKindFor, needsBrowserProbe, rowsToReprobeAfterRelink } from '../bins/binMedia';
 // Shot lists and edits (post-overhaul S3a, migration 0084). The pure half —
@@ -1041,6 +1044,7 @@ export function RabbitProvider({ children }) {
         if (Array.isArray(next?.projectMembers)) {
           rosterReqSeqRef.current++;
           setProjectMembers(next.projectMembers);
+          setRosterReadFor(projectId);
         } else {
           refreshProjectMembersRef.current?.();
         }
@@ -1068,6 +1072,11 @@ export function RabbitProvider({ children }) {
   // legacy flows are unaffected. Mutations are optimistic with
   // snapshot rollback, like the other mutators.
   const [projectMembers, setProjectMembers] = useState([]);
+  // 0151 (build 6): which project's roster has ARRIVED (from a load, a refetch
+  // or the roster's own read, when the read succeeded). Until it is the active
+  // project's, an empty roster means "not read yet", not "no team": the gates
+  // treat it as still loading (fail open, Session 23), never as "denied".
+  const [rosterReadFor, setRosterReadFor] = useState(null);
   const projectMembersRef = useRef(projectMembers);
   projectMembersRef.current = projectMembers;
   const [authUserId, setAuthUserId] = useState(null);
@@ -1110,6 +1119,7 @@ export function RabbitProvider({ children }) {
     if (adapterMode !== 'supabase' || !activeProjectId
         || typeof adapterRef.current?.listProjectMembers !== 'function') {
       setProjectMembers([]);
+      setRosterReadFor(activeProjectId ?? null);
       return;
     }
     try {
@@ -1136,8 +1146,14 @@ export function RabbitProvider({ children }) {
       }
       const rows = rowsRes.status === 'fulfilled' ? rowsRes.value : null;
       setProjectMembers(Array.isArray(rows) ? rows : []);
+      // Build 6 (0151): only a roster that was READ counts as arrived. A failed
+      // read leaves the gates loading (they fail open, Session 23); it must
+      // never read as "no team", which since 0151 greys every write.
+      if (Array.isArray(rows)) setRosterReadFor(activeProjectId);
     } catch {
-      if (rosterMountedRef.current && seq === rosterReqSeqRef.current) setProjectMembers([]);
+      if (rosterMountedRef.current && seq === rosterReqSeqRef.current) {
+        setProjectMembers([]);
+      }
     }
   }, [adapterMode, activeProjectId]);
 
@@ -1234,6 +1250,7 @@ export function RabbitProvider({ children }) {
     return projectMembers.find(m => m.user_id === authUserId)?.project_role ?? null;
   }, [projectMembers, authUserId]);
   const projectIsStaffed = projectMembers.length > 0;
+  const projectRosterReady = !activeProjectId || rosterReadFor === activeProjectId;
 
   // ── LWW pending-field registry (Session 7) ──────────────
   // Fields with an in-flight local write, per row. The realtime merge
@@ -1331,6 +1348,7 @@ export function RabbitProvider({ children }) {
       if (Array.isArray(next?.projectMembers) && projectMembersRef.current === rosterAtStart) {
         rosterReqSeqRef.current++;
         setProjectMembers(next.projectMembers);
+        setRosterReadFor(pid);
         if (openRosterRef.current === pid) openRosterRef.current = null;
       } else if (openRosterRef.current === pid) {
         openRosterRef.current = null;
@@ -1799,6 +1817,31 @@ export function RabbitProvider({ children }) {
   //
   // It is warned about rather than swallowed. `sanitize`'s dropped-key
   // warning is the house precedent: the message names what to do about it.
+  //
+  // 0151 (build 6): and a folder write is not SENT for a person who may not
+  // change the project's folders. folders_insert asks can_write_project
+  // (0137), which a reviewer seat does not satisfy, while a reviewer creates
+  // and renames assets, scenes, shots, levels and experiences
+  // (can_write_production_items). Each such create or rename sent an insert
+  // the database refused, and the refusal was logged. Both writers below
+  // skip for a person without project.entity.write; the thing itself is saved
+  // as before, and its folder is made when someone who may write the project
+  // next renames it or adds a file to it. The rule is the cloud's, so the
+  // gate is asked only there (the Local Server and Drive are as they were);
+  // it is useProjectAccess()'s (projectRoleMatrix.js): the company role, the
+  // seat, the team, and `ready`, which also waits for who is signed in (the
+  // seat is read by that id). While any of them is still loading it answers
+  // yes (Session 23), so a member is never skipped for a moment. Read through
+  // a ref, so no writer's identity changes with it (F4).
+  const { role: appRole = null, ready: permsReady = false } = usePermissions() || {};
+  const folderWritesRef = useRef(true);
+  folderWritesRef.current = adapterMode !== 'supabase' || canOnProject({
+    appRole,
+    projectRole: myProjectRole,
+    isStaffed: projectIsStaffed,
+    ready: permsReady && projectRosterReady && authUserId != null,
+  }, 'project.entity.write');
+
   const mergeFolder = useCallback((row) => {
     if (!row) return;
     setBundle(prev => {
@@ -1812,6 +1855,10 @@ export function RabbitProvider({ children }) {
     // Feature-detect: Drive is read-only and a client older than this session
     // has no such method. Both are "no tree here", not an error.
     if (!adapter || !projectId || typeof adapter.ensureProjectFolders !== 'function') return null;
+    // 0151: not for a person who may not change the folders (above). Only a
+    // company admin or manager creates a project, and the gate always admits
+    // them, so createProject's call is never skipped.
+    if (!folderWritesRef.current) return null;
     try {
       const res = await adapter.ensureProjectFolders(projectId, project);
       const rows = res?.folders || res || [];
@@ -1835,6 +1882,10 @@ export function RabbitProvider({ children }) {
     const adapter = adapterRef.current;
     const projectId = activeProjectIdRef.current;
     if (!adapter || !projectId || typeof adapter.ensureEntityFolder !== 'function') return null;
+    // 0151: every create and every rename of the five kinds comes here (addAsset,
+    // updateAsset, entityMutators' add and update); a reviewer's is saved
+    // without a folder rather than refused one (above).
+    if (!folderWritesRef.current) return null;
     try {
       const fk = `${entityType}_id`;
       const had = (bundleRef.current?.folders || []).find(f => f && f[fk] && String(f[fk]) === String(entity?.id));
@@ -4923,7 +4974,16 @@ export function RabbitProvider({ children }) {
   }), [rewireDependency]);
 
   // ── Task links (free URLs) ──────────────────────────────
+  // Build 6: the task window's "Web links" list calls these two (no screen did
+  // before). `link` is { task_id, label, url }; the row carries project_id
+  // because the Local Server's route is per project. The cloud's task_links
+  // has no such column, and its adapter sends only the table's own four
+  // (supabaseAdapter.upsertTaskLink). Each step is pushed for the project
+  // visit it began on (`visit`, S5b R1-05; OUTSTANDING S5d-02): a project
+  // switched mid-request drops it, so its Ctrl+Z never reaches another
+  // project's link by id.
   const addTaskLink = useCallback(async (link) => {
+    const visit = projectVisitRef.current;
     // Pre-allocate the id so the local state and the adapter call
     // share it (the previous version generated two distinct uuids).
     const row = { id: uuidv4(), project_id: activeProjectId, ...link };
@@ -4939,12 +4999,13 @@ export function RabbitProvider({ children }) {
           () => adapterRef.current.upsertTaskLink(row),
         );
       }],
-    });
+    }, visit);
     return result;
   }, [optimistic, activeProjectId]);
 
   const removeTaskLink = useCallback(async (linkId) => {
-    const oldRow = bundleRef.current.taskLinks.find(l => l.id === linkId);
+    const visit = projectVisitRef.current;
+    const oldRow = (bundleRef.current.taskLinks || []).find(l => l.id === linkId);
     const result = await optimistic(
       prev => ({ ...prev, taskLinks: prev.taskLinks.filter(l => l.id !== linkId) }),
       () => adapterRef.current.deleteTaskLink(linkId, activeProjectId),
@@ -4958,7 +5019,7 @@ export function RabbitProvider({ children }) {
           );
         }],
         redoOps: [() => mutationsRef.current.removeTaskLink(linkId)],
-      });
+      }, visit);
     }
     return result;
   }, [optimistic, activeProjectId]);
@@ -8656,6 +8717,15 @@ export function RabbitProvider({ children }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [bundle, adapterMode],
   );
+  // 0150 (build 6): whether this backend keeps "assigned to" on assets,
+  // scenes, shots, levels and experiences — learned by each load like 0099's.
+  // A backend without the method keeps it (the Local Server stores any field).
+  const assigneesOn = useMemo(
+    () => typeof adapterRef.current?.assigneesAvailable !== 'function'
+      || adapterRef.current.assigneesAvailable() === true,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bundle, adapterMode],
+  );
   const strippedTasksRef = useRef(new WeakMap());
   // F5 (rabbit B3): on the cloud the project roster is held once
   // (projectMembers, which the seat edits and the channel's roster events
@@ -8775,6 +8845,8 @@ export function RabbitProvider({ children }) {
     taskItems:     bundle.taskItems || [],
     taskItemsAvailable: taskItemsOn,
     assetLevelLinksAvailable: assetLevelLinksOn,
+    // 0150 (build 6): the "Assigned to" pickers draw only when this is true.
+    assigneesAvailable: assigneesOn,
     // VW1c (0098): custom table views — design §5.5, state/tableViewsState.js.
     tableViews:          tableViewsApi.tableViews,
     itemGroupings:       tableViewsApi.itemGroupings,
@@ -8879,6 +8951,7 @@ export function RabbitProvider({ children }) {
     removeProjectMember,
     myProjectRole,
     projectIsStaffed,
+    projectRosterReady,
 
     // realtime (Session 7; 'off' outside cloud mode). realtimeStatus and
     // presentUsers: getters.
@@ -9037,7 +9110,7 @@ export function RabbitProvider({ children }) {
     startBackgroundIngestion, cancelBackgroundIngestion, dismissBackgroundIngestion,
     projectMembers, refreshProjectMembers, addProjectMember, updateProjectMemberRole,
     updateProjectMemberTitle,
-    removeProjectMember, myProjectRole, projectIsStaffed,
+    removeProjectMember, myProjectRole, projectIsStaffed, projectRosterReady,
     reloadActiveProject, revertHistoryEntry,
     subscribeWorkspaceEvents,
     dismissUndoToast, undoHeld, holdUndo,
@@ -9047,7 +9120,7 @@ export function RabbitProvider({ children }) {
     addTask, updateTask, deleteTask, deleteTasks,
     linkTasks, linkPhases, unlinkTasks, unlinkDependency, rewireDependency, rewireDependencyQueued,
     addTaskLink, removeTaskLink,
-    addTaskItem, removeTaskItem, setTaskItemsOfKindQueued, setTaskItemsOfKindsQueued, tasksView, taskItemsOn, assetLevelLinksOn,
+    addTaskItem, removeTaskItem, setTaskItemsOfKindQueued, setTaskItemsOfKindsQueued, tasksView, taskItemsOn, assetLevelLinksOn, assigneesOn,
     tableViewsApi, addTableView, updateTableView, renameTableView, deleteTableView, reorderTableViews,
     addItemGrouping, removeItemGrouping,
     addTeamAssignment, updateTeamAssignment, removeTeamAssignment,

@@ -4,6 +4,10 @@ SELECT plan(5);
 
 SELECT * FROM tests.rls_setup();
 
+-- 0151: a project with no team is closed to company users; seat who writes.
+INSERT INTO public.project_members (project_id, user_id, project_role) VALUES
+  ('aaaa1111-0000-0000-0000-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'member');
+
 INSERT INTO public.ingestion_runs (id, project_id, status) VALUES
   ('aaaa1111-0000-0000-0000-00000000ad01', 'aaaa1111-0000-0000-0000-000000000001', 'queued'),
   ('bbbb2222-0000-0000-0000-00000000ad02', 'bbbb2222-0000-0000-0000-000000000001', 'queued');
