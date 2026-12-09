@@ -12,6 +12,11 @@
 //
 // The rows are what the database lets this person read: the clients of the
 // projects they manage, the ones they made, every client for an admin.
+//
+// Revenue is money. It is asked for only for an admin or someone who holds a
+// project's manager seat (the deals they may read: the database decides),
+// worked out by the one calculations file, per currency. Anyone else gets no
+// revenue column, no sum and no request.
 // =============================================================================
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -25,7 +30,10 @@ import { useTableScreen } from '../../tools/rabbit_v0.1.0/views/tableViews/useTa
 import { TableViewsMenu } from '../../tools/rabbit_v0.1.0/views/tableViews/TableViewsMenu'
 import { ViewBar } from '../../tools/rabbit_v0.1.0/views/tableViews/ViewBar'
 import { ViewFilterRow } from '../../tools/rabbit_v0.1.0/views/tableViews/ViewFilterRow'
+import { clientFigures, pipelineOverview } from '../../../supabase/functions/_shared/pipelineCompute.ts'
+import { moneyList } from '../ui/moneyList'
 import { usePipelineData } from '../data/PipelineDataContext'
+import { useViewerClock } from '../viewerClock'
 import { wordsOf } from '../data/errors'
 import { FIELD_LABEL, NEW_CLIENT_NAME, SLACK_NOT_CONNECTED_WORDS } from '../data/fields'
 import { usePipelineLive, usePipelinePanels } from '../PipelinePanels'
@@ -40,6 +48,8 @@ import { ClientsFromNames } from './ClientsFromNames'
 const fold = (s) => String(s ?? '').trim().toLowerCase()
 const ORDER = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 export const NO_CREATE_REASON = 'Only admins and company managers can add clients.'
+const NO_REVENUE = Object.freeze({ revenueTotal: [], revenueThisYear: [] })
+
 
 /** A name no client on screen has: "Untitled client", then "Untitled client 2", ... */
 export function untitledName(rows) {
@@ -80,7 +90,34 @@ export default function ClientsView({ shown = true }) {
   const reload = useCallback(() => setReloads(n => n + 1), [])
 
   const projectsOf = useCallback((row) => state.counts[row?.id] || 0, [state.counts])
-  const description = useMemo(() => clientsDescription({ rows, projectsOf }), [rows, projectsOf])
+
+  // ── Revenue: money, for an admin or a project's manager only ──
+  const [deals, setDeals] = useState({ status: 'none', rows: [], error: null })
+  const liveDeals = live.project_deals || 0
+  useEffect(() => {
+    if (!shown || !perms.ready) return undefined
+    let alive = true
+    ;(async () => {
+      try {
+        const mayAsk = isAdmin || (await data.listMyManagerSeats(perms.userId)).length > 0
+        if (!mayAsk) { if (alive) setDeals({ status: 'none', rows: [], error: null }); return }
+        const rows = await data.listPipelineDeals()
+        if (alive) setDeals({ status: 'ready', rows, error: null })
+      } catch (err) {
+        if (!alive) return
+        setDeals({ status: err?.code === 'pipeline_unavailable' ? 'none' : 'failed', rows: [], error: wordsOf(err) })
+      }
+    })()
+    return () => { alive = false }
+  }, [data, shown, perms.ready, isAdmin, perms.userId, liveDeals, reloads])
+  const clock = useViewerClock()
+  const figures = useMemo(
+    () => (deals.status === 'ready' ? clientFigures(deals.rows, clock) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [deals, clock.timeZone, clock.minute],
+  )
+  const revenueOf = useMemo(() => (figures ? (row) => figures[row?.id] || NO_REVENUE : null), [figures])
+  const description = useMemo(() => clientsDescription({ rows, projectsOf, revenueOf }), [rows, projectsOf, revenueOf])
 
   // ── The views: the engine's, over the company's own store ──
   const views = useWorkspaceViews({
@@ -225,6 +262,10 @@ export default function ClientsView({ shown = true }) {
       }
       case 'projects':
         return projectsOf(row)
+      case 'revenue_total':
+        return moneyList(revenueOf ? revenueOf(row).revenueTotal : [])
+      case 'revenue_ytd':
+        return moneyList(revenueOf ? revenueOf(row).revenueThisYear : [])
       case 'slack_channels':
         return (
           <span className="pipe-muted" title={SLACK_NOT_CONNECTED_WORDS}>
@@ -270,9 +311,25 @@ export default function ClientsView({ shown = true }) {
     </Row>
   )
   const shownRows = screen.processed
+  // The foot row: the count, and the revenue of the clients on screen, per
+  // currency, as the calculations file adds the deals up.
+  const footRevenue = useMemo(() => {
+    if (deals.status !== 'ready') return null
+    const ids = new Set(shownRows.map(r => r.id))
+    const mine = deals.rows.filter(d => ids.has(d?.projects?.client_id))
+    return pipelineOverview({ deals: mine }, clock).headline
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deals, shownRows, clock.timeZone, clock.minute])
   const foot = (
     <Row>
-      <Td colSpan={span}>{shownRows.length === 1 ? '1 client' : `${shownRows.length} clients`}</Td>
+      {columns.map((c, i) => (
+        <Td key={c.key} numeric={!!c.numeric}>
+          {i === 0 ? (shownRows.length === 1 ? '1 client' : `${shownRows.length} clients`)
+            : c.key === 'revenue_total' && footRevenue ? moneyList(footRevenue.revenueTotal)
+              : c.key === 'revenue_ytd' && footRevenue ? moneyList(footRevenue.revenueThisYear) : null}
+        </Td>
+      ))}
+      {isAdmin && <Td />}
     </Row>
   )
 
@@ -354,6 +411,11 @@ export default function ClientsView({ shown = true }) {
         </div>
       )}
 
+      {deals.status === 'failed' && (
+        <Banner tone="danger" action={<Button size="sm" onClick={reload}>Try again</Button>}>
+          Revenue could not be read: {deals.error}
+        </Banner>
+      )}
       {state.status === 'ready' && state.error && (
         <Banner tone="danger" action={<Button size="sm" onClick={reload}>Try again</Button>}>
           Clients could not be read again: {state.error}

@@ -34,7 +34,6 @@ export function ProjectPanel({ projectId, onClose }) {
       title={title}
       label={`Project ${sales?.title || ''}`.trim()}
       width="xl"
-      className="pipe-panel"
       actions={<Button size="sm" variant="ghost" Icon={ExternalLink} onClick={openInRabbit}>Open in R.A.B.B.I.T.</Button>}
     >
       {status === 'failed' ? (

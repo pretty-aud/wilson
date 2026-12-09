@@ -1,6 +1,7 @@
 // =============================================================================
 // The Pipeline's fields: the names the database gives them, the words the
-// screens say, and the columns each request may send. Pure, importing nothing.
+// screens say, and the columns each request may send. Pure. The stages and
+// their groups are the calculations file's (one statement of them).
 //
 // One small description of the fields these screens draw, with the database's
 // own names. The assistant's description on the server is the assistant's
@@ -11,16 +12,11 @@
 // dropped is a field that never saves, and nothing says so.
 // =============================================================================
 
-/** A project's stage, in the pipeline's order; NULL is "not in the pipeline". */
-export const STAGES = Object.freeze(['discovery', 'bidding', 'active', 'delivered', 'cancelled'])
+import { STAGES as SHARED_STAGES, STAGE_LABELS, inStageGroup } from '../../../supabase/functions/_shared/pipelineCompute.ts'
 
-export const STAGE_LABEL = Object.freeze({
-  discovery: 'Discovery',
-  bidding: 'Bidding',
-  active: 'Active',
-  delivered: 'Delivered',
-  cancelled: 'Cancelled',
-})
+/** A project's stage, in the pipeline's order; NULL is "not in the pipeline". */
+export const STAGES = SHARED_STAGES
+export const STAGE_LABEL = STAGE_LABELS
 
 /** The kit's status tones (src/ui/StatusDot.jsx). Danger is kept for overdue and failed. */
 export const STAGE_TONE = Object.freeze({
@@ -31,8 +27,10 @@ export const STAGE_TONE = Object.freeze({
   cancelled: 'neutral',
 })
 
-/** The stages the award chance is shown in: a bid still open. */
-export const OPEN_BID_STAGES = Object.freeze(['discovery', 'bidding'])
+/** A bid still open (Discovery, Bidding): the award chance is shown only then. */
+export function isOpenBid(stage) {
+  return inStageGroup(stage, 'pipeline')
+}
 
 export function isStage(value) {
   return typeof value === 'string' && STAGES.includes(value)
