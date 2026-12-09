@@ -17,6 +17,10 @@ export const SIGNED_OUT_WORDS = 'Sign in to your workspace to see clients and de
 export const REFUSED_WORDS = 'Not saved: you can no longer change this, or it was removed meanwhile.'
 export const NOT_ALLOWED_WORDS = 'You may not make this change.'
 export const TRY_AGAIN_WORDS = 'The connection dropped. Try again.'
+// A name another live client has (capitals and outer spaces ignored). A new
+// client's may be one this person cannot see: an admin links it for them.
+export const DUPLICATE_NEW_CLIENT_WORDS = 'A client with that name already exists. Ask an admin to link it to your project.'
+export const DUPLICATE_CLIENT_WORDS = 'A client with that name already exists.'
 
 // A relation, a function or a column the database does not have (Postgres and
 // PostgREST's own codes for it).

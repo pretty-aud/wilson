@@ -8,9 +8,15 @@
 // the Dashboard and the project screens import the Pipeline's parts, and
 // importing them must not build a cloud client (a test that mounts those
 // screens, or a build with no cloud settings, has none to build).
+//
+// Dev fixtures (dev builds only): the fixtures' in-memory stand-in (build
+// 3's pipelineFixtures.js, under the dev folder) answers every call in place of the
+// database, so the Pipeline can be seen with no database and nothing leaves
+// the page. A production build drops it with DEV.
 // =============================================================================
 
 import { createPipelineData } from './pipelineData'
+import { devFixtures } from '../../dev/devFixtures'
 
 async function signedInClient() {
   try {
@@ -22,4 +28,12 @@ async function signedInClient() {
   }
 }
 
-export const cloudPipelineData = createPipelineData({ getClient: signedInClient })
+const live = createPipelineData({ getClient: signedInClient })
+
+const fixturePipeline = () => (import.meta.env.DEV ? devFixtures()?.pipeline?.api ?? null : null)
+
+/** The app's Pipeline calls: the database, as the signed-in person. */
+export const cloudPipelineData = Object.fromEntries(Object.keys(live).map((name) => [
+  name,
+  (...args) => (fixturePipeline() || live)[name](...args),
+]))

@@ -158,6 +158,18 @@ export function applyMemberVariant(store, userId) {
  * the invoice, the budget or the bid versions (the money gate, unchanged) —
  * the one row where the two gates differ, on screen.
  */
+/**
+ * The assistant's track (build 3, for build 6's reviewer rule):
+ * `?fixtures=reviewer`, the fixture person as a basic user holding a
+ * REVIEWER seat on Salt Hours (and no other seat): no Pipeline tab, no money,
+ * and the reviewer rule's limits.
+ */
+export function applyReviewerVariant(store, userId) {
+  for (const m of store.projectMembers) if (m.user_id === userId) m.project_role = 'reviewer'
+  for (const m of store.members) if (m.user_id === userId) m.app_role = 'user'
+  return store
+}
+
 export function applyWorkspaceManagerVariant(store, userId) {
   for (const m of store.projectMembers) if (m.user_id === userId) m.project_role = 'member'
   for (const m of store.members) if (m.user_id === userId) m.app_role = 'manager'
@@ -167,7 +179,7 @@ export function applyWorkspaceManagerVariant(store, userId) {
 /** `game`, `member` or `manager` from `?fixtures=…`, else null. */
 export function fixtureVariant(search = typeof location === 'undefined' ? '' : location.search) {
   const v = new URLSearchParams(search).get('fixtures')
-  return v === 'game' || v === 'member' || v === 'manager' || v === 'tags' ? v : null
+  return v === 'game' || v === 'member' || v === 'manager' || v === 'tags' || v === 'reviewer' ? v : null
 }
 
 // MO3 (walkthrough 96): `?as=theo` acts as that fixture person (any one's first name): their id, role and email.
