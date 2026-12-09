@@ -90,9 +90,11 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const [blocked, setBlocked] = useState(null)
+  // An admin switched attached files off: the paperclip says so; the chat goes on.
+  const [filesOff, setFilesOff] = useState(null)
   const sentRefsRef = useRef([])
 
-  const files = useChatFiles({ userId, conversation, enabled: enabled && !!userId && cloud && !blocked, deps: deps?.files })
+  const files = useChatFiles({ userId, conversation, enabled: enabled && !!userId && cloud && !blocked && !filesOff, deps: deps?.files })
 
   const patch = useCallback((id, p) => setMessages((list) => list.map((m) => (m.id === id ? { ...m, ...p } : m))), [setMessages])
   const say = useCallback((content, extra = {}) => setMessages((list) => [...list, { id: newId(), role: 'assistant', content, local: true, ...extra }]), [setMessages])
@@ -164,6 +166,7 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
         }
         patch(userMsg.id, { local: true })
         if (r.code === 'assistant_off' || r.code === 'not_a_member') setBlocked(r.message)
+        if (r.code === 'files_off') { setFilesOff(r.message); files.clear() }
         say(r.message)
         return false
       }
@@ -218,6 +221,7 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
     files.clear()
     setMessages([])
     setBlocked(null)
+    setFilesOff(null)
     const next = newId()
     conversationRef.current = next
     setConversation(next)
@@ -232,6 +236,7 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
     files.clear({ keepInBucket: true })
     setMessages([])
     setBlocked(null)
+    setFilesOff(null)
     busyRef.current = false
     setBusy(false)
     const next = newId()
@@ -239,7 +244,7 @@ export function useAssistantChat({ enabled, userId, personChangesRef, contextRef
     setConversation(next)
   }, [files, setMessages])
 
-  const attachBlocked = !enabled || !userId ? chatFileWords().signedOut : (!cloud ? CHAT_WORDS.needsCloud : blocked)
+  const attachBlocked = !enabled || !userId ? chatFileWords().signedOut : (!cloud ? CHAT_WORDS.needsCloud : (blocked || filesOff))
   return { messages, busy, blocked, attachBlocked, send, undo, clear, reset, note: say, files, conversation }
 }
 

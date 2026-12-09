@@ -289,6 +289,21 @@ describe('when the assistant cannot be used', () => {
     expect(historyFor(hook.result.current.messages)).toEqual([])
   })
 
+  it('attached files switched off: only the paperclip is greyed, with the server\'s sentence; the chat goes on', async () => {
+    const server = fakeServer()
+    server.queue.push({ ok: false, status: 403, code: 'files_off', message: 'An admin has switched attached files off for the assistant.' })
+    const { hook } = setup({ server })
+    act(() => hook.result.current.files.add([pdf('brief.pdf')]))
+    await waitFor(() => expect(hook.result.current.files.ready).toBe(true))
+    await act(() => hook.result.current.send('read this'))
+    expect(hook.result.current.attachBlocked).toBe('An admin has switched attached files off for the assistant.')
+    expect(hook.result.current.blocked).toBeNull()
+    act(() => hook.result.current.files.add([pdf('again.pdf')]))
+    expect(hook.result.current.files.chips).toEqual([])
+    await act(() => hook.result.current.send('then just tell me what is due'))
+    expect(server.calls[1]).toMatchObject({ message: 'then just tell me what is due', files: [] })
+  })
+
   it('a store other than the cloud: one sentence, and no call', async () => {
     const { hook, server } = setup({ ctx: { adapterMode: 'local' } })
     await act(() => hook.result.current.send('hello'))
