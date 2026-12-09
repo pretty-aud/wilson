@@ -13,7 +13,7 @@
 -- no-op), shows the probe for that condition changes answer, and puts the
 -- live rule back (shown by the same probe). Everything rolls back.
 BEGIN;
-SELECT plan(247);
+SELECT plan(249);
 
 -- ── fixture ───────────────────────────────────────────────────────────────────
 INSERT INTO auth.users (id, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
@@ -233,9 +233,20 @@ SELECT is(COALESCE(public.can_access_project_money('15700000-0000-4000-8000-0000
   'a reviewer sees no money'); -- 213
 SELECT set_config('request.jwt.claims', '{}', true);
 
--- ── C (220-247): one planted breakage per condition, then the live rule back ───────────
+-- ── C (220-249): one planted breakage per condition, then the live rule back ───────────
 -- C1: without the reviewer arm, the reviewer can no longer create an asset.
 CREATE TEMP TABLE k157 (k text PRIMARY KEY, v text);
+-- fn_move_and_trash_guard's live body, and a breaker that installs it with one piece replaced
+-- (refusing to run if that piece is not there exactly once). Restored by EXECUTE of the saved body.
+INSERT INTO k157 SELECT 'move', pg_get_functiondef('public.fn_move_and_trash_guard()'::regprocedure);
+CREATE FUNCTION pg_temp.b157(p_from text, p_to text) RETURNS void LANGUAGE plpgsql AS $f$
+DECLARE v text := (SELECT v FROM pg_temp.k157 WHERE k = 'move');
+BEGIN
+  IF (length(v) - length(replace(v, p_from, ''))) / length(p_from) <> 1 THEN
+    RAISE EXCEPTION 'b157: "%" is not in fn_move_and_trash_guard exactly once', p_from;
+  END IF;
+  EXECUTE replace(v, p_from, p_to);
+END $f$;
 INSERT INTO k157 SELECT 'cwpi', pg_get_functiondef('public.can_write_production_items(uuid)'::regprocedure);
 CREATE OR REPLACE FUNCTION public.can_write_production_items(p_project uuid)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
@@ -263,6 +274,8 @@ SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-40
 -- UPDATE that puts an asset in the Trash (the new row would be unreadable), so it is widened first, here,
 -- to show the reviewer arm's condition holds on its own; then the condition is removed; then both return.
 CREATE POLICY t157_wide_select ON public.assets FOR SELECT USING (true);
+-- 0151's Trash guard stands down too, so the arm's condition is the only lock left.
+SELECT pg_temp.b157('AND NOT COALESCE(public.can_write_project(OLD.project_id), false) THEN', 'AND false THEN');
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
           (SELECT sql FROM b157 WHERE ord = 10)), 'err=42501',
   'C3: with assets_select widened, the reviewer arm''s own deleted_at IS NULL still refuses the Trash by an update'); -- 224
@@ -272,6 +285,7 @@ SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-40
           (SELECT sql FROM b157 WHERE ord = 10)), 'rows=1',
   'CONTROL C3: without deleted_at IS NULL (assets_select widened), the reviewer trashes an asset by an update (probe B10 sees it)'); -- 225
 SELECT pg_temp.r157('assets', 'assets_update', 'check', (SELECT v FROM k157 WHERE k = 'c3'));
+DO $$ BEGIN EXECUTE (SELECT v FROM pg_temp.k157 WHERE k = 'move'); END $$;
 DROP POLICY t157_wide_select ON public.assets;
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
           (SELECT sql FROM b157 WHERE ord = 10)), 'err=42501', 'C3 restored'); -- 226
@@ -300,6 +314,8 @@ SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-40
 -- C6: tasks_update CHECK's own "deleted_at IS NULL" on the own-task arm, isolated the same way: tasks_select
 -- (0014) is widened first, so only the arm's condition stands between the reviewer and the Trash.
 CREATE POLICY t157_wide_select ON public.tasks FOR SELECT USING (true);
+-- 0151's Trash guard stands down too, so the arm's condition is the only lock left.
+SELECT pg_temp.b157('AND NOT COALESCE(public.can_write_project(OLD.project_id), false) THEN', 'AND false THEN');
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
           (SELECT sql FROM b157 WHERE ord = 12)), 'err=42501',
   'C6: with tasks_select widened, the own-task arm''s deleted_at IS NULL still refuses the Trash by an update'); -- 231
@@ -310,6 +326,7 @@ SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-40
           (SELECT sql FROM b157 WHERE ord = 12)), 'rows=1',
   'CONTROL C6: without deleted_at IS NULL (tasks_select widened), the reviewer trashes their own task (probe B12 sees it)'); -- 232
 SELECT pg_temp.r157('tasks', 'tasks_update', 'check', (SELECT v FROM k157 WHERE k = 'c6'));
+DO $$ BEGIN EXECUTE (SELECT v FROM pg_temp.k157 WHERE k = 'move'); END $$;
 DROP POLICY t157_wide_select ON public.tasks;
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
           (SELECT sql FROM b157 WHERE ord = 12)), 'err=42501', 'C6 restored'); -- 233
@@ -370,17 +387,8 @@ DO $$ BEGIN EXECUTE (SELECT v FROM pg_temp.k157 WHERE k = 'cwpi10'); END $$;
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000107', '15700000-0000-4000-8000-0000000000a1', 'user',
           (SELECT sql FROM o157 WHERE op = 'ins_asset')), 'err=42501', 'C10 restored'); -- 241
 
--- C11, C12, C13: fn_move_and_trash_guard (0151), one condition removed at a time. B25 (a move between
+-- C11 to C14: fn_move_and_trash_guard (0151), one condition removed at a time. B25 (a move between
 -- two projects the reviewer only reviews) is refused by both sides, so each side has its own probe.
-INSERT INTO k157 SELECT 'move', pg_get_functiondef('public.fn_move_and_trash_guard()'::regprocedure);
-CREATE FUNCTION pg_temp.b157(p_from text, p_to text) RETURNS void LANGUAGE plpgsql AS $f$
-DECLARE v text := (SELECT v FROM pg_temp.k157 WHERE k = 'move');
-BEGIN
-  IF (length(v) - length(replace(v, p_from, ''))) / length(p_from) <> 1 THEN
-    RAISE EXCEPTION 'b157: "%" is not in fn_move_and_trash_guard exactly once', p_from;
-  END IF;
-  EXECUTE replace(v, p_from, p_to);
-END $f$;
 -- C11: the NEW side ("both projects"): without it, a task made elsewhere moves in.
 SELECT pg_temp.b157('AND COALESCE(public.can_write_project(NEW.project_id), false)', 'AND true');
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
@@ -405,6 +413,16 @@ SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-40
 DO $$ BEGIN EXECUTE (SELECT v FROM pg_temp.k157 WHERE k = 'move'); END $$;
 SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
           (SELECT sql FROM b157 WHERE ord = 31)), 'err=42501', 'C13 restored'); -- 247
+
+-- C14: the Trash check's TASKS half: without 'tasks' in its list, the reviewer's own task comes back
+-- by an UPDATE that names no row (probe B32; the three rows the reviewer's rule admits).
+SELECT pg_temp.b157('IN (''assets'', ''tasks'')', 'IN (''assets'')');
+SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
+          (SELECT sql FROM b157 WHERE ord = 32)), 'rows=3',
+  'CONTROL C14: without tasks in the Trash check, the reviewer brings their task back by an UPDATE that names no row (probe B32 sees it)'); -- 248
+DO $$ BEGIN EXECUTE (SELECT v FROM pg_temp.k157 WHERE k = 'move'); END $$;
+SELECT is(pg_temp.t157('15700000-0000-4000-8000-000000000104', '15700000-0000-4000-8000-0000000000a1', 'user',
+          (SELECT sql FROM b157 WHERE ord = 32)), 'err=42501', 'C14 restored'); -- 249
 
 SELECT * FROM finish();
 ROLLBACK;

@@ -590,8 +590,9 @@ SELECT throws_ok(
   $$UPDATE public.assets
        SET project_id = 'aaaa1111-0000-0000-0000-000000000501'
      WHERE id = 'aaaa1111-0000-0000-0000-00000000a5a1'$$,
-  'new row violates row-level security policy for table "assets"',
-  'member cannot move an asset into a project they cannot write'
+  '42501',
+  'Only the managers and members of both projects can move this to another project.',
+  'member cannot move an asset into a project they cannot write (0151''s move guard answers before assets_update''s check)'
 );
 
 

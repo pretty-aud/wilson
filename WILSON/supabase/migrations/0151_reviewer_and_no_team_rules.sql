@@ -4,8 +4,11 @@
 -- Pipeline track). Function bodies, and one guard trigger on each of six
 -- tables (§3b); no column, rule or constraint is altered. Applying it takes a
 -- SHARE ROW EXCLUSIVE lock on assets, scenes, shots, levels, experiences and
--- tasks for a moment (writes wait, reads do not): the apply wrapper takes them
--- with NOWAIT first.
+-- tasks for a moment (writes wait, reads do not); its pre-flight takes all six
+-- in one statement. APPLY IT THROUGH THE HOUSE APPLY WRAPPER, which runs
+-- `LOCK TABLE public.assets, public.scenes, public.shots, public.levels,
+-- public.experiences, public.tasks IN SHARE ROW EXCLUSIVE MODE NOWAIT` first in
+-- the same transaction and tries again ten seconds later if one is busy.
 --
 -- WHAT CHANGES FOR PEOPLE
 -- -----------------------
@@ -24,6 +27,11 @@
 --   (can_edit_shot_lists loses its no-team line too).
 --   A company manager who holds only a reviewer seat changes everything as a
 --   company manager, as before (the first line of can_write_project).
+--   A reviewer who edits an item's description or notes also adds and removes
+--   that item's INLINE M.O.T.H. links: the links follow the words, as for a
+--   member (fn_moth_text_mentions, 0127, is a definer that does not ask
+--   moth_can_write_target). Hand-drawn M.O.T.H. links and tags stay the
+--   central rule's.
 --
 -- WHAT THIS FILE DOES
 -- -------------------
@@ -83,6 +91,11 @@ BEGIN
   IF to_regprocedure('public.can_write_production_items(uuid)') IS NULL THEN
     RAISE EXCEPTION '0151 refused: 0150 must be applied first (can_write_production_items is missing)';
   END IF;
+  -- Every lock §3b's triggers need, in one statement, before anything changes
+  -- (inside the block, so a runner that applies statement by statement still
+  -- takes them together).
+  LOCK TABLE public.assets, public.scenes, public.shots, public.levels, public.experiences, public.tasks
+    IN SHARE ROW EXCLUSIVE MODE;
   SELECT count(*) INTO v_n FROM pg_policies
    WHERE schemaname = 'public'
      AND tablename IN ('assets', 'scenes', 'shots', 'levels', 'experiences', 'tasks', 'task_links')
