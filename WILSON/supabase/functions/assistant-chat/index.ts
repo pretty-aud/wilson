@@ -18,8 +18,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4'
 import { corsHeaders, jsonResponse, authenticate, liveMembership, decodeJwtPayload, type ServiceClient } from '../_shared/adminGuard.ts'
 import { readBodyJson } from '../_shared/gatewayWire.ts'
-import { resolveUploadKey } from '../_shared/aiFilesKey.ts'
-import { decryptAiKey, aiKeyCryptoConfigured } from '../_shared/aiKeyCrypto.ts'
 import { deleteFile, ANTHROPIC_FILES_URL, ANTHROPIC_VERSION } from '../_shared/aiFilesUpstream.ts'
 import { CHAT_FILES_BUCKET, CHAT_FILE_LIMITS, chatFileKindOfBytes, chatFilesRefusal, cutChatText, parseChatFilePath } from '../_shared/chatFileLimits.ts'
 import { tokenDoor, type MakeClient, type PersonDb, type Row } from '../_shared/assistant/door.ts'
@@ -29,6 +27,7 @@ import { ALL_OFF, type Switches } from '../_shared/assistant/rules.ts'
 import { newState } from '../_shared/assistant/state.ts'
 import { runTurn, type TurnInput } from '../_shared/assistant/turn.ts'
 import { undoTurn } from '../_shared/assistant/history.ts'
+import { companyKey, logModelUsage, startRecord as writeRecord, endRecord as finishRecord } from '../_shared/assistant/bookkeeping.ts'
 import { pipelineOverview } from '../_shared/pipelineCompute.ts'
 import { isUuid, type Who } from '../_shared/assistant/who.ts'
 
@@ -146,33 +145,18 @@ async function prepareFiles(who: Who, refs: Row[], key: string): Promise<Prepare
   return out
 }
 
-// ── Bookkeeping: usage rows and the assistant's record ────────────────────────
+// ── Bookkeeping: through the shared module (the timer uses the same) ───────────
 
-async function logUsage(admin: ServiceClient, who: Who, model: string, keySource: string, usage: ModelUsage | undefined, stopReason: string | null, ok: boolean): Promise<void> {
-  try {
-    await admin.from('app_events').insert({
-      workspace_id: who.workspaceId, actor_user_id: who.userId, event_type: 'system',
-      code: ok ? 'WIL-6001' : 'WIL-6002', severity: ok ? 'info' : 'warning',
-      message: ok ? `AI request completed (${model})` : `AI request failed (${model})`,
-      context: {
-        model, tool: 'assistant.app', turn_id: who.turn, key_source: keySource, stop_reason: stopReason,
-        input_tokens: usage?.input_tokens ?? null, output_tokens: usage?.output_tokens ?? null,
-        cache_read_tokens: usage?.cache_read_input_tokens ?? null, cache_write_tokens: usage?.cache_creation_input_tokens ?? null,
-      },
-    })
-  } catch { /* usage telemetry never breaks a turn */ }
+function logUsage(admin: ServiceClient, who: Who, model: string, keySource: string, usage: ModelUsage | undefined, stopReason: string | null, ok: boolean): Promise<void> {
+  return logModelUsage(admin, { workspaceId: who.workspaceId, actorUserId: who.userId, tag: 'assistant.app', turnId: who.turn, model, keySource, usage, stopReason, ok })
 }
 
-async function startRecord(admin: ServiceClient, who: Who, kind: 'turn' | 'undo', extra: Row = {}): Promise<number | null> {
-  const { data, error } = await admin.from('assistant_record').insert({
-    workspace_id: who.workspaceId, actor_user_id: who.userId, kind, surface: 'app', turn_id: who.turn, ...extra,
-  }).select('id').single()
-  return error || !data ? null : Number((data as Row).id)
+function startRecord(admin: ServiceClient, who: Who, kind: 'turn' | 'undo', extra: { model?: string; key_source?: string; file_count?: number } = {}): Promise<number | null> {
+  return writeRecord(admin, { workspaceId: who.workspaceId, actorUserId: who.userId, kind, surface: 'app', turnId: who.turn, model: extra.model ?? null, keySource: extra.key_source ?? null, fileCount: extra.file_count ?? 0 })
 }
 
 async function endRecord(admin: ServiceClient, id: number, patch: Row): Promise<void> {
-  const { error } = await admin.from('assistant_record').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', id)
-  if (error) console.error('assistant-chat: the record could not be completed', { id, code: (error as { code?: string }).code })
+  if (!(await finishRecord(admin, id, patch))) console.error('assistant-chat: the record could not be completed', { id })
 }
 
 // ── The two actions ─────────────────────────────────────────────────────────
@@ -252,15 +236,7 @@ Deno.serve(async (req: Request) => {
 
   const model = await pickModel(db, who)
   if (!model) return refusal('no_model')
-  const key = await resolveUploadKey({
-    readRow: async () => {
-      const { data, error } = await admin.from('workspace_ai_keys').select('key_ciphertext, key_version').eq('workspace_id', workspaceId).maybeSingle()
-      return { data: (data ?? null) as { key_ciphertext?: string | null; key_version?: number | null } | null, error: error ? { message: String((error as { message?: string }).message ?? 'read failed') } : null }
-    },
-    decrypt: (c) => decryptAiKey(c),
-    cryptoConfigured: aiKeyCryptoConfigured,
-    platformKey: Deno.env.get('ANTHROPIC_API_KEY') ?? '',
-  })
+  const key = await companyKey(admin, workspaceId, Deno.env.get('ANTHROPIC_API_KEY') ?? '')
   if (!key.ok) return refusal('no_key')
 
   // No record, no send (the content-security part's rule for anything that leaves).

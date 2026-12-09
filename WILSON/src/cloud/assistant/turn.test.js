@@ -6,7 +6,7 @@
 // =============================================================================
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { runTurn, MAX_STEPS, FIXED_PROMPT } from '../../../supabase/functions/_shared/assistant/turn.ts'
+import { runTurn, MAX_STEPS, FIXED_PROMPT, CONVERSATION_CHARS } from '../../../supabase/functions/_shared/assistant/turn.ts'
 import { fakeModel, ModelError, anthropicCall, replyText, chooseModel, BUILTIN_REASONING, ASSISTANT_MODEL_KEY } from '../../../supabase/functions/_shared/assistant/model.ts'
 import { forgetProbes } from '../../../supabase/functions/_shared/assistant/items.ts'
 import { ALL_OFF } from '../../../supabase/functions/_shared/assistant/rules.ts'
@@ -104,6 +104,15 @@ describe('the loop', () => {
     expect(late.done.more).toBe(true)
     expect(late.done.changes).toHaveLength(1)
     expect(late.done.text).toContain('continue')
+  })
+
+  it('stops with "continue" before the conversation grows past what a model can take', async () => {
+    for (let i = 0; i < 300; i++) world.tables.tasks.push({ ...world.tables.tasks[0], id: `c3000000-0000-4000-8000-${String(i).padStart(12, '0')}`, title: `Task ${i} ${'x'.repeat(250)}` })
+    const big = Array.from({ length: 30 }, (_, i) => reply([use(`b${i}`, 'list_items', { kind: 'tasks', project: IDS.billboard, limit: 200 })], 'tool_use'))
+    const { model, done } = await run(P.kim, 'x', big)
+    expect(model.requests.length).toBeLessThan(MAX_STEPS)
+    expect(JSON.stringify(model.requests.at(-1).messages).length).toBeLessThan(CONVERSATION_CHARS + 70_000)
+    expect(done.more).toBe(true)
   })
 
   it('stops after thirty steps', async () => {

@@ -47,6 +47,12 @@ describe('the executor never holds the service client', () => {
       expect(text, relative(APP, f)).not.toMatch(/serviceClient|SUPABASE_SERVICE_ROLE_KEY|adminGuard|memberGuard|createClient/)
     }
   })
+  it('no tool, rule or turn module reaches the bookkeeping, which is handed the service client', () => {
+    for (const f of executorFiles) {
+      if (f.endsWith('bookkeeping.ts')) continue
+      expect(read(f), relative(APP, f)).not.toMatch(/bookkeeping/)
+    }
+  })
   it('the app\'s entry runs tools through the person\'s own door only', () => {
     const entry = read(join(ENTRY, 'index.ts'))
     expect(entry).toMatch(/tokenDoor\(who, makeClient\)/)

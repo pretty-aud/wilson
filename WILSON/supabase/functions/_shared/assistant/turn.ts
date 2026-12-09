@@ -20,6 +20,12 @@ export const MAX_STEPS = 30
 export const MAX_RESUMES = 3
 export const MAX_REPLY_TOKENS = 16000
 const TOOL_RESULT_CHARS = 60_000
+/**
+ * The whole conversation is sent again at every step. Past this many characters
+ * (roughly 150,000 tokens) the turn stops and says "continue" rather than send a
+ * request the model cannot take (measured: thirty large lists reach 1.9 MB).
+ */
+export const CONVERSATION_CHARS = 600_000
 
 export type TurnInput = {
   message: string
@@ -85,7 +91,7 @@ export const FIXED_PROMPT = [
 function placeWords(who: Who): string {
   const p = who.place
   switch (p.kind) {
-    case 'app': return "WILSON's own chat box, seen only by this person."
+    case 'app': return "WILSON's own chat box, seen only by this person. Here a name can be a link that opens it: [[nav:project:<project id>|Billboard]], [[nav:client:<client id>|Acme]], [[nav:pipeline|Pipeline]]. Use the name as the link's words."
     case 'dm': return 'a Slack direct message, seen only by this person.'
     case 'leads': return p.open
       ? 'the Slack leads channel, where everyone is an admin.'
@@ -203,6 +209,7 @@ export async function runTurn(who: Who, input: TurnInput, deps: TurnDeps): Promi
   let last: { content: ContentBlock[] } | null = null
   for (;;) {
     if (steps >= MAX_STEPS || deps.elapsedMs() > deps.budgetMs) { more = true; break }
+    if (steps > 0 && JSON.stringify(messages).length > CONVERSATION_CHARS) { more = true; break }
     steps++
     let reply
     try {
