@@ -1,0 +1,233 @@
+// =============================================================================
+// A client's side panel on the Pipeline: docked on the right, not modal. Top
+// to bottom: the name (edited in place) and who last changed the client; its
+// properties; its projects (each name opens the project's panel, with its
+// stage and, for the people who may see that project's money, its bid
+// budget); "New project for Acme"; links; Slack channels; the notes tabs'
+// slot.
+//
+// Money per project: each project's own gate is asked first, and only the
+// deals it allowed are read. Nobody else gets a figure, a dash or a lock.
+// =============================================================================
+
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { CellSelect, Drawer, Field, Input, StatusBadge, Stat, useInlineText } from '../../ui'
+import { usePermissions } from '../../permissions/usePermissions'
+import { useWorkspaceMembers } from '../../components/TeamMembers/useWorkspaceMembers'
+import { formatMoney } from '../../tools/rabbit_v0.1.0/components/CurrencyDisplay'
+import { clientFigures } from '../../../supabase/functions/_shared/pipelineCompute.ts'
+import { usePipelineData } from '../data/PipelineDataContext'
+import { useViewerClock } from '../viewerClock'
+import { moneyList } from '../ui/moneyList'
+import { wordsOf } from '../data/errors'
+import { FIELD_LABEL, SLACK_NOT_CONNECTED_WORDS, STAGE_TONE, stageLabel } from '../data/fields'
+import { usePipelineLive, usePipelinePanels } from '../PipelinePanels'
+import { LinksEditor } from '../deal/LinksEditor'
+import { Pill } from '../ui/Pill'
+import { timezoneOptions } from '../clients/timezones'
+import { NewProjectForClient } from './NewProjectForClient'
+import { NotesSlot } from './NotesSlot'
+
+const shortDate = (iso) => {
+  const t = Date.parse(iso || '')
+  return Number.isFinite(t) ? new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : null
+}
+
+export function ClientPanel({ clientId, focusName = false, onClose }) {
+  const data = usePipelineData()
+  const perms = usePermissions()
+  const live = usePipelineLive()
+  const { openProject } = usePipelinePanels()
+  const wm = useWorkspaceMembers()
+  const [state, setState] = useState({ status: 'loading', client: null, error: null })
+  const [failure, setFailure] = useState(null)
+  const liveClients = live.clients || 0
+
+  useEffect(() => {
+    let alive = true
+    data.listClients().then(
+      (rows) => { if (alive) setState({ status: 'ready', client: rows.find(r => r.id === clientId) || null, error: null }) },
+      (err) => { if (alive) setState({ status: 'failed', client: null, error: wordsOf(err) }) },
+    )
+    return () => { alive = false }
+  }, [data, clientId, liveClients])
+
+  const client = state.client
+  const save = useCallback(async (key, value) => {
+    if (!client) return
+    const before = client[key] ?? null
+    const next = value === '' || value == null ? null : value
+    if (next === before) return
+    if (key === 'name' && !next) return
+    setFailure(null)
+    setState(s => ({ ...s, client: { ...s.client, [key]: next } }))
+    try {
+      const saved = await data.updateClient(client.id, { [key]: next })
+      setState(s => ({ ...s, client: saved }))
+    } catch (err) {
+      setState(s => ({ ...s, client: s.client ? { ...s.client, [key]: before } : s.client }))
+      setFailure(`${FIELD_LABEL[key]} was not saved: ${wordsOf(err)}`)
+    }
+  }, [client, data])
+
+  const editedBy = useMemo(() => {
+    if (!client?.updated_at) return null
+    const who = (wm.members || []).find(m => m.user_id === client.updated_by)
+    const name = who ? (who.display_name || who.username) : null
+    const when = shortDate(client.updated_at)
+    return name ? `Last edited by ${name}, ${when}` : `Last edited ${when}`
+  }, [client, wm.members])
+
+  const zones = useMemo(() => timezoneOptions(), [])
+
+  return (
+    <Drawer
+      open
+      onClose={onClose}
+      title={client ? <ClientName client={client} focusName={focusName} onSave={(v) => save('name', v)} /> : (state.status === 'loading' ? 'Loading…' : 'Client')}
+      label={client ? `Client ${client.name}` : 'Client'}
+      width="xl"
+    >
+      {state.status === 'failed' ? (
+        <p className="pipe-field-error" role="alert">This client could not be read: {state.error}</p>
+      ) : state.status === 'ready' && !client ? (
+        <p className="pipe-muted">This client is not there any more, or you can no longer see it.</p>
+      ) : !client ? null : (
+        <div className="pipe-panel-body">
+          {editedBy && <p className="pipe-muted">{editedBy}</p>}
+          {failure && <p className="pipe-field-error" role="alert">{failure}</p>}
+
+          <div className="pipe-props">
+            <Field label={FIELD_LABEL.industry}>
+              <Pill value={client.industry || null} options={client.industry ? [{ value: client.industry, label: client.industry }] : []}
+                label={FIELD_LABEL.industry} placeholder="—" clearLabel={client.industry ? 'No industry' : null}
+                onChange={(v) => save('industry', v)}
+                create={{ words: (text) => `Use "${text}"`, onCreate: (text) => save('industry', text) }} />
+            </Field>
+            <PropText client={client} field="website" onSave={save} />
+            <PropText client={client} field="poc_name" onSave={save} />
+            <PropText client={client} field="poc_email" onSave={save} />
+            <PropText client={client} field="hq_location" onSave={save} />
+            <Field label={FIELD_LABEL.timezone}>
+              <CellSelect value={client.timezone || ''} placeholder="—" aria-label={FIELD_LABEL.timezone}
+                options={zones.some(z => z.value === client.timezone) || !client.timezone ? zones : [{ value: client.timezone, label: client.timezone }, ...zones]}
+                onChange={(v) => save('timezone', v)} />
+            </Field>
+          </div>
+
+          <ClientProjects clientId={client.id} clientName={client.name} isAdmin={perms.ready && perms.role === 'admin'} onOpen={openProject} />
+
+          <div className="pipe-section">
+            <span className="pipe-section-title">Links</span>
+            <LinksEditor kind="client" parentId={client.id} allowed refreshKey={live.client_links || 0} />
+          </div>
+          <div className="pipe-section">
+            <span className="pipe-section-title">Slack channels</span>
+            <p className="pipe-muted">{SLACK_NOT_CONNECTED_WORDS}</p>
+          </div>
+          <NotesSlot kind="client" id={client.id} />
+        </div>
+      )}
+    </Drawer>
+  )
+}
+
+/** The name in the panel's head: edited in place; ready to type for a new client. */
+function ClientName({ client, focusName, onSave }) {
+  const [typing, setTyping] = useState(focusName)
+  const [draft, setDraft] = useState(client.name)
+  const words = useInlineText({ value: client.name, onCommit: onSave, label: 'Client name' })
+  if (!typing) return words
+  return (
+    <Input size="sm" value={draft} onChange={setDraft} autoFocus aria-label="Client name"
+      onFocus={(e) => e.target.select()}
+      onCommit={() => { setTyping(false); if (draft.trim() && draft.trim() !== client.name) onSave(draft.trim()) }}
+      onKeyDown={(e) => { if (e.key === 'Escape') setTyping(false) }} />
+  )
+}
+
+/** A text property, edited in place. */
+function PropText({ client, field, onSave }) {
+  const words = useInlineText({
+    value: client[field] || '',
+    onCommit: (next) => onSave(field, next),
+    label: FIELD_LABEL[field],
+    placeholder: '—',
+  })
+  return (
+    <div className="pipe-prop">
+      <span className="pipe-prop-label">{FIELD_LABEL[field]}</span>
+      {words}
+    </div>
+  )
+}
+
+/** The client's projects, with each one's stage; a bid budget only where its own gate said yes. */
+function ClientProjects({ clientId, clientName, isAdmin, onOpen }) {
+  const data = usePipelineData()
+  const live = usePipelineLive()
+  const [state, setState] = useState({ status: 'loading', projects: [], deals: {}, error: null })
+  const liveDeals = live.project_deals || 0
+  const clock = useViewerClock()
+
+  useEffect(() => {
+    let alive = true
+    ;(async () => {
+      try {
+        const projects = await data.listClientProjects(clientId)
+        const ids = projects.map(p => p.id)
+        // Each project's money gate first; an admin's answer is known.
+        const allowed = isAdmin ? ids : (await Promise.all(ids.map(id => data.canAccessProjectDeal(id).then(ok => (ok ? id : null), () => null)))).filter(Boolean)
+        const rows = allowed.length ? await data.listDealsFor(allowed) : []
+        const deals = {}
+        for (const d of rows) deals[d.project_id] = d
+        if (alive) setState({ status: 'ready', projects, deals, error: null })
+      } catch (err) {
+        if (alive) setState({ status: 'failed', projects: [], deals: {}, error: wordsOf(err) })
+      }
+    })()
+    return () => { alive = false }
+  }, [data, clientId, isAdmin, liveDeals])
+
+  // The client's revenue (the calculations file's), over the deals this
+  // person may read: drawn only when at least one was theirs to read.
+  const dealRows = Object.values(state.deals)
+  const revenue = dealRows.length
+    ? clientFigures(dealRows.map(d => ({ ...d, projects: state.projects.find(p => p.id === d.project_id) || null })), clock)[clientId] || null
+    : null
+  return (
+    <div className="pipe-section">
+      <span className="pipe-section-title">Projects</span>
+      <div className="pipe-stats">
+        {dealRows.length > 0 && <Stat label="Revenue total" value={moneyList(revenue?.revenueTotal)} />}
+        {dealRows.length > 0 && <Stat label="Revenue YTD" value={moneyList(revenue?.revenueThisYear)} />}
+        <Stat label="Projects" value={state.status === 'ready' ? state.projects.length : '…'} />
+      </div>
+      {state.status === 'loading' ? (
+        <p className="pipe-muted">Loading projects…</p>
+      ) : state.status === 'failed' ? (
+        <p className="pipe-field-error" role="alert">The projects could not be read: {state.error}</p>
+      ) : state.projects.length === 0 ? (
+        <p className="pipe-muted">No projects yet</p>
+      ) : (
+        <ul className="pipe-project-list">
+          {state.projects.map(p => {
+            const deal = state.deals[p.id]
+            const label = stageLabel(p.sales_stage)
+            return (
+              <li key={p.id} className="pipe-project-row">
+                <button type="button" className="pipe-project-name" onClick={() => onOpen(p.id)}>{p.title || 'Untitled project'}</button>
+                {label && <StatusBadge tone={STAGE_TONE[p.sales_stage]} label={label} />}
+                {deal && deal.bid_budget != null && (
+                  <span className="pipe-project-money">{formatMoney(deal.bid_budget, p.budget_currency || 'USD')}</span>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      <NewProjectForClient clientId={clientId} clientName={clientName} onCreated={onOpen} />
+    </div>
+  )
+}
+
